@@ -86,9 +86,10 @@ void main() {
       final order = <String>[];
       Task? t;
       while ((t = queue.next()) != null) {
-        order.add(t.id);
-        t.complete();
-        queue.complete(t);
+        final task = t!;
+        order.add(task.id);
+        task.complete();
+        queue.complete(task);
       }
       expect(order, ['a', 'b', 'c']);
       expect(queue.allDone, isTrue);
@@ -127,7 +128,6 @@ void main() {
 
   group('SecretStore', () {
     test('encrypts and decrypts with machine seed', () async {
-      final store = SecretStore(machineSeed: 'machine-123');
       var saved = '';
       final s = _MemorySecretStore('machine-123')
         ..onSave = (k, v) => saved = v;

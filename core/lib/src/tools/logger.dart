@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 /// Simple leveled logger (5: record task execution, permission requests and
 /// key operations for troubleshooting).

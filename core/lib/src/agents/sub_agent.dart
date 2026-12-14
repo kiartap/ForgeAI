@@ -1,4 +1,3 @@
-import '../bus/message_bus.dart';
 import '../rpc/message_schema.dart';
 import '../tasks/task.dart';
 import 'agent.dart';
@@ -24,7 +23,7 @@ class SubAgent extends Agent {
     emit(MessageType.status, TaskState.running, task.id, parentTaskId: task.parentId);
 
     try {
-      final results = <String, Object?>[];
+      final results = <Object?>[];
       for (final call in task.toolCalls) {
         final tool = tools.lookup(call.name);
         if (tool == null) {
@@ -46,7 +45,7 @@ class SubAgent extends Agent {
           payload: {'result': results, 'artifacts': artifacts},
           trace: TaskTrace(elapsed: stopwatch.elapsed, retries: task.retries));
       return results;
-    } catch (e, st) {
+    } catch (e) {
       emit(MessageType.error, TaskState.failed, task.id,
           parentTaskId: task.parentId,
           payload: {'error': '$e'},
@@ -55,7 +54,6 @@ class SubAgent extends Agent {
     }
   }
 
-  @override
   Future<Object?> cancel(Task task) async {
     emit(MessageType.cancel, TaskState.cancelled, task.id, parentTaskId: task.parentId);
     return null;

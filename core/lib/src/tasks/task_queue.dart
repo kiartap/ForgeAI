@@ -1,4 +1,4 @@
-import 'dart:async';
+import '../rpc/message_schema.dart';
 import 'dart:collection';
 
 import 'task.dart';

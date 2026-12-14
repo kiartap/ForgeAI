@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import '../agents/agent.dart';
-import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
 import '../rpc/message_schema.dart';
 import '../tasks/task.dart';
@@ -67,7 +66,7 @@ Roles: code (write code), review (review diffs), search (find files), command (r
         if (tasks.isNotEmpty) return Plan(tasks);
       }
     } catch (_) {/* fall through */}
-    return Plan([PlanTask(title: requirement, description: requirement, role: 'code')]);
+    return Plan([PlanTask(title: 'fallback task', description: 'execute requirement directly', role: 'code')]);
   }
 
   /// Turn a plan into concrete [Task]s and load the queue.
@@ -119,9 +118,9 @@ Roles: code (write code), review (review diffs), search (find files), command (r
   @override
   Future<Object?> execute(Task task) async {
     // Master itself executes a high-level requirement task: plan + run all.
-    final plan = await plan(task.description);
-    final subtasks = materialize(plan, parentTaskId: task.id);
-    return {'plan': plan.tasks.map((t) => t.title).toList(), 'subtasks': subtasks.map((t) => t.id).toList()};
+    final p = await plan(task.description);
+    final subtasks = materialize(p, parentTaskId: task.id);
+    return {'plan': p.tasks.map((t) => t.title).toList(), 'subtasks': subtasks.map((t) => t.id).toList()};
   }
 }
 
