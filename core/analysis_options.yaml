@@ -1,0 +1,10 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  errors:
+    unused_import: error
+
+linter:
+  rules:
+    prefer_single_quotes: true
+    require_trailing_commas: true

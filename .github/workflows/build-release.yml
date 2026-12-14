@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: forgeai-linux-x64
+            build: flutter build linux --release
+          - os: windows-latest
+            artifact: forgeai-windows-x64
+            build: flutter build windows --release
+          - os: macos-latest
+            artifact: forgeai-android-apk
+            build: flutter build apk --release
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Get dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Analyze core
+        working-directory: core
+        run: dart analyze
+
+      - name: Test core
+        working-directory: core
+        run: dart test
+
+      - name: Build
+        working-directory: app
+        run: ${{ matrix.build }}
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "${{ matrix.artifact }}" == *apk* ]]; then
+            cp app/build/app/outputs/flutter-apk/app-release.apk dist/
+          elif [[ "${{ matrix.artifact }}" == *linux* ]]; then
+            tar czf dist/${{ matrix.artifact }}.tar.gz -C app/build/linux/x64/release/bundle .
+          else
+            tar czf dist/${{ matrix.artifact }}.tar.gz -C app/build/windows/x64/runner/Release .
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*
+          generate_release_notes: true

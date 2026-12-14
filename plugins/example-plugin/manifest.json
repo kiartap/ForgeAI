@@ -1,0 +1,10 @@
+{
+  "id": "com.forgeai.example.hello",
+  "name": "Hello Plugin",
+  "version": "1.0.0",
+  "api_version": 1,
+  "entry": "main.dart",
+  "min_host_version": "0.1.0",
+  "description": "Minimal Dart plugin: registers a greeting tool over the JSON-RPC bridge.",
+  "permissions": ["notification"]
+}

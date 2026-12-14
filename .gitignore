@@ -6,3 +6,17 @@ node_modules/
 venv/
 .DS_Store
 *.keystore
+
+# Dart
+core/.dart_tool/
+core/build/
+core/.packages
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+
+# IDE
+.idea/
+.vscode/
+*.iml
