@@ -7,7 +7,7 @@ import 'panels/terminal_panel.dart';
 import 'widgets/command_bar.dart';
 import 'settings_dialog.dart';
 
-/// 主界面：参考 deepseek-harness 的三栏 AppFrame。
+/// 主界面：三栏工作台布局（侧栏 / 会话 / 右侧面板）。
 /// 左栏（导航/会话列表） + 中栏（会话对话 + composer + 后台任务分栏） + 右侧 dock（文件/计划/改动/插件/模型）。
 /// 中栏优先保留空间；右侧面板可收起。
 class MainScreen extends StatefulWidget {
