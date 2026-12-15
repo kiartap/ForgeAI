@@ -326,7 +326,8 @@ void main() {
     test('原生模式生成安装计划含命令与权限', () {
       final native = NativeEnvironment();
       final plan = native.installPlan(['git']);
-      expect(plan.first['command'], contains('git'));
+      // Windows 下命令为 "winget install --id Git.Git"，大小写不敏感匹配。
+      expect((plan.first['command'] as String).toLowerCase(), contains('git'));
       expect(plan.first.containsKey('privilege'), isTrue);
     });
   });

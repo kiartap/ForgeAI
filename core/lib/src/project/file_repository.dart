@@ -43,18 +43,37 @@ class FileRepository {
   }
 
   String _normalize(String path) {
-    // 展开 ~ 与相对路径，统一分隔符，解析 .. 段。
+    // 展开 ~ 与相对路径，统一分隔符，解析 . 与 .. 段。
+    // 不使用 Uri.file：它在 Windows 下对盘符/短名路径会抛
+    // "Illegal character in path"，导致跨平台行为不一致。
     String p = path;
     if (p == '~' || p.startsWith('~/')) {
       final String home = Platform.environment['HOME'] ??
           Platform.environment['USERPROFILE'] ?? '';
       p = p == '~' ? home : '$home${p.substring(1)}';
     }
-    final Uri uri = Uri.file(p);
-    String normalized = uri.normalizePath().path;
-    normalized = normalized.replaceAll('\\', '/');
-    // 兼容 Windows 盘符（Dart 的 normalizePath 在 Windows 上会处理）。
-    return normalized;
+    p = p.replaceAll('\\', '/');
+
+    // 单独保留 Windows 盘符前缀（如 "C:"），使其不参与段解析。
+    String prefix = '';
+    if (p.length >= 2 && p.codeUnitAt(1) == 58 /* ':' */) {
+      prefix = p.substring(0, 2);
+      p = p.substring(2);
+    }
+
+    final bool absolute = p.startsWith('/');
+    final List<String> segments = <String>[];
+    for (final String seg in p.split('/')) {
+      if (seg.isEmpty || seg == '.') continue;
+      if (seg == '..') {
+        if (segments.isNotEmpty) segments.removeLast();
+        continue;
+      }
+      segments.add(seg);
+    }
+    final String body = segments.join('/');
+    if (absolute) return '$prefix/$body';
+    return '$prefix$body';
   }
 
   bool _isAbsolute(String p) {
