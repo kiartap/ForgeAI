@@ -30,10 +30,12 @@ export 'src/models/model_manager.dart';
 export 'src/plugins/manifest.dart';
 export 'src/plugins/plugin.dart';
 export 'src/plugins/plugin_bridge.dart';
+export 'src/plugins/plugin_runner.dart';
 
 // Security
 export 'src/security/permission_policy.dart';
 export 'src/security/secret_store.dart';
+export 'src/security/disk_secret_store.dart';
 
 // Project
 export 'src/project/project.dart';
@@ -54,6 +56,10 @@ export 'src/headless/web_server.dart';
 
 // Terminal
 export 'src/terminal/terminal_shell.dart';
+
+// Workspace (coding tools backed by file repo + versions + diff)
+export 'src/workspace/workspace.dart';
+export 'src/workspace/code_tool.dart';
 
 // Tools & logging
 export 'src/tools/logger.dart';

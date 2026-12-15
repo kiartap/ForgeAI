@@ -16,25 +16,32 @@ Future<void> main(List<String> args) async {
   }
 
   final Logger logger = Logger();
-  final SecretStore secrets = InMemorySecretStore(machineSeed: 'forgeai-headless');
 
   // 无头模式的持久密钥种子可来自环境变量，避免写入命令行。
   final String? seed = Platform.environment['FORGEAI_MACHINE_SEED'];
-  final SecretStore effectiveSecrets = seed == null
-      ? secrets
-      : InMemorySecretStore(machineSeed: seed);
+  final String machineSeed = seed ?? 'forgeai-headless';
 
-  final TokenAuth auth = TokenAuth(secrets: effectiveSecrets, logger: logger);
+  // 磁盘密钥库：模型 Key 加密落盘（仅密文，权限 600），重启后仍可用。
+  final Directory dataDir = Directory(
+    Platform.environment['FORGEAI_DATA_DIR'] ?? 'forgeai_data',
+  );
+  final DiskSecretStore diskSecrets =
+      DiskSecretStore(machineSeed: machineSeed, dataDir: dataDir);
+  final TokenAuth auth = TokenAuth(secrets: diskSecrets, logger: logger);
   await auth.initialize(userConfiguredToken: opt.token);
 
   final MessageBus bus = MessageBus();
   final ProjectManager projects = ProjectManager(logger: logger);
+  final ModelManager models = ModelManager(
+    secrets: SecretStoreRef(diskSecrets),
+  );
   final MasterAgent master = MasterAgent(
     id: 'master',
     bus: bus,
-    models: ModelManager(),
+    models: models,
     queue: TaskQueue(),
     logger: logger,
+    modelConfigId: 'default',
   );
 
   final ServerConfig config = ServerConfig();
@@ -51,6 +58,8 @@ Future<void> main(List<String> args) async {
     projects: projects,
     master: master,
     logger: logger,
+    models: models,
+    secrets: diskSecrets,
   );
 
   if (opt.regenToken) {
@@ -66,25 +75,43 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  // 注册默认子 Agent
-  for (final String role in <String>['code', 'review', 'search', 'terminal', 'build', 'test']) {
-    master.registerSubAgent(SubAgent(
-      id: 'sub-$role',
-      role: role,
-      description: '负责 $role 任务',
-      bus: bus,
-      models: ModelManager(),
-      logger: logger,
-    ));
-  }
-
   // 打开项目（若指定）
+  Project? activeProject;
   if (opt.projectRoot != null) {
-    projects.create(
+    activeProject = projects.create(
       id: 'headless-project',
       name: '无头项目',
       rootPath: opt.projectRoot!,
     );
+  }
+
+  // 代码工具：把模型输出真正写入工作区（版本快照可回退）。
+  CodeTool? codeTool;
+  if (activeProject != null) {
+    final Workspace workspace = Workspace(
+      project: activeProject,
+      policy: PermissionPolicy()..grant(Permission.read)..grant(Permission.write),
+      logger: logger,
+    );
+    codeTool = CodeTool(workspace: workspace, logger: logger);
+    // 与 Web API 共享同一工作区，保证版本历史/diff 一致。
+    server.registerWorkspace(activeProject, workspace);
+  }
+
+  // 注册默认子 Agent。code/review agent 绑定模型与代码工具，能真正读写文件。
+  for (final String role in <String>['code', 'review', 'search', 'terminal', 'build', 'test']) {
+    final bool coding = role == 'code' || role == 'review';
+    master.registerSubAgent(SubAgent(
+      id: 'sub-$role',
+      role: role,
+      description: coding ? '负责 $role：读写工作区文件' : '负责 $role 任务',
+      bus: bus,
+      models: models,
+      logger: logger,
+      modelConfigId: coding ? 'default' : null,
+      codeTool: coding ? codeTool : null,
+      targetPath: coding ? 'generated_output.txt' : null,
+    ));
   }
 
   await server.start();

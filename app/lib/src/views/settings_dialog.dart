@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../state/app_state.dart';
 import '../platform/desktop_adapter.dart';
 
@@ -34,17 +33,22 @@ class _SettingsDialogState extends State<SettingsDialog> {
             children: [
               const Text('OpenAI 兼容模型', style: TextStyle(fontWeight: FontWeight.bold)),
               TextField(controller: _baseUrl, decoration: const InputDecoration(labelText: 'Base URL')),
-              TextField(controller: _keyRef, decoration: const InputDecoration(labelText: 'API Key 存储引用（不填写明文）')),
               TextField(controller: _modelId, decoration: const InputDecoration(labelText: '模型 ID')),
+              TextField(controller: _keyRef, decoration: const InputDecoration(labelText: 'API Key（加密存入内存密钥库，不写配置/日志）'), obscureText: true),
               ElevatedButton(
-                onPressed: () {
-                  widget.state.models.register(core.ModelConfig(
+                onPressed: () async {
+                  if (_baseUrl.text.trim().isEmpty || _modelId.text.trim().isEmpty) {
+                    setState(() => _message = '请填写 Base URL 与模型 ID');
+                    return;
+                  }
+                  await widget.state.models.configure(
                     id: 'default', name: '默认模型',
                     baseUrl: _baseUrl.text.trim(),
-                    apiKeyRef: _keyRef.text.trim(),
                     modelId: _modelId.text.trim(),
-                  ));
-                  setState(() => _message = '模型配置已保存（密钥仅引用，未写入配置）');
+                    apiKey: _keyRef.text.trim(),
+                  );
+                  _keyRef.clear();
+                  setState(() => _message = '已保存；API Key 已加密，仅存引用');
                 },
                 child: const Text('保存模型配置'),
               ),

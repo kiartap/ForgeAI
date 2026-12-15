@@ -110,8 +110,10 @@ class ModelClient {
 
   /// 单次补全（非流式），带重试。
   Future<String> complete(ModelConfig cfg, String prompt,
-      {List<ChatMessage>? history}) async {
+      {List<ChatMessage>? history, String? systemPrompt}) async {
     final List<ChatMessage> messages = <ChatMessage>[
+      if (systemPrompt != null && systemPrompt.isNotEmpty)
+        ChatMessage('system', systemPrompt),
       ...?history,
       ChatMessage('user', prompt),
     ];
@@ -172,8 +174,10 @@ class ModelClient {
 
   /// 流式输出。逐块返回 delta，结束时 done=true。
   Stream<StreamChunk> stream(ModelConfig cfg, String prompt,
-      {List<ChatMessage>? history}) async* {
+      {List<ChatMessage>? history, String? systemPrompt}) async* {
     final List<ChatMessage> messages = <ChatMessage>[
+      if (systemPrompt != null && systemPrompt.isNotEmpty)
+        ChatMessage('system', systemPrompt),
       ...?history,
       ChatMessage('user', prompt),
     ];

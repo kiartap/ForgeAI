@@ -51,6 +51,7 @@ class AppState with ChangeNotifier {
   }
 
   Future<void> submitRequirement(String requirement) async {
+    _prepareCodingAgents();
     await master.execute(AgentTask(
       id: 'req-${DateTime.now().millisecondsSinceEpoch}',
       title: '用户需求',
@@ -58,6 +59,32 @@ class AppState with ChangeNotifier {
       role: 'master',
     ));
     notifyListeners();
+  }
+
+  /// 若有活动项目，为 code/review 子 Agent 注入绑定到当前项目的代码工具与模型，
+  /// 使"提交需求 → 写文件"在桌面端同样成立。
+  void _prepareCodingAgents() {
+    final Project? project = projects.active;
+    if (project == null) return;
+    final Workspace workspace = Workspace(
+      project: project,
+      policy: PermissionPolicy()..grant(Permission.read)..grant(Permission.write),
+      logger: logger,
+    );
+    final CodeTool codeTool = CodeTool(workspace: workspace, logger: logger);
+    for (final String role in const <String>['code', 'review']) {
+      master.registerSubAgent(SubAgent(
+        id: 'sub-$role',
+        role: role,
+        description: '负责 $role：读写工作区文件',
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: 'default',
+        codeTool: codeTool,
+        targetPath: 'generated_output.txt',
+      ));
+    }
   }
 
   List<Task> get tasks => master.queue.tasks;

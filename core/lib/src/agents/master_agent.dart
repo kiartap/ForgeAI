@@ -136,17 +136,22 @@ class MasterAgent extends Agent {
     if (cid != null && models.has(cid)) {
       final String prompt = '把以下需求拆成 JSON 计划：{"tasks":[{"title","description","role","depends_on":[索引]}]}\n\n$requirement';
       try {
-        raw = await models.complete(cid, prompt);
+        raw = await models.complete(
+          cid,
+          prompt,
+          systemPrompt: '你是任务规划器。只输出 JSON：{"tasks":[{"title","description","role","depends_on":[索引]}]}，不要输出任何解释文字或 Markdown 代码块标记。role 从 code/review/search/terminal/build/test 中选择。',
+        );
       } catch (e) {
         logger.warn(id, 'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
       }
     }
     final Plan plan = parsePlan(raw);
 
-    // 将计划写入任务队列，建立依赖。
+    // 将计划写入任务队列，建立依赖。使用时间戳前缀保证多次提交的 id 唯一。
+    final String prefix = 'task-${DateTime.now().microsecondsSinceEpoch}-';
     final List<String> ids = <String>[];
     for (int i = 0; i < plan.tasks.length; i++) {
-      ids.add('task-$i');
+      ids.add('$prefix$i');
     }
     for (int i = 0; i < plan.tasks.length; i++) {
       final PlanItem item = plan.tasks[i];

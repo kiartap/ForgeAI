@@ -25,6 +25,7 @@ dist/
 credentials.json
 forgeai_session
 headless/data/
+forgeai_data/
 
 # 系统
 .DS_Store

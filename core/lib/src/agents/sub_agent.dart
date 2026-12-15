@@ -9,11 +9,18 @@ import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
 import '../rpc/message_schema.dart';
 import '../tools/logger.dart';
+import '../workspace/code_tool.dart';
 
 class SubAgent extends Agent {
   final ModelManager models;
   final Logger logger;
   final List<ToolExecutor> tools;
+
+  /// 代码编写工具（可选）：模型生成的文件内容经它落盘。
+  final CodeTool? codeTool;
+
+  /// 模型未显式指定文件时的默认目标路径。
+  final String? targetPath;
 
   SubAgent({
     required String id,
@@ -24,6 +31,8 @@ class SubAgent extends Agent {
     required this.logger,
     String? modelConfigId,
     this.tools = const <ToolExecutor>[],
+    this.codeTool,
+    this.targetPath,
   }) : super(
           id: id,
           role: role,
@@ -46,32 +55,57 @@ class SubAgent extends Agent {
     };
     context.addAll(task.context);
 
-    // 若无模型，退化为本地工具执行（如命令/检索），保证无网络也能工作。
+    final String? configId = modelConfigId;
     Object? toolOutput;
     String? toolError;
-    for (final ToolExecutor tool in tools) {
-      if (!tool.canHandle(task.role)) continue;
-      try {
-        toolOutput = await tool.run(context);
-      } catch (e) {
-        toolError = e.toString();
-      }
-      break;
-    }
-
-    final String? configId = modelConfigId;
-    Object? modelOutput;
+    String? modelOutput;
     String? modelError;
+    Map<String, dynamic>? applied;
+
+    // 1) 有模型：调用模型生成结果（代码 Agent 会带系统提示引导输出文件块）。
     if (configId != null && models.has(configId)) {
       final String prompt = const JsonEncoder.withIndent('  ').convert(context);
       try {
-        modelOutput = await models.complete(configId, prompt);
+        modelOutput = await models.complete(
+          configId,
+          prompt,
+          systemPrompt: codeTool?.systemPrompt(targetPath: targetPath),
+        );
       } catch (e) {
         modelError = e.toString();
       }
     }
 
-    if (toolError != null || (modelError != null && toolOutput == null)) {
+    // 2) 代码工具：把模型输出真正落盘（这是"AI 写代码"的关键一步）。
+    if (modelOutput != null && codeTool != null) {
+      try {
+        applied = await codeTool!.apply(
+          modelOutput,
+          targetPath: targetPath,
+          reason: 'agent:$role',
+        );
+      } catch (e) {
+        toolError = e.toString();
+      }
+    }
+
+    // 3) 无模型输出时，退化为本地工具执行（命令/检索等）。
+    if (modelOutput == null) {
+      for (final ToolExecutor tool in tools) {
+        if (!tool.canHandle(task.role)) continue;
+        try {
+          toolOutput = await tool.run(context);
+        } catch (e) {
+          toolError = e.toString();
+        }
+        break;
+      }
+    } else {
+      toolOutput = null;
+    }
+
+    if (toolError != null ||
+        (modelError != null && modelOutput == null && toolOutput == null)) {
       final String msg = modelError ?? toolError ?? 'execution failed';
       logger.error(id, 'task ${task.id} failed: $msg');
       bus.publish(
@@ -93,6 +127,7 @@ class SubAgent extends Agent {
     final Map<String, dynamic> out = <String, dynamic>{
       if (toolOutput != null) 'tool_output': toolOutput,
       if (modelOutput != null) 'model_output': modelOutput,
+      if (applied != null) 'applied': applied,
       'agent_id': id,
       'role': role,
     };

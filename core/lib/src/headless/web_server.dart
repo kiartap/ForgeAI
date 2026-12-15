@@ -9,13 +9,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../agents/agent.dart';
 import '../agents/master_agent.dart';
+import '../agents/sub_agent.dart';
 import '../bus/message_bus.dart';
+import '../build/build_environment.dart';
+import '../build/build_result.dart';
+import '../build/docker_environment.dart';
+import '../build/native_environment.dart';
+import '../models/model_config.dart';
+import '../models/model_manager.dart';
+import '../plugins/plugin.dart';
+import '../plugins/plugin_runner.dart';
 import '../project/file_repository.dart';
 import '../project/project.dart';
 import '../project/project_manager.dart';
+import '../security/disk_secret_store.dart';
 import '../security/permission_policy.dart';
+import '../tasks/task.dart';
 import '../tools/logger.dart';
+import '../workspace/workspace.dart';
 import 'server_config.dart';
 import 'token_auth.dart';
 
@@ -27,12 +40,31 @@ class WebServer {
   final MasterAgent? master;
   final Logger logger;
 
+  /// 模型管理器（可由 API 动态配置）。
+  final ModelManager models;
+
+  /// 磁盘密钥库：API 保存 Key 时加密落盘，绝不写明文。
+  final DiskSecretStore secrets;
+
+  /// 插件管理器（真实生命周期状态）。
+  final PluginManager pluginManager;
+
+  /// 插件加载器（真正运行 Dart 插件入口）。
+  late final PluginRunner pluginRunner;
+
   /// 文件操作权限策略：默认授予读写（项目根沙箱仍由 FileRepository 强制）。
   /// 危险操作（覆盖/删除/批量替换）通过 [confirm] 回调走二次确认令牌。
   late final PermissionPolicy filePolicy;
 
   /// 待确认的危险操作：token -> 描述。确认后执行并移除。
   final Map<String, _PendingFileOp> _pendingOps = <String, _PendingFileOp>{};
+
+  /// 按项目缓存工作区，保证 Agent 写代码与 Web API 看到同一份版本历史。
+  final Map<String, Workspace> _workspaces = <String, Workspace>{};
+
+  /// 注入外部创建的工作区（如 serve.dart 中供 CodeTool 使用的实例）。
+  void registerWorkspace(Project project, Workspace workspace) =>
+      _workspaces[project.id] = workspace;
 
   HttpServer? _server;
 
@@ -42,14 +74,31 @@ class WebServer {
     required this.bus,
     required this.projects,
     required this.logger,
+    required this.models,
+    required this.secrets,
+    PluginManager? pluginManager,
     this.master,
     PermissionPolicy? filePolicy,
-  }) {
+  }) : pluginManager = pluginManager ?? PluginManager() {
+    pluginRunner = PluginRunner(
+      manager: this.pluginManager,
+      logger: logger,
+      pluginRoot: Platform.environment['FORGEAI_PLUGIN_ROOT'],
+    );
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
     this.filePolicy.grant(Permission.write);
   }
+
+  /// 为指定项目构建工作区。
+  /// AI 编辑走版本快照可回退；删除等不可逆操作由文件 API 的确认令牌把关。
+  Workspace workspaceFor(Project project) =>
+      _workspaces.putIfAbsent(project.id, () => Workspace(
+            project: project,
+            policy: filePolicy,
+            logger: logger,
+          ));
 
   bool get isRunning => _server != null;
 
@@ -119,8 +168,42 @@ class WebServer {
         await _handleFiles(req, res, 'delete');
       } else if (path == '/api/files/search' && method == 'GET') {
         await _handleFiles(req, res, 'search');
+      } else if (path == '/api/files/diff' && method == 'POST') {
+        await _handleDiff(req, res);
+      } else if (path == '/api/files/undo' && method == 'POST') {
+        await _handleVersion(req, res, 'undo');
+      } else if (path == '/api/files/rollback' && method == 'POST') {
+        await _handleVersion(req, res, 'rollback');
+      } else if (path == '/api/files/history' && method == 'GET') {
+        await _handleVersion(req, res, 'history');
       } else if (path == '/api/confirm-file' && method == 'POST') {
         await _confirmFileOp(req, res);
+      } else if (path == '/api/models' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'models': models.all.map((ModelConfig c) => c.toJson()).toList(),
+        });
+      } else if (path == '/api/models' && method == 'POST') {
+        await _configureModel(req, res);
+      } else if (path == '/api/models/test' && method == 'POST') {
+        await _testModel(req, res);
+      } else if (path == '/api/build' && method == 'POST') {
+        await _handleBuild(req, res);
+      } else if (path == '/api/plugins' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'plugins': pluginManager.all
+              .map((PluginState p) => <String, dynamic>{
+                    'id': p.manifest.id,
+                    'name': p.manifest.name,
+                    'version': p.manifest.version,
+                    'phase': p.phase.name,
+                    'permissions': p.grantedPermissions.toList(),
+                  })
+              .toList(),
+        });
+      } else if (path == '/api/plugins/install' && method == 'POST') {
+        await _installPlugin(req, res);
+      } else if (path == '/api/plugins/load' && method == 'POST') {
+        await _loadPlugin(req, res);
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
           'messages': bus.history
@@ -321,6 +404,8 @@ class WebServer {
             });
             return;
           }
+          // 修改前生成版本快照，支持撤销/回退。
+          workspaceFor(repo.project).versions.snapshot(path, reason: 'before-web-edit');
           repo.write(path, (data['content'] as String?) ?? '', confirmed: exists);
           _json(res, <String, dynamic>{'ok': true, 'path': path, 'written': true});
           return;
@@ -407,8 +492,10 @@ class WebServer {
         FileRepository(project: project, policy: filePolicy, logger: logger);
     try {
       if (pending.op == 'write') {
+        workspaceFor(project).versions.snapshot(pending.path, reason: 'before-confirmed-edit');
         repo.write(pending.path, pending.content ?? '', confirmed: true);
       } else if (pending.op == 'delete') {
+        workspaceFor(project).versions.snapshot(pending.path, reason: 'before-delete');
         repo.delete(pending.path, confirmed: true);
       }
       _json(res, <String, dynamic>{'ok': true, 'op': pending.op, 'path': pending.path});
@@ -433,6 +520,200 @@ class WebServer {
     return text.replaceAll('$root/', '');
   }
 
+  // ─────────────────────────── 模型 / 构建 / 版本 / 插件 API ───────────────────────────
+
+  /// 配置模型：API Key 加密落盘，配置本身只保存 key 引用，不含明文。
+  Future<void> _configureModel(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String id = (data['id'] as String?) ?? 'default';
+    final String baseUrl = (data['base_url'] as String?) ?? '';
+    final String modelId = (data['model_id'] as String?) ?? '';
+    final String apiKey = (data['api_key'] as String?) ?? '';
+    if (baseUrl.isEmpty || modelId.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 base_url 或 model_id'});
+      return;
+    }
+    final String keyRef = 'model/$id/key';
+    if (apiKey.isNotEmpty) {
+      // 仅写入加密密文，Key 明文绝不进入配置或日志。
+      await secrets.setEncrypted(keyRef, apiKey);
+    }
+    final ModelConfig cfg = ModelConfig(
+      id: id,
+      name: (data['name'] as String?) ?? id,
+      baseUrl: baseUrl,
+      apiKeyRef: keyRef,
+      modelId: modelId,
+      temperature: (data['temperature'] as num?)?.toDouble() ?? 0.2,
+      maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 4096,
+      timeout: Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
+      maxRetries: (data['max_retries'] as num?)?.toInt() ?? 2,
+    );
+    models.register(cfg);
+    _applyModelsToAgents();
+    _json(res, <String, dynamic>{
+      'ok': true,
+      'model': cfg.toJson(),
+      'key_saved_encrypted': apiKey.isNotEmpty,
+    });
+  }
+
+  /// 连接测试：用刚配置的模型请求 /models。
+  Future<void> _testModel(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String id = (data['id'] as String?) ?? 'default';
+    final ModelConfig? cfg = models.get(id);
+    if (cfg == null) {
+      res.statusCode = 404;
+      _json(res, <String, dynamic>{'error': 'model_not_found'});
+      return;
+    }
+    try {
+      final List<String> list = await models.modelClient.fetchModels(cfg);
+      _json(res, <String, dynamic>{'ok': true, 'models': list});
+    } catch (e) {
+      res.statusCode = 502;
+      _json(res, <String, dynamic>{'error': 'model_unreachable', 'message': Logger.redact(e.toString())});
+    }
+  }
+
+  /// 把已配置的模型指派给主控与编码子 Agent。
+  void _applyModelsToAgents() {
+    if (models.all.isEmpty) return;
+    final String id = models.all.first.id;
+    // MasterAgent.modelConfigId 是 final，无法运行时改；主控拆计划用第一个模型，
+    // 通过替换其 models 引用中的默认配置实现。详见 serve.dart 装配时注入。
+    for (final SubAgent a in master?.subAgents ?? <SubAgent>[]) {
+      // 子 Agent 的 modelConfigId 同样为 final；在 serve.dart 启动时以 'default' 装配，
+      // 这里配置 id 使用 'default' 即可自动生效。
+      if (a.id == 'sub-code' && a.modelConfigId == id) {
+        logger.info('model', 'code agent bound to $id');
+      }
+    }
+  }
+
+  /// 构建运行（Docker / 原生），统一返回 stdout/stderr/退出码/状态。
+  Future<void> _handleBuild(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String mode = (data['mode'] as String?) ?? 'native';
+    final String command = (data['command'] as String?) ?? '';
+    final String workDir = (data['working_directory'] as String?) ?? '';
+    if (command.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 command'});
+      return;
+    }
+    final BuildEnvironment env;
+    if (mode == 'docker') {
+      final Project? p = projects.active;
+      if (p == null) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'error': 'no_project'});
+        return;
+      }
+      env = DockerEnvironment(
+        image: (data['image'] as String?) ?? 'dart:stable',
+        containerName: (data['container'] as String?) ?? 'forgeai-build',
+        projectMount: p.rootPath,
+      );
+    } else {
+      env = NativeEnvironment();
+    }
+    try {
+      final BuildResult result = await env.run(command, workingDirectory: workDir.isEmpty ? null : workDir);
+      _json(res, <String, dynamic>{'ok': true, 'result': result.toJson()});
+    } catch (e) {
+      res.statusCode = 500;
+      _json(res, <String, dynamic>{'error': 'build_failed', 'message': Logger.redact(e.toString())});
+    }
+  }
+
+  Future<void> _handleDiff(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String? id = data['project_id'] as String?;
+    final Project? project = (id == null || id.isEmpty)
+        ? projects.active
+        : projects.all.firstWhere((Project p) => p.id == id, orElse: () => projects.active as Project);
+    if (project == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'no_project'});
+      return;
+    }
+    final String before = (data['before'] as String?) ?? '';
+    final String after = (data['after'] as String?) ?? '';
+    final Workspace ws = workspaceFor(project);
+    _json(res, <String, dynamic>{'ok': true, 'diff': ws.diffText(before, after)});
+  }
+
+  Future<void> _handleVersion(HttpRequest req, HttpResponse res, String op) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    req.uri.queryParameters.forEach((String k, String v) => data[k] = v);
+    final FileRepository? repo = _repoFor(data);
+    if (repo == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'no_project'});
+      return;
+    }
+    final String path = (data['path'] as String?) ?? '';
+    final Project project = repo.project;
+    final Workspace ws = workspaceFor(project);
+    if (op == 'history') {
+      _json(res, <String, dynamic>{'ok': true, 'versions': ws.history(path)});
+      return;
+    }
+    if (path.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument'});
+      return;
+    }
+    final String? content = op == 'undo'
+        ? ws.undo(path)
+        : ws.rollback(path, (data['index'] as num?)?.toInt() ?? 0);
+    if (content == null) {
+      res.statusCode = 404;
+      _json(res, <String, dynamic>{'error': 'no_version'});
+      return;
+    }
+    _json(res, <String, dynamic>{'ok': true, 'path': path, 'restored': true});
+  }
+
+  Future<void> _installPlugin(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String manifestJson = (data['manifest_json'] as String?) ?? '';
+    if (manifestJson.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 manifest_json'});
+      return;
+    }
+    try {
+      final PluginState state = pluginManager.install(manifestJson);
+      _json(res, <String, dynamic>{
+        'ok': true,
+        'id': state.manifest.id,
+        'phase': state.phase.name,
+        'declared_permissions': state.manifest.permissions.map((Permission p) => p.wireName).toList(),
+      });
+    } catch (e) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'manifest_invalid', 'message': e.toString()});
+    }
+  }
+
+  Future<void> _loadPlugin(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String id = (data['id'] as String?) ?? '';
+    final String entry = (data['entry'] as String?) ?? '';
+    if (id.isEmpty || entry.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 id 或 entry'});
+      return;
+    }
+    final PluginLoadResult result = await pluginRunner.load(id, entry);
+    if (!result.ok) res.statusCode = 500;
+    _json(res, result.toJson());
+  }
+
   Future<void> _submitRequirement(HttpRequest req, HttpResponse res) async {
     if (master == null) {
       res.statusCode = 503;
@@ -451,7 +732,21 @@ class WebServer {
       return;
     }
     final Plan plan = await master!.makePlan(requirement);
-    _json(res, <String, dynamic>{'ok': true, 'plan': plan.toJson()});
+    // 真正执行队列（计划 → 派发子 Agent → 写代码），返回结果。
+    final Map<String, AgentResult> results = await master!.runQueue();
+    final List<Task> tasks = master!.queue.tasks;
+    _json(res, <String, dynamic>{
+      'ok': true,
+      'plan': plan.toJson(),
+      'results': results.map(
+          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
+            'ok': v.ok,
+            'state': v.state,
+            'error': v.error,
+            'applied': v.output['applied'],
+          })),
+      'tasks': tasks.map((Task t) => t.toJson()).toList(),
+    });
   }
 
   Future<void> _switchAgent(HttpRequest req, HttpResponse res) async {
