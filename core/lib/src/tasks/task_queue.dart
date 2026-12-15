@@ -57,6 +57,49 @@ class TaskQueue {
     }
   }
 
+  /// 暂停单个任务（running/pending → waiting）。返回是否找到该任务。
+  bool pause(String id) {
+    final Task? t = _tasks[id];
+    if (t == null || t.isTerminal) return false;
+    t.pause();
+    return true;
+  }
+
+  /// 继续单个任务（waiting → pending，可由 next() 重新调度）。
+  bool resume(String id) {
+    final Task? t = _tasks[id];
+    if (t == null) return false;
+    t.resume();
+    return t.state == TaskState.pending;
+  }
+
+  /// 取消单个未终止任务。
+  bool cancel(String id) {
+    final Task? t = _tasks[id];
+    if (t == null || t.isTerminal) return false;
+    t.cancel();
+    return true;
+  }
+
+  /// 重试单个失败任务：回到 pending 并清零重试计数，可再次调度。
+  bool retry(String id) {
+    final Task? t = _tasks[id];
+    if (t == null) return false;
+    if (t.state == TaskState.failed || t.state == TaskState.cancelled) {
+      t.reset();
+      return true;
+    }
+    return false;
+  }
+
+  /// 重新执行单个任务（无论当前状态，回到 pending）。
+  bool rerun(String id) {
+    final Task? t = _tasks[id];
+    if (t == null) return false;
+    t.reset();
+    return true;
+  }
+
   /// 检测依赖环，返回构成环的任务 id 列表（空表示无环）。
   List<String> detectCycle() {
     const String visiting = 'visiting';

@@ -112,6 +112,52 @@ void main() {
       ]);
       expect(q.detectCycle(), isNotEmpty);
     });
+
+    test('单任务暂停/继续/取消/重试/重执行', () async {
+      final TaskQueue q = TaskQueue();
+      final Task t = Task(id: 't', title: 'T', description: '');
+      q.add(t);
+
+      expect(q.pause('t'), isTrue);
+      expect(t.state, TaskState.waiting);
+      expect(q.next(), isNull);
+      expect(q.resume('t'), isTrue);
+      expect(q.next(), t);
+
+      // 失败但未耗尽重试时自动回到 pending，可再次调度。
+      t.start();
+      t.fail('boom');
+      expect(t.retries, 1);
+      expect(t.state, TaskState.pending);
+      expect(q.next(), t);
+
+      // rerun 对任意任务回到 pending（并重建 done，可再次等待）。
+      t.start();
+      expect(q.rerun('t'), isTrue);
+      expect(t.state, TaskState.pending);
+      final Future<Object?> rerunDone = t.done;
+
+      // cancel 单个任务：新的 done future 抛取消异常。
+      expect(q.cancel('t'), isTrue);
+      expect(t.state, TaskState.cancelled);
+      await expectLater(rerunDone, throwsA(isA<TaskCancelledException>()));
+
+      // retry 针对 failed 任务：消费掉原 error future 后验证回到 pending。
+      final Task t2 = Task(id: 't2', title: 'T2', description: '');
+      q.add(t2);
+      t2.done.catchError((_) => null); // 消费耗尽重试后的 error，避免未捕获。
+      t2.start();
+      for (int i = 0; i <= t2.maxRetries; i++) {
+        t2.fail('boom');
+      }
+      expect(t2.state, TaskState.failed);
+      expect(q.retry('t2'), isTrue);
+      expect(t2.state, TaskState.pending);
+
+      // 不存在的 id 返回 false。
+      expect(q.pause('nope'), isFalse);
+      expect(q.retry('nope'), isFalse);
+    });
   });
 
   group('PermissionPolicy', () {
@@ -181,6 +227,24 @@ void main() {
       expect(mgr.hasPermission('p1', 'terminal'), isFalse);
       mgr.markCrashed('p1', 'boom');
       expect(mgr.hasPermission('p1', 'network'), isFalse);
+    });
+
+    test('禁用/卸载状态转换', () {
+      final mgr = PluginManager();
+      mgr.install(jsonEncode({
+        'id': 'p2', 'name': 'P2', 'version': '1', 'api_version': 1,
+        'entry': 'main.dart', 'min_host_version': '0.1', 'description': 'd',
+        'permissions': ['filesystem:read'],
+      }));
+      mgr.authorize('p2', ['filesystem:read']);
+      mgr.initialize('p2');
+      mgr.start('p2');
+      expect(mgr.get('p2')!.phase, PluginPhase.running);
+      mgr.disable('p2');
+      expect(mgr.get('p2')!.phase, PluginPhase.disabled);
+      expect(mgr.hasPermission('p2', 'filesystem:read'), isFalse);
+      mgr.unload('p2');
+      expect(mgr.get('p2')!.phase, PluginPhase.unloaded);
     });
   });
 
@@ -336,6 +400,21 @@ void main() {
     test('不记录 API Key', () {
       expect(Logger.redact('api_key=sk-12345'), isNot(contains('sk-12345')));
       expect(Logger.redact('Authorization: Bearer abc.def'), isNot(contains('abc.def')));
+    });
+  });
+
+  group('基础语法高亮', () {
+    test('Dart 词法分类与 HTML 转义', () {
+      const src = '// hi\nfinal int x = 42; // note\nString s = "a<b";';
+      final tokens = DartHighlighter.tokenize(src);
+      expect(tokens.any((t) => t.text == 'final' && t.kind == TokenKind.keyword), isTrue);
+      expect(tokens.any((t) => t.text == '42' && t.kind == TokenKind.number), isTrue);
+      expect(tokens.any((t) => t.text.startsWith('//') && t.kind == TokenKind.comment), isTrue);
+      expect(tokens.any((t) => t.text.contains('a<b') && t.kind == TokenKind.string), isTrue);
+      final html = DartHighlighter.toHtml('// <x>\nfinal y = 1;');
+      expect(html, contains('&lt;x&gt;')); // HTML 转义防注入
+      expect(html, contains('tok-keyword'));
+      expect(html, contains('tok-comment'));
     });
   });
 }

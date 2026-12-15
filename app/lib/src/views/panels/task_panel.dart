@@ -30,25 +30,34 @@ class TaskPanel extends StatelessWidget {
                   tooltip: '暂停',
                   icon: const Icon(Icons.pause, size: 18),
                   onPressed: t.state == core.TaskState.running
-                      ? () { t.pause(); state.logger.info('ui', 'paused ${t.id}'); }
+                      ? () => state.controlTask('pause', t.id, run: false)
                       : null,
                 ),
                 IconButton(
                   tooltip: '继续',
                   icon: const Icon(Icons.play_arrow, size: 18),
                   onPressed: t.state == core.TaskState.waiting
-                      ? () { t.resume(); state.logger.info('ui', 'resumed ${t.id}'); }
+                      ? () => state.controlTask('resume', t.id)
                       : null,
                 ),
                 IconButton(
                   tooltip: '取消',
                   icon: const Icon(Icons.cancel, size: 18),
-                  onPressed: !t.isTerminal ? () => t.cancel() : null,
+                  onPressed: !t.isTerminal
+                      ? () => state.controlTask('cancel', t.id, run: false)
+                      : null,
+                ),
+                IconButton(
+                  tooltip: '重试',
+                  icon: const Icon(Icons.replay, size: 18),
+                  onPressed: t.state == core.TaskState.failed
+                      ? () => state.controlTask('retry', t.id)
+                      : null,
                 ),
                 IconButton(
                   tooltip: '重新执行',
-                  icon: const Icon(Icons.replay, size: 18),
-                  onPressed: () { t.reset(); state.logger.info('ui', 'reset ${t.id}'); },
+                  icon: const Icon(Icons.refresh, size: 18),
+                  onPressed: () => state.controlTask('rerun', t.id),
                 ),
               ],
             ),

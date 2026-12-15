@@ -26,7 +26,7 @@ class Task {
   DateTime? startedAt;
   DateTime? finishedAt;
 
-  final Completer<Object?> _done = Completer<Object?>();
+  Completer<Object?> _done = Completer<Object?>();
   final StreamController<String> _stateChanges =
       StreamController<String>.broadcast();
   bool _cancelled = false;
@@ -116,6 +116,8 @@ class Task {
     retries = 0;
     startedAt = null;
     finishedAt = null;
+    // 重建 done completer，使重试/重执行后仍能再次等待完成。
+    _done = Completer<Object?>();
     _setState(TaskState.pending);
   }
 

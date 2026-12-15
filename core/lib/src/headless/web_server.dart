@@ -104,7 +104,17 @@ class WebServer {
 
   Future<void> start() async {
     if (_server != null) return;
-    _server = await HttpServer.bind(config.host, config.port);
+    if (config.https) {
+      if (config.certPath == null || config.keyPath == null) {
+        throw StateError('启用 HTTPS 必须提供证书与私钥路径（--cert / --key）');
+      }
+      final SecurityContext ctx = SecurityContext()
+        ..useCertificateChain(config.certPath!)
+        ..usePrivateKey(config.keyPath!);
+      _server = await HttpServer.bindSecure(config.host, config.port, ctx);
+    } else {
+      _server = await HttpServer.bind(config.host, config.port);
+    }
     _server!.listen(_handle);
     logger.info('web', 'headless server started at ${config.accessUrl}');
   }
@@ -204,6 +214,27 @@ class WebServer {
         await _installPlugin(req, res);
       } else if (path == '/api/plugins/load' && method == 'POST') {
         await _loadPlugin(req, res);
+      } else if (path == '/api/plugins/disable' && method == 'POST') {
+        final String id = (await _readBody(req))['id'] as String? ?? '';
+        pluginManager.disable(id);
+        _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
+      } else if (path == '/api/plugins/unload' && method == 'POST') {
+        final String id = (await _readBody(req))['id'] as String? ?? '';
+        pluginManager.unload(id);
+        _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
+      } else if (path == '/api/plugins/permission' && method == 'POST') {
+        // body: { id, grant: [permissions] } —— 用户授权（仅授予 manifest 声明的权限）。
+        final Map<String, dynamic> data = await _readBody(req);
+        final String id = data['id'] as String? ?? '';
+        final List<String> grant = (data['grant'] as List<dynamic>?)
+            ?.map((dynamic e) => e.toString())
+            .toList() ?? <String>[];
+        pluginManager.authorize(id, grant);
+        final PluginState? s = pluginManager.get(id);
+        _json(res, <String, dynamic>{
+          'ok': s != null,
+          'granted': s?.grantedPermissions.toList() ?? <String>[],
+        });
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
           'messages': bus.history
@@ -217,6 +248,8 @@ class WebServer {
                 .map((var t) => t.toJson())
                 .toList(growable: false);
         _json(res, <String, dynamic>{'tasks': tasks});
+      } else if (path == '/api/task' && method == 'POST') {
+        await _handleTaskAction(req, res);
       } else if (path == '/api/requirement' && method == 'POST') {
         await _submitRequirement(req, res);
       } else if (path == '/api/confirm' && method == 'POST') {
@@ -712,6 +745,70 @@ class WebServer {
     final PluginLoadResult result = await pluginRunner.load(id, entry);
     if (!result.ok) res.statusCode = 500;
     _json(res, result.toJson());
+  }
+
+  /// 单任务控制：pause / resume / cancel / retry / rerun。
+  /// body: { action, id, run? } —— run=true 时 resume/retry/rerun 后立即重跑队列。
+  Future<void> _handleTaskAction(HttpRequest req, HttpResponse res) async {
+    if (master == null) {
+      res.statusCode = 503;
+      _json(res, <String, dynamic>{'error': 'master_agent_unavailable'});
+      return;
+    }
+    final Map<String, dynamic> data = await _readBody(req);
+    final String action = (data['action'] as String?) ?? '';
+    final String id = (data['id'] as String?) ?? '';
+    final bool run = data['run'] as bool? ?? false;
+    if (id.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'missing_id'});
+      return;
+    }
+    bool ok = false;
+    switch (action) {
+      case 'pause':
+        ok = master!.queue.pause(id);
+        break;
+      case 'resume':
+        ok = master!.queue.resume(id);
+        break;
+      case 'cancel':
+        ok = master!.queue.cancel(id);
+        break;
+      case 'retry':
+        ok = master!.queue.retry(id);
+        break;
+      case 'rerun':
+        ok = master!.queue.rerun(id);
+        break;
+      default:
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'error': 'unknown_action', 'action': action});
+        return;
+    }
+    if (!ok) {
+      res.statusCode = 404;
+      _json(res, <String, dynamic>{'error': 'task_not_actionable', 'id': id, 'action': action});
+      return;
+    }
+    Map<String, AgentResult>? rerunResults;
+    if (run && (action == 'resume' || action == 'retry' || action == 'rerun')) {
+      rerunResults = await master!.runQueue();
+    }
+    final Task? t = master!.queue.get(id);
+    _json(res, <String, dynamic>{
+      'ok': true,
+      'action': action,
+      'state': t?.state,
+      if (rerunResults != null)
+        'results': rerunResults.map(
+          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
+            'ok': v.ok,
+            'state': v.state,
+            'error': v.error,
+            'applied': v.output['applied'],
+          })),
+    });
   }
 
   Future<void> _submitRequirement(HttpRequest req, HttpResponse res) async {

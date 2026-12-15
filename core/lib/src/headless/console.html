@@ -94,6 +94,15 @@
   .card label { font-size:13px; color:var(--muted); }
 
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel-2); border:1px solid var(--line); border-radius:var(--r10); padding:10px 16px; display:none; z-index:80; }
+
+  /* 代码区与基础语法高亮 */
+  .file-view { margin-top:10px; border-top:1px solid var(--line); padding-top:10px; }
+  .file-view .bar { display:flex; gap:6px; align-items:center; margin-bottom:8px; }
+  .file-view pre { margin:0; padding:10px; background:#0e1014; border:1px solid var(--line); border-radius:8px;
+    overflow:auto; max-height:280px; font-family:var(--mono); font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
+  .tok-keyword{color:#c586f0;} .tok-string{color:#9ece6a;} .tok-comment{color:#6b7a8f; font-style:italic;}
+  .tok-number{color:#e5c07b;} .tok-annotation{color:#7dcfff;}
+  .diff-add{color:var(--ok);} .diff-del{color:var(--err);} .diff-same{color:var(--muted);}
   @media(max-width:900px){ #app,#app.with-right { grid-template-columns:1fr; } .sidebar,.right{display:none;} }
 </style>
 </head>
@@ -161,6 +170,18 @@
         <button class="ghost" onclick="createFile()">新建</button>
       </div>
       <div id="fileTree" class="mini">加载中…</div>
+      <div class="file-view">
+        <div class="bar"><span class="mini" id="curFile">未选择文件</span></div>
+        <pre id="fileCode">（点击左侧文件查看内容）</pre>
+        <div class="bar" style="margin-top:8px">
+          <button class="ghost" onclick="saveCurrentFile()">保存</button>
+          <button class="ghost" onclick="showFileDiff()">差异</button>
+          <button class="ghost" onclick="showFileHistory()">历史</button>
+          <button class="ghost" onclick="undoCurrentFile()">撤销</button>
+        </div>
+        <textarea id="fileEditor" rows="4" style="margin-top:8px;display:none" placeholder="编辑文件内容"></textarea>
+        <div id="fileInfo" class="mini" style="margin-top:8px"></div>
+      </div>
     </div>
     <div class="tab-body" id="tab-plan"><div id="planView" class="mini">尚无计划</div></div>
     <div class="tab-body" id="tab-changes"><div id="changesView" class="mini">尚无改动记录</div></div>
@@ -197,7 +218,12 @@
 
 <script>
 let sid = 'session-1';
-async function api(path, opts){ const r=await fetch(path,opts); const j=await r.json().catch(()=>({})); if(r.status===401){showLogin(j.message);throw new Error(j.message)} return {r,j}; }
+async function api(path, opts){
+  let r=await fetch(path,opts), j=await r.json().catch(()=>({}));
+  if(r.status===429){ await new Promise(x=>setTimeout(x,220)); r=await fetch(path,opts); j=await r.json().catch(()=>({})); }
+  if(r.status===401){ showLogin(j.message); throw new Error(j.message); }
+  return {r,j};
+}
 function showLogin(m){ document.getElementById('login').style.display='block'; document.getElementById('app').style.display='none'; if(m)document.getElementById('loginMsg').textContent=m; }
 function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2200); }
 async function login(){
@@ -237,11 +263,87 @@ async function createFile(){
 async function loadFiles(){
   const {j}=await api('/api/files/list');
   const items=j.items||[];
-  document.getElementById('fileTree').innerHTML=items.map(x=>'<div class="tree-item">'+(x.is_dir?'📁 ':'📄 ')+x.path+'</div>').join('')||'（空项目）';
+  const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  document.getElementById('fileTree').innerHTML=items.map(x=>'<div class="tree-item" '+
+    (x.is_dir?'':'onclick="openFile(\''+esc(x.path)+'\')"')+'>'+(x.is_dir?'📁 ':'📄 ')+esc(x.path)+'</div>').join('')||'（空项目）';
+}
+
+// 基础语法高亮（词法级），与 core DartHighlighter 行为一致。
+const KW=new Set(('abstract as assert async await base break case catch class const continue default deferred do dynamic else enum export extends extension external factory false final finally for get hide if implements import in interface is late library mixin new null on operator part required rethrow return sealed set show static super switch sync this throw true try typedef var void when while with yield').split(' '));
+function escHtml(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function highlightDart(src){
+  const re=/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|@[A-Za-z_]\w*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b/g;
+  let out='',last=0,m;
+  while((m=re.exec(src))!==null){
+    out+=escHtml(src.slice(last,m.index));
+    const s=m[0]; let cls='';
+    if(s.startsWith('//')||s.startsWith('/*'))cls='tok-comment';
+    else if(s.startsWith("'")||s.startsWith('"'))cls='tok-string';
+    else if(s.startsWith('@'))cls='tok-annotation';
+    else if(/^\d/.test(s))cls='tok-number';
+    else if(KW.has(s))cls='tok-keyword';
+    out+=cls?('<span class="'+cls+'">'+escHtml(s)+'</span>'):escHtml(s);
+    last=re.lastIndex;
+  }
+  return out+escHtml(src.slice(last));
+}
+let currentFile=null, originalContent='';
+async function openFile(path){
+  const {r,j}=await api('/api/files/read?path='+encodeURIComponent(path));
+  if(!r.ok){toast(j.error||'读取失败');return;}
+  currentFile=path; originalContent=j.content||'';
+  document.getElementById('curFile').textContent=path;
+  document.getElementById('fileCode').innerHTML=highlightDart(originalContent);
+  const ed=document.getElementById('fileEditor'); ed.style.display='block'; ed.value=originalContent;
+  document.getElementById('fileInfo').textContent='';
+}
+async function saveCurrentFile(){
+  if(!currentFile){toast('请先选择文件');return;}
+  const content=document.getElementById('fileEditor').value;
+  const {r,j}=await api('/api/files/write',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:currentFile,content})});
+  if(r.ok){document.getElementById('fileCode').innerHTML=highlightDart(content);originalContent=content;toast('已保存 '+currentFile);}
+  else if(j.confirm_token){
+    const c=await api('/api/confirm-file',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({confirm_token:j.confirm_token,path:currentFile,content})});
+    if(c.r.ok){document.getElementById('fileCode').innerHTML=highlightDart(content);originalContent=content;toast('已确认保存 '+currentFile);}
+    else toast(c.j.error||'确认失败');
+  }
+  else toast(j.error||'保存失败');
+}
+async function showFileDiff(){
+  if(!currentFile){toast('请先选择文件');return;}
+  const content=document.getElementById('fileEditor').value;
+  const {r,j}=await api('/api/files/diff',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({before:originalContent,after:content})});
+  const lines=(j.diff||[]).map(d=>'<div class="diff-'+({'+':'add','-':'del',' ':'same'}[d.type]||'same')+'">'+escHtml(d.type+' '+d.text)+'</div>').join('');
+  document.getElementById('fileInfo').innerHTML='<b>差异</b>'+(lines||'<div class="mini">无差异</div>');
+}
+async function showFileHistory(){
+  if(!currentFile){toast('请先选择文件');return;}
+  const {r,j}=await api('/api/files/history?path='+encodeURIComponent(currentFile));
+  const rows=(j.versions||[]).map(v=>'<div class="mini">'+escHtml(v.at)+' · '+escHtml(v.reason||'')+' · '+v.bytes+'B</div>').join('');
+  document.getElementById('fileInfo').innerHTML='<b>历史版本</b>'+(rows||'<div class="mini">无历史</div>');
+}
+async function undoCurrentFile(){
+  if(!currentFile){toast('请先选择文件');return;}
+  const {r,j}=await api('/api/files/undo',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:currentFile})});
+  if(r.ok){toast('已撤销');await openFile(currentFile);}else toast(j.error||'撤销失败');
 }
 async function loadPlugins(){
   const {j}=await api('/api/plugins');
-  document.getElementById('pluginView').innerHTML=(j.plugins||[]).map(p=>'<div class="tree-item">🧩 '+p.name+' <span class="mini">'+p.version+' · '+p.phase+'</span>'+(p.permissions||[]).map(x=>'<span class="perm">'+x+'</span>').join('')+'</div>').join('')||'（未安装插件）';
+  const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  document.getElementById('pluginView').innerHTML=(j.plugins||[]).map(p=>'<div class="tree-item">🧩 '+esc(p.name)+
+    ' <span class="mini">'+esc(p.version)+' · '+esc(p.phase)+'</span>'+
+    (p.permissions||[]).map(x=>'<span class="perm">'+esc(x)+'</span>').join('')+
+    '<span style="float:right"><button class="ghost" style="padding:1px 6px" onclick="pluginAction(\'disable\',\''+esc(p.id)+'\')">禁用</button> '+
+    '<button class="ghost" style="padding:1px 6px" onclick="pluginAction(\'unload\',\''+esc(p.id)+'\')">卸载</button></span></div>').join('')||'（未安装插件）';
+}
+async function pluginAction(action,id){
+  const {r,j}=await api('/api/plugins/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+  toast(r.ok?(action+' '+id+' → '+(j.phase||'ok')):(j.error||'操作失败'));
+  await loadPlugins();
 }
 async function loadModels(){
   const {j}=await api('/api/models');
@@ -252,12 +354,29 @@ async function loadModels(){
 async function loadJobs(){
   const {j}=await api('/api/tasks'); const tasks=j.tasks||[];
   document.getElementById('jobCount').textContent=tasks.length;
-  document.getElementById('jobList').innerHTML=tasks.map(t=>'<div class="job"><span class="st '+t.state+'"></span><span class="cmd">'+t.title+'</span><span class="elapsed">'+(t.finished_at?'完成':'运行')+' · '+t.state+'</span></div>').join('')||'<div class="job"><span class="mini">暂无后台任务</span></div>',
-  '';
+  const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  document.getElementById('jobList').innerHTML=tasks.map(t=>{
+    const act=(a,label,dis)=>'<button class="ghost" style="padding:2px 7px" '+(dis?'disabled':'')+' onclick="taskAction(\''+a+'\',\''+esc(t.id)+'\')">'+label+'</button>';
+    const terminal=['done','failed','cancelled'].includes(t.state);
+    const controls=act('pause','暂停',t.state!=='running')+act('resume','继续',t.state!=='waiting')+
+      act('retry','重试',t.state!=='failed')+act('rerun','重执行',false)+act('cancel','取消',terminal);
+    return '<div class="job"><span class="st '+esc(t.state)+'"></span><span class="cmd">'+esc(t.title)+'</span>'+
+      '<span class="elapsed">'+esc(t.state)+'</span><span style="display:flex;gap:3px">'+controls+'</span></div>';
+  }).join('')||'<div class="job"><span class="mini">暂无后台任务</span></div>';
+}
+async function taskAction(action,id){
+  const {r,j}=await api('/api/task',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,id,run:action!=='pause'&&action!=='cancel'})});
+  toast(r.ok?('已'+action+': '+id):(j.error||'操作失败'));
+  await loadJobs();
 }
 async function load(){
-  const s=(await api('/api/status')).j; document.getElementById('addr').textContent=s.url||''; document.getElementById('projCount').textContent=s.projects||0;
-  await Promise.all([loadFiles(),loadPlugins(),loadModels(),loadJobs()]);
+  try{ const s=(await api('/api/status')).j; document.getElementById('addr').textContent=s.url||''; document.getElementById('projCount').textContent=s.projects||0; }catch(_){}
+  // 串行加载，避免并发请求触发频率限制；各自独立捕获，单个失败不影响其它面板。
+  for(const fn of [loadFiles,loadPlugins,loadModels,loadJobs]){
+    await new Promise(r=>setTimeout(r,180)); // 请求前拉开间隔（服务端最小间隔 100ms）
+    try{ await fn(); }catch(e){ /* 面板保留上次内容 */ }
+  }
 }
 async function installPlugin(){
   const v=document.getElementById('pluginManifest').value.trim(); if(!v)return;

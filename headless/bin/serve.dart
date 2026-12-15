@@ -47,8 +47,17 @@ Future<void> main(List<String> args) async {
   final ServerConfig config = ServerConfig();
   config.host = opt.host;
   config.port = opt.port;
+  config.https = opt.https;
+  config.certPath = opt.certPath;
+  config.keyPath = opt.keyPath;
+  config.reverseProxyHeader = opt.reverseProxyHeader;
   if (opt.lanConfirmed) {
     config.setListenAddress(opt.host, confirmed: true);
+  }
+  if (opt.https && (opt.certPath == null || opt.keyPath == null)) {
+    stderr.writeln('错误：--https 需要同时提供 --cert 与 --key');
+    exitCode = 2;
+    return;
   }
 
   final WebServer server = WebServer(
@@ -141,6 +150,10 @@ class _Options {
   bool regenToken = false;
   bool lanConfirmed = false;
   bool stop = false;
+  bool https = false;
+  String? certPath;
+  String? keyPath;
+  String? reverseProxyHeader;
 
   static const String helpText = '''
 用法: dart bin/serve.dart [选项]
@@ -151,6 +164,10 @@ class _Options {
   --token <token>        用户配置访问 Token（首次启动；不推荐放命令行，建议用 FORGEAI_ACCESS_TOKEN 环境变量）
   --project-root <path>  打开/创建项目根目录
   --confirm-lan          确认绑定到 0.0.0.0（暴露到网络）
+  --https                启用 HTTPS（需同时提供 --cert 与 --key）
+  --cert <path>          HTTPS 证书链 PEM 路径
+  --key <path>           HTTPS 私钥 PEM 路径
+  --reverse-proxy-header <name>  反向代理传递真实 IP 的请求头（如 X-Forwarded-For）
   --status               查看访问地址与 Token 提示
   --regen-token          重新生成 Token
   --stop                 停止服务（向运行实例发送信号）
@@ -189,6 +206,18 @@ class _Options {
           break;
         case '--project-root':
           if (i + 1 < args.length) o.projectRoot = args[++i];
+          break;
+        case '--https':
+          o.https = true;
+          break;
+        case '--cert':
+          if (i + 1 < args.length) o.certPath = args[++i];
+          break;
+        case '--key':
+          if (i + 1 < args.length) o.keyPath = args[++i];
+          break;
+        case '--reverse-proxy-header':
+          if (i + 1 < args.length) o.reverseProxyHeader = args[++i];
           break;
       }
     }

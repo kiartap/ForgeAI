@@ -42,6 +42,7 @@ export 'src/project/project.dart';
 export 'src/project/project_manager.dart';
 export 'src/project/file_repository.dart';
 export 'src/project/diff.dart';
+export 'src/project/syntax_highlight.dart';
 
 // Build
 export 'src/build/build_result.dart';

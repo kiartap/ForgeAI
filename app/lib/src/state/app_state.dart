@@ -89,6 +89,35 @@ class AppState with ChangeNotifier {
 
   List<Task> get tasks => master.queue.tasks;
 
+  /// 单任务控制：pause / resume / cancel / retry / rerun。
+  /// resume/retry/rerun 后按需重跑队列，使任务真正重新执行。
+  Future<bool> controlTask(String action, String id, {bool run = true}) async {
+    bool ok = false;
+    switch (action) {
+      case 'pause':
+        ok = master.queue.pause(id);
+        break;
+      case 'resume':
+        ok = master.queue.resume(id);
+        break;
+      case 'cancel':
+        ok = master.queue.cancel(id);
+        break;
+      case 'retry':
+        ok = master.queue.retry(id);
+        break;
+      case 'rerun':
+        ok = master.queue.rerun(id);
+        break;
+    }
+    if (ok && run && (action == 'resume' || action == 'retry' || action == 'rerun')) {
+      await master.runQueue();
+    }
+    logger.info('ui', '$action $id -> $ok');
+    notifyListeners();
+    return ok;
+  }
+
   List<SubAgent> get subAgents => master.subAgents;
 
   void assignAgent(String role, String agentId) {
