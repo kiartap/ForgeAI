@@ -1,57 +1,18 @@
-/// Example Dart plugin entry point (2.4).
+/// 最小 Dart 原生插件示例。
 ///
-/// Plugins do NOT touch host internals directly. They speak JSON-RPC 2.0 to
-/// the host bridge over stdio. The host enforces the permissions declared in
-/// manifest.json. This first version only loads Dart plugins; the entry module
-/// is compiled as a plugin module by the host.
-library;
+/// 插件不直接访问宿主内部对象，只通过宿主提供的 JSON-RPC 桥调用能力。
+/// 此示例仅声明 notification 权限，未授权时无法调用任何需要权限的方法。
 
 import 'dart:convert';
 import 'dart:io';
 
-/// What this plugin exposes to the host:
-/// - tool.greet : takes {"name": "..."} and returns a greeting string.
-/// - notification: on enable it announces itself via the notification method.
 void main() {
-  // Register our tool with the host.
-  final register = jsonEncode({
-    'jsonrpc': '2.0',
-    'id': 1,
-    'method': 'tools.register',
-    'params': {
-      'name': 'greet',
-      'description': 'Greet someone by name',
-      'parameters': {'name': 'string'},
-    },
-  });
-  stdout.writeln(register);
-
-  // Announce readiness.
-  final ready = jsonEncode({
-    'jsonrpc': '2.0',
-    'method': 'notification',
-    'params': {'event': 'plugin.enabled', 'plugin': 'com.forgeai.example.hello'},
-  });
-  stdout.writeln(ready);
-
-  // Main loop: respond to tool.call requests from the host.
-  stdin.transform(utf8.decoder).transform(const LineSplitter()).listen((line) async {
-    final Map<String, Object?> msg;
-    try {
-      msg = jsonDecode(line) as Map<String, Object?>;
-    } catch (_) {
-      return;
-    }
-    if (msg['method'] == 'tool.call') {
-      final params = (msg['params'] as Map? ?? const {});
-      final args = params['arguments'] as Map? ?? const {};
-      final name = args['name']?.toString() ?? 'world';
-      final reply = jsonEncode({
-        'jsonrpc': '2.0',
-        'id': msg['id'],
-        'result': {'greeting': 'Hello, $name! from Hello Plugin'},
-      });
-      stdout.writeln(reply);
-    }
-  });
+  // 插件入口：由宿主按 manifest.entry 加载。
+  // 真实插件在此注册桥方法、订阅宿主事件；此处给出最小可运行骨架。
+  final Map<String, dynamic> descriptor = <String, dynamic>{
+    'plugin': 'com.forgeai.example',
+    'api_version': 1,
+    'status': 'initialized',
+  };
+  stdout.writeln(jsonEncode(descriptor));
 }

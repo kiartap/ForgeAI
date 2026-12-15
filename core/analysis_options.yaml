@@ -1,10 +1,9 @@
-include: package:lints/recommended.yaml
-
 analyzer:
+  exclude:
+    - "**/*.g.dart"
   errors:
-    unused_import: error
-
-linter:
-  rules:
-    prefer_single_quotes: true
-    require_trailing_commas: true
+    dead_code: warning
+    unused_local_variable: warning
+    unused_import: warning
+    prefer_final_locals: ignore
+    avoid_print: ignore

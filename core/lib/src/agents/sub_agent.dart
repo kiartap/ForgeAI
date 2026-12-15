@@ -1,61 +1,121 @@
-import '../rpc/message_schema.dart';
-import '../tasks/task.dart';
-import 'agent.dart';
-import 'tool.dart';
-
-/// A sub agent responsible for a concrete kind of task (2.1).
+/// 子 Agent：负责具体任务（编码/审查/检索/命令/报错分析/构建/测试）。
 ///
-/// The first version ships built-in roles: code, review, search, command,
-/// analysis, test. Plugins can register more agent types later.
+/// 只获得完成任务所需上下文，不读取全部聊天/文件/历史。
+
+import 'dart:convert';
+
+import '../agents/agent.dart';
+import '../bus/message_bus.dart';
+import '../models/model_manager.dart';
+import '../rpc/message_schema.dart';
+import '../tools/logger.dart';
+
 class SubAgent extends Agent {
-  final ToolRegistry tools;
+  final ModelManager models;
+  final Logger logger;
+  final List<ToolExecutor> tools;
 
   SubAgent({
-    required super.id,
-    required super.role,
-    required super.bus,
-    required this.tools,
-  });
+    required String id,
+    required String role,
+    required String description,
+    required MessageBus bus,
+    required this.models,
+    required this.logger,
+    String? modelConfigId,
+    this.tools = const <ToolExecutor>[],
+  }) : super(
+          id: id,
+          role: role,
+          description: description,
+          modelConfigId: modelConfigId,
+          bus: bus,
+        );
 
   @override
-  Future<Object?> execute(Task task) async {
-    final stopwatch = Stopwatch()..start();
-    emit(MessageType.status, TaskState.running, task.id, parentTaskId: task.parentId);
+  Future<AgentResult> execute(AgentTask task) async {
+    final Stopwatch sw = Stopwatch()..start();
+    emitStatus(task.id, TaskState.running,
+        payload: <String, dynamic>{'role': role});
 
-    try {
-      final results = <Object?>[];
-      for (final call in task.toolCalls) {
-        final tool = tools.lookup(call.name);
-        if (tool == null) {
-          throw StateError('unknown tool: ${call.name}');
-        }
-        final r = await tool.call(call.arguments);
-        if (!r.ok) throw StateError(r.error ?? 'tool ${call.name} failed');
-        results.add(r.data);
+    // 构造最小上下文：仅标题、描述与显式传入的上下文键。
+    final Map<String, dynamic> context = <String, dynamic>{
+      'title': task.title,
+      'description': task.description,
+      'role': task.role,
+    };
+    context.addAll(task.context);
+
+    // 若无模型，退化为本地工具执行（如命令/检索），保证无网络也能工作。
+    Object? toolOutput;
+    String? toolError;
+    for (final ToolExecutor tool in tools) {
+      if (!tool.canHandle(task.role)) continue;
+      try {
+        toolOutput = await tool.run(context);
+      } catch (e) {
+        toolError = e.toString();
       }
-
-      final artifacts = results
-          .whereType<Map<String, Object?>>()
-          .map((m) => m['artifact'])
-          .whereType<String>()
-          .toList();
-
-      emit(MessageType.result, TaskState.done, task.id,
-          parentTaskId: task.parentId,
-          payload: {'result': results, 'artifacts': artifacts},
-          trace: TaskTrace(elapsed: stopwatch.elapsed, retries: task.retries));
-      return results;
-    } catch (e) {
-      emit(MessageType.error, TaskState.failed, task.id,
-          parentTaskId: task.parentId,
-          payload: {'error': '$e'},
-          trace: TaskTrace(elapsed: stopwatch.elapsed, retries: task.retries));
-      rethrow;
+      break;
     }
-  }
 
-  Future<Object?> cancel(Task task) async {
-    emit(MessageType.cancel, TaskState.cancelled, task.id, parentTaskId: task.parentId);
-    return null;
+    final String? configId = modelConfigId;
+    Object? modelOutput;
+    String? modelError;
+    if (configId != null && models.has(configId)) {
+      final String prompt = const JsonEncoder.withIndent('  ').convert(context);
+      try {
+        modelOutput = await models.complete(configId, prompt);
+      } catch (e) {
+        modelError = e.toString();
+      }
+    }
+
+    if (toolError != null || (modelError != null && toolOutput == null)) {
+      final String msg = modelError ?? toolError ?? 'execution failed';
+      logger.error(id, 'task ${task.id} failed: $msg');
+      bus.publish(
+        id,
+        AgentMessage(
+          taskId: task.id,
+          parentTaskId: task.parentId,
+          agentId: id,
+          type: MessageType.error,
+          state: TaskState.failed,
+          payload: <String, dynamic>{'error': msg},
+          trace: TaskTrace(elapsed: sw.elapsed, model: configId),
+        ),
+      );
+      return AgentResult.failure(msg,
+          trace: TaskTrace(elapsed: sw.elapsed, model: configId));
+    }
+
+    final Map<String, dynamic> out = <String, dynamic>{
+      if (toolOutput != null) 'tool_output': toolOutput,
+      if (modelOutput != null) 'model_output': modelOutput,
+      'agent_id': id,
+      'role': role,
+    };
+    bus.publish(
+      id,
+      AgentMessage(
+        taskId: task.id,
+        parentTaskId: task.parentId,
+        agentId: id,
+        type: MessageType.result,
+        state: TaskState.done,
+        payload: out,
+        trace: TaskTrace(elapsed: sw.elapsed, model: configId),
+      ),
+    );
+    logger.info(id, 'task ${task.id} done in ${sw.elapsedMilliseconds}ms');
+    return AgentResult.success(out,
+        trace: TaskTrace(elapsed: sw.elapsed, model: configId));
   }
+}
+
+/// 本地工具执行器（由宿主注册，如 terminal/search/build 等）。
+abstract class ToolExecutor {
+  bool canHandle(String role);
+  Future<Object?> run(Map<String, dynamic> context);
 }

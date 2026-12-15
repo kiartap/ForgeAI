@@ -1,126 +1,235 @@
+/// OpenAI 兼容接口客户端。
+///
+/// 支持：连接测试、流式输出、模型列表（服务支持时）、超时、重试、错误提示。
+/// 默认只向用户配置的 Base URL 发送请求，不自动上传用户代码。
+/// 使用 dart:io HttpClient，不绑定第三方网络库。
+
 import 'dart:async';
 import 'dart:convert';
-
-import 'package:http/http.dart' as http;
+import 'dart:io';
 
 import 'model_config.dart';
+import '../security/secret_store.dart';
+import '../tools/logger.dart';
 
-/// Minimal OpenAI-compatible chat client with streaming support (2.3).
+class ModelCallException implements Exception {
+  final String message;
+  final int? statusCode;
+  ModelCallException(this.message, {this.statusCode});
+  @override
+  String toString() => 'ModelCallException: $message';
+}
+
+class ChatMessage {
+  final String role;
+  final String content;
+  const ChatMessage(this.role, this.content);
+  Map<String, dynamic> toJson() =>
+      <String, dynamic>{'role': role, 'content': content};
+}
+
+class StreamChunk {
+  final String delta;
+  final bool done;
+  const StreamChunk(this.delta, this.done);
+}
+
 class ModelClient {
-  final ModelConfig config;
-  final http.Client _client;
+  final SecretStore secrets;
+  final Logger logger;
 
-  ModelClient(this.config, [http.Client? client]) : _client = client ?? http.Client();
+  ModelClient({required this.secrets, required this.logger});
 
-  Uri get _chatUri => Uri.parse('${config.baseUrl.replaceAll(RegExp(r'/$'), '')}/chat/completions');
+  Uri _endpoint(ModelConfig cfg, String path) {
+    final String base = cfg.baseUrl.endsWith('/')
+        ? cfg.baseUrl.substring(0, cfg.baseUrl.length - 1)
+        : cfg.baseUrl;
+    return Uri.parse('$base$path');
+  }
 
-  Map<String, String> get _headers => {
+  Future<String> _apiKey(ModelConfig cfg) async {
+    final String? key = await secrets.getDecrypted(cfg.apiKeyRef);
+    if (key == null || key.isEmpty) {
+      throw ModelCallException('API Key 未配置或无法解密（ref=${cfg.apiKeyRef}）');
+    }
+    return key;
+  }
+
+  Map<String, String> _headers(ModelConfig cfg, String key) =>
+      <String, String>{
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ${config.apiKey}',
+        'Authorization': 'Bearer $key',
       };
 
-  /// Non-streaming completion.
-  Future<String> chat(List<Map<String, String>> messages) async {
-    final body = jsonEncode({
-      'model': config.model,
-      'messages': messages,
-      'temperature': config.temperature,
-      'max_tokens': config.maxTokens,
-      'stream': false,
-    });
-
-    var attempt = 0;
-    while (true) {
-      try {
-        final resp = await _client
-            .post(_chatUri, headers: _headers, body: body)
-            .timeout(config.timeout);
-        if (resp.statusCode == 200) {
-          final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, Object?>;
-          final choices = data['choices'] as List? ?? const [];
-          if (choices.isEmpty) throw StateError('empty choices');
-          final msg = (choices.first as Map)['message'] as Map;
-          final content = msg['content']?.toString() ?? '';
-          return content;
-        }
-        final err = _extractError(resp.body);
-        if (resp.statusCode == 429 || resp.statusCode >= 500) {
-          if (++attempt > config.maxRetries) throw ModelException('status ${resp.statusCode}: $err');
-          await Future.delayed(Duration(milliseconds: 500 * attempt * attempt));
-          continue;
-        }
-        throw ModelException('status ${resp.statusCode}: $err');
-      } catch (e) {
-        if (e is ModelException) rethrow;
-        if (++attempt > config.maxRetries) throw ModelException('request failed: $e');
-        await Future.delayed(Duration(milliseconds: 300 * attempt));
-      }
-    }
+  HttpClient _client(ModelConfig cfg) {
+    final HttpClient c = HttpClient();
+    c.connectionTimeout = cfg.timeout;
+    c.idleTimeout = cfg.timeout;
+    return c;
   }
 
-  /// Streaming completion. Emits content deltas.
-  Stream<String> chatStream(List<Map<String, String>> messages) async* {
-    final body = jsonEncode({
-      'model': config.model,
-      'messages': messages,
-      'temperature': config.temperature,
-      'max_tokens': config.maxTokens,
-      'stream': true,
-    });
-
-    final req = http.Request('POST', _chatUri)
-      ..headers.addAll(_headers)
-      ..body = body;
-    final streamed = await _client.send(req).timeout(config.timeout);
-
-    if (streamed.statusCode != 200) {
-      final err = await streamed.stream.bytesToString();
-      throw ModelException('status ${streamed.statusCode}: ${_extractError(err)}');
-    }
-
-    await for (final line in streamed.stream.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (!line.startsWith('data:')) continue;
-      final payload = line.substring(5).trim();
-      if (payload == '[DONE]') break;
-      try {
-        final data = jsonDecode(payload) as Map<String, Object?>;
-        final choices = data['choices'] as List? ?? const [];
-        if (choices.isEmpty) continue;
-        final delta = (choices.first as Map)['delta'] as Map? ?? const {};
-        final content = delta['content']?.toString();
-        if (content != null && content.isNotEmpty) yield content;
-      } catch (_) {/* skip malformed chunk */}
-    }
-  }
-
-  /// Test connectivity (2.3: connection test).
-  Future<bool> testConnection() async {
+  /// 连接测试：请求 /models，成功即视为可用。
+  Future<bool> testConnection(ModelConfig cfg) async {
     try {
-      await _client
-          .get(Uri.parse('${config.baseUrl.replaceAll(RegExp(r'/$'), '')}/models'),
-              headers: _headers)
-          .timeout(const Duration(seconds: 15));
+      await fetchModels(cfg);
       return true;
-    } catch (_) {
+    } on ModelCallException {
       return false;
     }
   }
 
-  String _extractError(String body) {
+  /// 获取模型列表。服务不支持时抛出 ModelCallException(404)。
+  Future<List<String>> fetchModels(ModelConfig cfg) async {
+    final String key = await _apiKey(cfg);
+    final HttpClient client = _client(cfg);
     try {
-      final m = jsonDecode(body) as Map<String, Object?>;
-      return m['error']?.toString() ?? body;
-    } catch (_) {
-      return body;
+      final HttpClientRequest req =
+          await client.getUrl(_endpoint(cfg, '/models')).timeout(cfg.timeout);
+      _headers(cfg, key).forEach(req.headers.set);
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
+      final String body = await utf8.decoder.bind(res).join();
+      if (res.statusCode != 200) {
+        throw ModelCallException('GET /models 失败: HTTP ${res.statusCode}',
+            statusCode: res.statusCode);
+      }
+      final Map<String, dynamic> json =
+          jsonDecode(body) as Map<String, dynamic>;
+      final List<dynamic> data = (json['data'] as List<dynamic>?) ?? <dynamic>[];
+      return data
+          .map((dynamic e) => (e is Map && e['id'] is String) ? e['id'] as String : '')
+          .where((String s) => s.isNotEmpty)
+          .toList();
+    } on SocketException catch (e) {
+      throw ModelCallException('网络不可达: ${e.message}');
+    } on TimeoutException {
+      throw ModelCallException('连接超时');
+    } finally {
+      client.close();
     }
   }
 
-  void close() => _client.close();
-}
+  /// 单次补全（非流式），带重试。
+  Future<String> complete(ModelConfig cfg, String prompt,
+      {List<ChatMessage>? history}) async {
+    final List<ChatMessage> messages = <ChatMessage>[
+      ...?history,
+      ChatMessage('user', prompt),
+    ];
+    int attempt = 0;
+    Object? lastError;
+    while (attempt <= cfg.maxRetries) {
+      try {
+        return await _completeOnce(cfg, messages);
+      } catch (e) {
+        lastError = e;
+        attempt += 1;
+        if (attempt > cfg.maxRetries) break;
+        logger.warn('model',
+            'request failed (attempt $attempt/${cfg.maxRetries}): ${Logger.redact(e.toString())}');
+      }
+    }
+    throw ModelCallException('补全失败（重试 ${cfg.maxRetries} 次）: ${lastError}');
+  }
 
-class ModelException implements Exception {
-  final String message;
-  ModelException(this.message);
-  @override
-  String toString() => 'ModelException: $message';
+  Future<String> _completeOnce(
+      ModelConfig cfg, List<ChatMessage> messages) async {
+    final String key = await _apiKey(cfg);
+    final HttpClient client = _client(cfg);
+    try {
+      final HttpClientRequest req = await client
+          .postUrl(_endpoint(cfg, '/chat/completions'))
+          .timeout(cfg.timeout);
+      _headers(cfg, key).forEach(req.headers.set);
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'model': cfg.modelId,
+        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
+        'temperature': cfg.temperature,
+        'max_tokens': cfg.maxTokens,
+        'stream': false,
+      };
+      req.write(jsonEncode(payload));
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
+      final String body = await utf8.decoder.bind(res).join();
+      if (res.statusCode != 200) {
+        throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+            statusCode: res.statusCode);
+      }
+      final Map<String, dynamic> json = jsonDecode(body) as Map<String, dynamic>;
+      final List<dynamic> choices = (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+      if (choices.isEmpty) throw ModelCallException('响应无 choices');
+      final Map<String, dynamic> first = choices.first as Map<String, dynamic>;
+      final Object? content = (first['message'] as Map?)?['content'];
+      return content?.toString() ?? '';
+    } on SocketException catch (e) {
+      throw ModelCallException('网络不可达: ${e.message}');
+    } on TimeoutException {
+      throw ModelCallException('请求超时');
+    } finally {
+      client.close();
+    }
+  }
+
+  /// 流式输出。逐块返回 delta，结束时 done=true。
+  Stream<StreamChunk> stream(ModelConfig cfg, String prompt,
+      {List<ChatMessage>? history}) async* {
+    final List<ChatMessage> messages = <ChatMessage>[
+      ...?history,
+      ChatMessage('user', prompt),
+    ];
+    final String key = await _apiKey(cfg);
+    final HttpClient client = _client(cfg);
+    try {
+      final HttpClientRequest req = await client
+          .postUrl(_endpoint(cfg, '/chat/completions'))
+          .timeout(cfg.timeout);
+      _headers(cfg, key).forEach(req.headers.set);
+      req.write(jsonEncode(<String, dynamic>{
+        'model': cfg.modelId,
+        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
+        'temperature': cfg.temperature,
+        'max_tokens': cfg.maxTokens,
+        'stream': true,
+      }));
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
+      if (res.statusCode != 200) {
+        final String body = await utf8.decoder.bind(res).join();
+        throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+            statusCode: res.statusCode);
+      }
+      final Stream<String> lines =
+          utf8.decoder.bind(res).transform(LineSplitter());
+      await for (final String line in lines) {
+        if (!line.startsWith('data:')) continue;
+        final String data = line.substring(5).trim();
+        if (data == '[DONE]') {
+          yield const StreamChunk('', true);
+          break;
+        }
+        try {
+          final Map<String, dynamic> json = jsonDecode(data) as Map<String, dynamic>;
+          final List<dynamic> choices = (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+          if (choices.isEmpty) continue;
+          final Object? delta =
+              (choices.first as Map)['delta'] is Map
+                  ? ((choices.first as Map)['delta'] as Map)['content']
+                  : null;
+          if (delta != null) yield StreamChunk(delta.toString(), false);
+        } catch (_) {
+          // 忽略无法解析的 SSE 分片，避免单行错误中断整体流。
+        }
+      }
+    } on SocketException catch (e) {
+      throw ModelCallException('网络不可达: ${e.message}');
+    } on TimeoutException {
+      throw ModelCallException('流式请求超时');
+    } finally {
+      client.close();
+    }
+  }
+
+  /// 错误响应截断，且绝不回显 Authorization 等敏感头。
+  String _safeSnippet(String body) {
+    final String redacted = Logger.redact(body);
+    return redacted.length > 200 ? '${redacted.substring(0, 200)}…' : redacted;
+  }
 }

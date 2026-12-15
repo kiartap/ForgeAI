@@ -1,0 +1,11 @@
+name: forgeai_headless
+description: ForgeAI Linux 无头模式入口 - 运行核心服务与带 Token 的网页 UI。
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: '>=2.17.0 <4.0.0'
+
+dependencies:
+  forgeai_core:
+    path: ../core

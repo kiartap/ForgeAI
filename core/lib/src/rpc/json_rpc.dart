@@ -1,86 +1,146 @@
+/// JSON-RPC 2.0 编解码。
+///
+/// 区分 request / response(result|error) / notification，解析失败返回 parseError。
+/// 该格式同时用于进程内与跨进程（stdio / WebSocket），保持消息一致。
+
 import 'dart:convert';
 
-/// JSON-RPC 2.0 implementation shared by agents, plugins and transports.
-class JsonRpc {
-  static const version = '2.0';
-
-  static Map<String, Object?> request(Object id, String method, [Object? params]) => {
-    'jsonrpc': version,
-    'id': id,
-    'method': method,
-    if (params != null) 'params': params,
-  };
-
-  static Map<String, Object?> response(Object? id, Object? result) => {
-    'jsonrpc': version,
-    'id': id,
-    'result': result,
-  };
-
-  static Map<String, Object?> errorResponse(Object? id, int code, String message, [Object? data]) => {
-    'jsonrpc': version,
-    'id': id,
-    'error': {
-      'code': code,
-      'message': message,
-      if (data != null) 'data': data,
-    },
-  };
-
-  static Map<String, Object?> notification(String method, [Object? params]) => {
-    'jsonrpc': version,
-    'method': method,
-    if (params != null) 'params': params,
-  };
-
-  /// Parse and classify an incoming JSON-RPC message.
-  static RpcMessage parse(String raw) {
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } catch (e) {
-      return RpcMessage.parseError('Invalid JSON: $e');
-    }
-    if (decoded is! Map) return RpcMessage.parseError('Message must be a JSON object');
-    final m = Map<String, Object?>.from(decoded);
-    if (m['jsonrpc'] != version) return RpcMessage.parseError('jsonrpc must be "2.0"');
-    if (m['method'] != null && m['error'] == null && m['result'] == null) {
-      final hasId = m.containsKey('id');
-      return hasId
-          ? RpcMessage.request(m['id'], m['method'] as String, m['params'])
-          : RpcMessage.notification(m['method'] as String, m['params']);
-    }
-    if (m.containsKey('error')) {
-      return RpcMessage.error(m['id'], m['error']);
-    }
-    if (m.containsKey('result')) {
-      return RpcMessage.result(m['id'], m['result']);
-    }
-    return RpcMessage.parseError('Invalid request');
-  }
+class RpcMessageType {
+  static const String request = 'request';
+  static const String result = 'result';
+  static const String error = 'error';
+  static const String notification = 'notification';
+  static const String parseError = 'parseError';
 }
 
 class RpcMessage {
-  final RpcMessageType type;
+  final String type;
   final Object? id;
   final String? method;
   final Object? params;
   final Object? result;
-  final Object? error;
-  final String? parseError;
+  final Map<String, dynamic>? error;
 
-  RpcMessage._(this.type, {this.id, this.method, this.params, this.result, this.error, this.parseError});
+  const RpcMessage._({
+    required this.type,
+    this.id,
+    this.method,
+    this.params,
+    this.result,
+    this.error,
+  });
 
-  factory RpcMessage.request(Object? id, String method, Object? params) =>
-      RpcMessage._(RpcMessageType.request, id: id, method: method, params: params);
-  factory RpcMessage.notification(String method, Object? params) =>
-      RpcMessage._(RpcMessageType.notification, method: method, params: params);
-  factory RpcMessage.result(Object? id, Object? result) =>
-      RpcMessage._(RpcMessageType.result, id: id, result: result);
-  factory RpcMessage.error(Object? id, Object? error) =>
-      RpcMessage._(RpcMessageType.error, id: id, error: error);
-  factory RpcMessage.parseError(String msg) =>
-      RpcMessage._(RpcMessageType.parseError, parseError: msg);
+  factory RpcMessage.request(Object id, String method, [Object? params]) {
+    return RpcMessage._(
+        type: RpcMessageType.request, id: id, method: method, params: params);
+  }
+
+  factory RpcMessage.notification(String method, [Object? params]) {
+    return RpcMessage._(
+        type: RpcMessageType.notification, method: method, params: params);
+  }
+
+  factory RpcMessage.response(Object id, Object result) {
+    return RpcMessage._(type: RpcMessageType.result, id: id, result: result);
+  }
+
+  factory RpcMessage.errorResponse(
+      Object? id, int code, String message, [Object? data]) {
+    return RpcMessage._(
+      type: RpcMessageType.error,
+      id: id,
+      error: <String, dynamic>{
+        'code': code,
+        'message': message,
+        if (data != null) 'data': data,
+      },
+    );
+  }
+
+  factory RpcMessage.parseError([String detail = '']) {
+    return RpcMessage._(
+      type: RpcMessageType.parseError,
+      error: <String, dynamic>{
+        'code': -32700,
+        'message': 'Parse error${detail.isEmpty ? '' : ': $detail'}',
+      },
+    );
+  }
+
+  bool get isRequest => type == RpcMessageType.request;
+  bool get isNotification => type == RpcMessageType.notification;
+  bool get isError =>
+      type == RpcMessageType.error || type == RpcMessageType.parseError;
+
+  String toJsonString() {
+    final Map<String, dynamic> m = <String, dynamic>{'jsonrpc': '2.0'};
+    switch (type) {
+      case RpcMessageType.request:
+        m['id'] = id;
+        m['method'] = method;
+        if (params != null) m['params'] = params;
+        break;
+      case RpcMessageType.notification:
+        m['method'] = method;
+        if (params != null) m['params'] = params;
+        break;
+      case RpcMessageType.result:
+        m['id'] = id;
+        m['result'] = result;
+        break;
+      case RpcMessageType.error:
+        m['id'] = id;
+        m['error'] = error;
+        break;
+    }
+    return jsonEncode(m);
+  }
+
+  /// 从 JSON 文本解析。任何异常都归一化为 parseError，保证调用方健壮。
+  static RpcMessage parse(String text) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return RpcMessage.parseError();
+    }
+    if (decoded is! Map) return RpcMessage.parseError('not an object');
+    final Map<dynamic, dynamic> m = decoded;
+    if (m['jsonrpc'] != '2.0') {
+      return RpcMessage.parseError('invalid version');
+    }
+    if (m.containsKey('error')) {
+      return RpcMessage._(
+        type: RpcMessageType.error,
+        id: m['id'],
+        error: (m['error'] is Map)
+            ? Map<String, dynamic>.from(m['error'] as Map)
+            : <String, dynamic>{'code': -32603, 'message': 'invalid error'},
+      );
+    }
+    if (m.containsKey('result')) {
+      return RpcMessage._(
+          type: RpcMessageType.result, id: m['id'], result: m['result']);
+    }
+    if (m['method'] is String) {
+      final bool hasId = m.containsKey('id') && m['id'] != null;
+      return RpcMessage._(
+        type: hasId ? RpcMessageType.request : RpcMessageType.notification,
+        id: hasId ? m['id'] : null,
+        method: m['method'] as String,
+        params: m['params'],
+      );
+    }
+    return RpcMessage.parseError('missing method/result/error');
+  }
+
+  Map<String, dynamic> toMap() {
+    final Map<String, dynamic> m = <String, dynamic>{'jsonrpc': '2.0'};
+    if (id != null) m['id'] = id;
+    if (method != null) m['method'] = method;
+    if (params != null) m['params'] = params;
+    if (result != null) m['result'] = result;
+    if (error != null) m['error'] = error;
+    return m;
+  }
 }
-
-enum RpcMessageType { request, notification, result, error, parseError }

@@ -1,70 +1,41 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import '../../state/app_state.dart';
 
-import '../state/app_state.dart';
-
-/// Top bar: requirement input + run actions (2.1 user submits requirement,
-/// auto or manual dispatch).
-class CommandBar extends StatefulWidget {
-  const CommandBar({super.key});
-
-  @override
-  State<CommandBar> createState() => _CommandBarState();
-}
-
-class _CommandBarState extends State<CommandBar> {
-  final _controller = TextEditingController();
-  bool _busy = false;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final text = _controller.text.trim();
-    if (text.isEmpty) return;
-    setState(() => _busy = true);
-    final state = context.read<AppState>();
-    await state.submitRequirement(text);
-    await state.runQueue();
-    _controller.clear();
-    if (mounted) setState(() => _busy = false);
-  }
+/// 顶部命令栏：项目/无头服务状态与快捷操作。
+class CommandBar extends StatelessWidget {
+  final AppState state;
+  final VoidCallback onOpenSettings;
+  const CommandBar({
+    super.key,
+    required this.state,
+    required this.onOpenSettings,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final project = state.projects.active;
     return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
-      ),
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      color: const Color(0xFF1E1E1E),
       child: Row(
         children: [
-          Icon(Icons.auto_awesome, color: Theme.of(context).colorScheme.primary),
+          const Icon(Icons.code, color: Colors.blue, size: 20),
           const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _controller,
-              enabled: !_busy,
-              decoration: InputDecoration(
-                hintText: '描述你的开发需求…',
-                filled: true,
-                isDense: true,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-              ),
-              onSubmitted: (_) => _submit(),
+          const Text('ForgeAI',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          const SizedBox(width: 16),
+          Text('项目: ${project?.name ?? "未打开"}'),
+          const Spacer(),
+          if (state.headlessRunning)
+            Chip(
+              avatar: const Icon(Icons.web, size: 14),
+              label: Text(state.headlessConfig.accessUrl),
             ),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            onPressed: _busy ? null : _submit,
-            icon: _busy
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.send),
-            label: const Text('提交'),
+          IconButton(
+            tooltip: '设置（模型 / Agent / 无头服务）',
+            icon: const Icon(Icons.settings),
+            onPressed: onOpenSettings,
           ),
         ],
       ),

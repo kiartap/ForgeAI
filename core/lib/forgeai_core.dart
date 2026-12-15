@@ -1,4 +1,7 @@
-/// ForgeAI core engine - public API surface.
+/// ForgeAI 核心引擎 - 公共 API。
+///
+/// 独立可复用 Dart 库：UI 层、终端层、无头服务均依赖此库，
+/// 平台差异通过适配层处理，不在 UI 中堆叠平台逻辑。
 library forgeai_core;
 
 // RPC
@@ -32,9 +35,25 @@ export 'src/plugins/plugin_bridge.dart';
 export 'src/security/permission_policy.dart';
 export 'src/security/secret_store.dart';
 
+// Project
+export 'src/project/project.dart';
+export 'src/project/project_manager.dart';
+export 'src/project/file_repository.dart';
+export 'src/project/diff.dart';
+
+// Build
+export 'src/build/build_result.dart';
+export 'src/build/build_environment.dart';
+export 'src/build/docker_environment.dart';
+export 'src/build/native_environment.dart';
+
+// Headless
+export 'src/headless/server_config.dart';
+export 'src/headless/token_auth.dart';
+export 'src/headless/web_server.dart';
+
 // Terminal
 export 'src/terminal/terminal_shell.dart';
 
 // Tools & logging
-export 'src/tools/builtin_tools.dart';
 export 'src/tools/logger.dart';

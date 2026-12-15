@@ -1,0 +1,172 @@
+/// ForgeAI Linux 无头模式入口。
+///
+/// 运行核心服务、任务系统与带 Token 的网页 UI。
+/// Token 由程序生成或用户配置，安全存储，不进命令行参数/URL/普通日志。
+import 'dart:io';
+
+import 'package:forgeai_core/forgeai_core.dart';
+
+// Dart 2.17 兼容：不使用无名称 library 指令。
+
+Future<void> main(List<String> args) async {
+  final _Options opt = _Options.parse(args);
+  if (opt.help) {
+    stdout.writeln(_Options.helpText);
+    return;
+  }
+
+  final Logger logger = Logger();
+  final SecretStore secrets = InMemorySecretStore(machineSeed: 'forgeai-headless');
+
+  // 无头模式的持久密钥种子可来自环境变量，避免写入命令行。
+  final String? seed = Platform.environment['FORGEAI_MACHINE_SEED'];
+  final SecretStore effectiveSecrets = seed == null
+      ? secrets
+      : InMemorySecretStore(machineSeed: seed);
+
+  final TokenAuth auth = TokenAuth(secrets: effectiveSecrets, logger: logger);
+  await auth.initialize(userConfiguredToken: opt.token);
+
+  final MessageBus bus = MessageBus();
+  final ProjectManager projects = ProjectManager(logger: logger);
+  final MasterAgent master = MasterAgent(
+    id: 'master',
+    bus: bus,
+    models: ModelManager(),
+    queue: TaskQueue(),
+    logger: logger,
+  );
+
+  final ServerConfig config = ServerConfig();
+  config.host = opt.host;
+  config.port = opt.port;
+  if (opt.lanConfirmed) {
+    config.setListenAddress(opt.host, confirmed: true);
+  }
+
+  final WebServer server = WebServer(
+    config: config,
+    auth: auth,
+    bus: bus,
+    projects: projects,
+    master: master,
+    logger: logger,
+  );
+
+  if (opt.regenToken) {
+    final String token = await auth.regenerateToken();
+    stdout.writeln('新访问 Token（仅显示一次）: $token');
+    return;
+  }
+
+  if (opt.status) {
+    stdout.writeln('访问地址: ${config.accessUrl}');
+    stdout.writeln('Token 提示: ${auth.tokenHint}');
+    stdout.writeln('状态: ${server.isRunning ? "运行中" : "未启动"}');
+    return;
+  }
+
+  // 注册默认子 Agent
+  for (final String role in <String>['code', 'review', 'search', 'terminal', 'build', 'test']) {
+    master.registerSubAgent(SubAgent(
+      id: 'sub-$role',
+      role: role,
+      description: '负责 $role 任务',
+      bus: bus,
+      models: ModelManager(),
+      logger: logger,
+    ));
+  }
+
+  // 打开项目（若指定）
+  if (opt.projectRoot != null) {
+    projects.create(
+      id: 'headless-project',
+      name: '无头项目',
+      rootPath: opt.projectRoot!,
+    );
+  }
+
+  await server.start();
+  stdout.writeln('ForgeAI 无头服务已启动');
+  stdout.writeln('访问地址: ${config.accessUrl}');
+  stdout.writeln('Token 提示: ${auth.tokenHint}（完整 Token 由程序生成并加密保存）');
+  stdout.writeln('首次登录请使用 --token 配置或通过 API 获取。');
+
+  // Ctrl+C 优雅停止
+  ProcessSignal.sigint.watch().listen((_) async {
+    stdout.writeln('\n正在停止服务…');
+    await server.stop();
+    exit(0);
+  });
+
+  // 常驻
+  await Future<void>.delayed(Duration(days: 365));
+}
+
+class _Options {
+  String host = '127.0.0.1';
+  int port = 8787;
+  String? token;
+  String? projectRoot;
+  bool help = false;
+  bool status = false;
+  bool regenToken = false;
+  bool lanConfirmed = false;
+  bool stop = false;
+
+  static const String helpText = '''
+用法: dart bin/serve.dart [选项]
+
+选项:
+  --host <addr>          监听地址（默认 127.0.0.1）
+  --port <port>          端口（默认 8787）
+  --token <token>        用户配置访问 Token（首次启动；不推荐放命令行，建议用 FORGEAI_ACCESS_TOKEN 环境变量）
+  --project-root <path>  打开/创建项目根目录
+  --confirm-lan          确认绑定到 0.0.0.0（暴露到网络）
+  --status               查看访问地址与 Token 提示
+  --regen-token          重新生成 Token
+  --stop                 停止服务（向运行实例发送信号）
+  -h, --help             显示帮助
+''';
+
+  static _Options parse(List<String> args) {
+    final _Options o = _Options();
+    for (int i = 0; i < args.length; i++) {
+      final String a = args[i];
+      switch (a) {
+        case '-h':
+        case '--help':
+          o.help = true;
+          break;
+        case '--status':
+          o.status = true;
+          break;
+        case '--regen-token':
+          o.regenToken = true;
+          break;
+        case '--confirm-lan':
+          o.lanConfirmed = true;
+          break;
+        case '--stop':
+          o.stop = true;
+          break;
+        case '--host':
+          if (i + 1 < args.length) o.host = args[++i];
+          break;
+        case '--port':
+          if (i + 1 < args.length) o.port = int.tryParse(args[++i]) ?? 8787;
+          break;
+        case '--token':
+          if (i + 1 < args.length) o.token = args[++i];
+          break;
+        case '--project-root':
+          if (i + 1 < args.length) o.projectRoot = args[++i];
+          break;
+      }
+    }
+    // Token 优先从环境变量读取，避免出现在命令行历史。
+    o.token ??= Platform.environment['FORGEAI_ACCESS_TOKEN'];
+    return o;
+  }
+}

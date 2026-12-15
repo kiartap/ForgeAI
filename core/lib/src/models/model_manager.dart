@@ -1,36 +1,43 @@
+/// 模型管理器：注册多套配置，主控 Agent 与不同子 Agent 可分别选用。
+
 import 'model_client.dart';
 import 'model_config.dart';
+import '../security/secret_store.dart';
+import '../tools/logger.dart';
 
-/// Holds multiple model configurations (2.3: master and each sub agent can
-/// use different models).
 class ModelManager {
-  final Map<String, ModelConfig> _configs = {};
-  final Map<String, ModelClient> _clients = {};
+  final Map<String, ModelConfig> _configs = <String, ModelConfig>{};
+  final ModelClient client;
 
-  void addConfig(ModelConfig config) {
-    _configs[config.id] = config;
-    _clients.remove(config.id);
+  ModelClient get modelClient => client;
+
+  ModelManager({ModelClient? client, SecretStoreRef? secrets})
+      : client = client ?? ModelClient(secrets: secrets?.store ?? _defaultSecrets(), logger: _defaultLogger());
+
+  static SecretStore _defaultSecrets() => InMemorySecretStore(machineSeed: 'forgeai');
+
+  static Logger _defaultLogger() => Logger();
+
+  void register(ModelConfig config) => _configs[config.id] = config;
+
+  void remove(String id) => _configs.remove(id);
+
+  bool has(String id) => _configs.containsKey(id);
+
+  ModelConfig? get(String id) => _configs[id];
+
+  List<ModelConfig> get all => _configs.values.toList(growable: false);
+
+  /// 直接补全（使用指定配置）。
+  Future<String> complete(String configId, String prompt) {
+    final ModelConfig? cfg = _configs[configId];
+    if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
+    return client.complete(cfg, prompt);
   }
+}
 
-  void removeConfig(String id) {
-    _configs.remove(id);
-    _clients.remove(id)?.close();
-  }
-
-  ModelConfig? config(String id) => _configs[id];
-
-  List<ModelConfig> get all => _configs.values.toList();
-
-  ModelClient client(String id) {
-    final c = _configs[id];
-    if (c == null) throw StateError('unknown model config: $id');
-    return _clients.putIfAbsent(id, () => ModelClient(c));
-  }
-
-  void dispose() {
-    for (final c in _clients.values) {
-      c.close();
-    }
-    _clients.clear();
-  }
+/// 用于向 ModelManager 注入外部 SecretStore 的轻量引用。
+class SecretStoreRef {
+  final SecretStore store;
+  SecretStoreRef(this.store);
 }

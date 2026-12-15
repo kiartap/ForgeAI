@@ -1,9 +1,12 @@
-/// OpenAI-compatible model configuration (2.3).
+/// 模型配置。用户自行填写 Base URL / API Key / 模型 ID / 温度 / 最大 Token / 超时。
+/// API Key 引用安全存储中的键名，绝不内联在配置文件里。
+
 class ModelConfig {
-  final String id; // config id, not model id
+  final String id;
+  final String name;
   final String baseUrl;
-  final String apiKey;
-  final String model;
+  final String apiKeyRef; // 指向 SecretStore 中的键，例如 'model/openai/key'
+  final String modelId;
   final double temperature;
   final int maxTokens;
   final Duration timeout;
@@ -11,34 +14,59 @@ class ModelConfig {
 
   const ModelConfig({
     required this.id,
+    required this.name,
     required this.baseUrl,
-    required this.apiKey,
-    required this.model,
-    this.temperature = 0.7,
+    required this.apiKeyRef,
+    required this.modelId,
+    this.temperature = 0.2,
     this.maxTokens = 4096,
-    this.timeout = const Duration(seconds: 120),
-    this.maxRetries = 3,
+    this.timeout = const Duration(seconds: 60),
+    this.maxRetries = 2,
   });
 
-  factory ModelConfig.fromJson(Map<String, Object?> json) => ModelConfig(
-        id: json['id'] as String,
-        baseUrl: json['base_url'] as String,
-        apiKey: json['api_key'] as String? ?? '',
-        model: json['model'] as String,
-        temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
-        maxTokens: json['max_tokens'] as int? ?? 4096,
-        timeout: Duration(seconds: json['timeout_seconds'] as int? ?? 120),
-        maxRetries: json['max_retries'] as int? ?? 3,
-      );
-
-  Map<String, Object?> toJson() => {
+  Map<String, dynamic> toJson({bool includeKeyRef = true}) => <String, dynamic>{
         'id': id,
+        'name': name,
         'base_url': baseUrl,
-        'model': model,
+        if (includeKeyRef) 'api_key_ref': apiKeyRef,
+        'model_id': modelId,
         'temperature': temperature,
         'max_tokens': maxTokens,
         'timeout_seconds': timeout.inSeconds,
         'max_retries': maxRetries,
-        // api_key is intentionally NOT serialized (2.3: never written to logs/projects)
       };
+
+  factory ModelConfig.fromJson(Map<String, dynamic> json) => ModelConfig(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        baseUrl: json['base_url'] as String? ?? '',
+        apiKeyRef: json['api_key_ref'] as String? ?? '',
+        modelId: json['model_id'] as String? ?? '',
+        temperature: (json['temperature'] as num?)?.toDouble() ?? 0.2,
+        maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 4096,
+        timeout: Duration(seconds: (json['timeout_seconds'] as num?)?.toInt() ?? 60),
+        maxRetries: (json['max_retries'] as num?)?.toInt() ?? 2,
+      );
+
+  ModelConfig copyWith({
+    String? name,
+    String? baseUrl,
+    String? apiKeyRef,
+    String? modelId,
+    double? temperature,
+    int? maxTokens,
+    Duration? timeout,
+    int? maxRetries,
+  }) =>
+      ModelConfig(
+        id: id,
+        name: name ?? this.name,
+        baseUrl: baseUrl ?? this.baseUrl,
+        apiKeyRef: apiKeyRef ?? this.apiKeyRef,
+        modelId: modelId ?? this.modelId,
+        temperature: temperature ?? this.temperature,
+        maxTokens: maxTokens ?? this.maxTokens,
+        timeout: timeout ?? this.timeout,
+        maxRetries: maxRetries ?? this.maxRetries,
+      );
 }

@@ -1,22 +1,28 @@
-__pycache__/
-*.pyc
-*.log
-node_modules/
-.venv/
-venv/
-.DS_Store
-*.keystore
-
-# Dart
-core/.dart_tool/
-core/build/
-core/.packages
-app/.dart_tool/
-app/build/
-app/.flutter-plugins
-app/.flutter-plugins-dependencies
+# Dart / Flutter
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+*.lock
+!core/pubspec.lock
 
 # IDE
 .idea/
 .vscode/
 *.iml
+
+# 生成文件
+*.g.dart
+*.freezed.dart
+
+# 运行时数据（含密钥/会话，禁止入库）
+*.log
+.secrets
+credentials.json
+forgeai_session
+headless/data/
+
+# 系统
+.DS_Store
+Thumbs.db

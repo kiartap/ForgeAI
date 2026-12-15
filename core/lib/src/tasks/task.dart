@@ -1,78 +1,136 @@
+/// 任务状态机。支持 pending/running/waiting/done/failed/cancelled，
+/// 以及暂停、继续、取消、重试、重新执行。
+
 import 'dart:async';
 
-import '../rpc/message_schema.dart';
+import '../rpc/message_schema.dart' show TaskState;
 
-/// A unit of work dispatched by the master agent to a sub agent.
+class TaskCancelledException implements Exception {
+  const TaskCancelledException();
+  @override
+  String toString() => 'TaskCancelledException';
+}
+
 class Task {
   final String id;
-  final String? parentId;
   final String title;
   final String description;
+  final String role;
   final List<String> dependsOn;
-  final List<ToolCall> toolCalls;
-  final String? assignee;
+  final int maxRetries;
 
-  TaskState state;
+  String state;
+  int retries;
   Object? result;
   String? error;
-  final List<String> artifacts = [];
-  final _completer = Completer<Object?>();
-  int retries = 0;
+  DateTime? startedAt;
+  DateTime? finishedAt;
+
+  final Completer<Object?> _done = Completer<Object?>();
+  final StreamController<String> _stateChanges =
+      StreamController<String>.broadcast();
+  bool _cancelled = false;
 
   Task({
     required this.id,
-    this.parentId,
     required this.title,
     required this.description,
-    this.dependsOn = const [],
-    this.toolCalls = const [],
-    this.assignee,
-    this.state = TaskState.pending,
-  });
+    this.role = 'code',
+    this.dependsOn = const <String>[],
+    this.maxRetries = 2,
+  }) : state = TaskState.pending,
+        retries = 0;
 
-  Future<Object?> get done => _completer.future;
+  Stream<String> get onStateChanged => _stateChanges.stream;
 
-  void start() {
-    state = TaskState.running;
-    if (!_completer.isCompleted) {}
+  /// 任务完成/失败/取消时完成的 future。
+  Future<Object?> get done => _done.future;
+
+  bool get isTerminal =>
+      state == TaskState.done ||
+      state == TaskState.failed ||
+      state == TaskState.cancelled;
+
+  void _setState(String s) {
+    state = s;
+    if (!_stateChanges.isClosed) _stateChanges.add(s);
   }
 
-  void complete([Object? value]) {
-    state = TaskState.done;
+  void start() {
+    if (state == TaskState.cancelled) return;
+    _setState(TaskState.running);
+    startedAt ??= DateTime.now();
+  }
+
+  void wait() => _setState(TaskState.waiting);
+
+  /// 暂停：从 running/pending → waiting。
+  void pause() {
+    if (state == TaskState.running || state == TaskState.pending) {
+      _setState(TaskState.waiting);
+    }
+  }
+
+  /// 继续：从 waiting → pending，由队列重新调度。
+  void resume() {
+    if (state == TaskState.waiting) _setState(TaskState.pending);
+  }
+
+  void complete(Object? value) {
+    if (isTerminal) return;
     result = value;
-    if (!_completer.isCompleted) _completer.complete(value);
+    finishedAt = DateTime.now();
+    _setState(TaskState.done);
+    if (!_done.isCompleted) _done.complete(value);
   }
 
   void fail(String message) {
-    state = TaskState.failed;
+    if (_cancelled || isTerminal) return;
+    if (retries < maxRetries) {
+      retries += 1;
+      _setState(TaskState.pending); // 允许重试
+      return;
+    }
     error = message;
-    if (!_completer.isCompleted) _completer.completeError(TaskFailedException(message));
+    finishedAt = DateTime.now();
+    _setState(TaskState.failed);
+    if (!_done.isCompleted) _done.completeError(StateError(message));
   }
 
   void cancel() {
-    state = TaskState.cancelled;
-    if (!_completer.isCompleted) {
-      _completer.completeError(TaskCancelledException(id));
+    if (isTerminal) return;
+    _cancelled = true;
+    error = 'cancelled';
+    finishedAt = DateTime.now();
+    _setState(TaskState.cancelled);
+    if (!_done.isCompleted) {
+      _done.completeError(const TaskCancelledException());
     }
   }
-}
 
-class ToolCall {
-  final String name;
-  final Map<String, Object?> arguments;
-  ToolCall(this.name, this.arguments);
-}
+  /// 重新执行：清空结果，回到 pending。
+  void reset() {
+    _cancelled = false;
+    result = null;
+    error = null;
+    retries = 0;
+    startedAt = null;
+    finishedAt = null;
+    _setState(TaskState.pending);
+  }
 
-class TaskFailedException implements Exception {
-  final String message;
-  TaskFailedException(this.message);
-  @override
-  String toString() => 'TaskFailedException: $message';
-}
-
-class TaskCancelledException implements Exception {
-  final String taskId;
-  TaskCancelledException(this.taskId);
-  @override
-  String toString() => 'TaskCancelledException: $taskId';
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'title': title,
+        'description': description,
+        'role': role,
+        'depends_on': dependsOn,
+        'state': state,
+        'retries': retries,
+        'max_retries': maxRetries,
+        'error': error,
+        'result': result,
+        'started_at': startedAt?.toIso8601String(),
+        'finished_at': finishedAt?.toIso8601String(),
+      };
 }

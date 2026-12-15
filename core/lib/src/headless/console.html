@@ -1,0 +1,77 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ForgeAI 无头控制台</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#14161a; color:#e6e8eb; }
+  header { padding:12px 18px; background:#1d2026; border-bottom:1px solid #2a2e36; display:flex; justify-content:space-between; align-items:center; }
+  header b { font-size:16px; }
+  #login { max-width:360px; margin:12vh auto; padding:24px; background:#1d2026; border:1px solid #2a2e36; border-radius:10px; }
+  input, button, textarea { font-family:inherit; }
+  input, textarea { width:100%; box-sizing:border-box; padding:10px; margin:8px 0; background:#111318; color:#e6e8eb; border:1px solid #333842; border-radius:6px; }
+  button { padding:9px 14px; background:#3b6ef5; color:#fff; border:0; border-radius:6px; cursor:pointer; }
+  button.ghost { background:#2a2e36; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:12px; height:calc(100vh - 50px); box-sizing:border-box; }
+  .panel { background:#1a1d22; border:1px solid #2a2e36; border-radius:8px; display:flex; flex-direction:column; min-height:0; }
+  .panel h3 { margin:0; padding:10px 12px; font-size:13px; color:#9aa3b2; border-bottom:1px solid #2a2e36; }
+  .panel .body { padding:10px 12px; overflow:auto; flex:1; font-size:13px; white-space:pre-wrap; word-break:break-word; }
+  .bar { display:flex; gap:8px; padding:10px 12px; border-top:1px solid #2a2e36; }
+  .bar input { margin:0; flex:1; }
+  .err { color:#ff6b6b; }
+  .ok { color:#4ec9b0; }
+  @media (max-width:800px){ .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <b>ForgeAI · 无头控制台</b>
+  <span id="addr"></span>
+</header>
+
+<div id="login">
+  <h3>访问验证</h3>
+  <p style="color:#9aa3b2;font-size:13px;">请输入访问 Token 后进入控制台。</p>
+  <input id="token" type="password" placeholder="访问 Token" autofocus>
+  <button onclick="login()">进入</button>
+  <p id="loginMsg" class="err"></p>
+</div>
+
+<div id="app" class="grid" style="display:none;">
+  <div class="panel"><h3>对话 / 需求</h3>
+    <div class="body" id="conversation">尚无对话。</div>
+    <div class="bar"><input id="req" placeholder="提出开发需求…"><button onclick="submit()">提交</button></div>
+  </div>
+  <div class="panel"><h3>计划 / 任务状态</h3><div class="body" id="tasks">尚无任务。</div></div>
+  <div class="panel"><h3>文件 / 代码差异</h3><div class="body" id="files">项目文件区（通过 API 浏览与编辑）。</div></div>
+  <div class="panel"><h3>终端输出 / 日志</h3><div class="body" id="terminal">等待任务执行…</div></div>
+</div>
+
+<script>
+async function api(path, opts){ const r = await fetch(path, opts); const j = await r.json().catch(()=>({})); if(r.status===401){ showLogin(j.message||'需要重新登录'); throw new Error(j.message||'unauthorized'); } return j; }
+function showLogin(msg){ document.getElementById('login').style.display='block'; document.getElementById('app').style.display='none'; if(msg) document.getElementById('loginMsg').textContent=msg; }
+async function login(){
+  const token = document.getElementById('token').value;
+  const r = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+  const j = await r.json().catch(()=>({}));
+  if(r.ok && j.ok){ document.getElementById('login').style.display='none'; document.getElementById('app').style.display='grid'; load(); }
+  else { document.getElementById('loginMsg').textContent = j.message || 'Token 错误'; }
+}
+async function load(){
+  const s = await api('/api/status'); document.getElementById('addr').textContent = s.url || '';
+  const m = await api('/api/messages'); document.getElementById('conversation').textContent = (m.messages||[]).map(x=>'['+x.type+'] '+x.state+' · '+x.agent_id).join('\n') || '尚无对话。';
+  const t = await api('/api/tasks'); document.getElementById('tasks').textContent = (t.tasks||[]).map(x=>x.title+' — '+x.state).join('\n') || '尚无任务。';
+}
+async function submit(){
+  const requirement = document.getElementById('req').value; if(!requirement) return;
+  const j = await api('/api/requirement',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requirement})});
+  if(j.ok){ document.getElementById('req').value=''; load(); }
+}
+setInterval(()=>{ if(document.getElementById('app').style.display!=='none') load().catch(()=>{}); }, 3000);
+login && document.getElementById('token').addEventListener('keydown',e=>{ if(e.key==='Enter') login(); });
+</script>
+</body>
+</html>

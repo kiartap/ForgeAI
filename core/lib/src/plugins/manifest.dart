@@ -1,56 +1,70 @@
+/// 插件 manifest 校验。
+/// 必含：id / name / version / api_version / entry / min_host_version / permissions / description。
+
 import 'dart:convert';
 
-import '../agents/tool.dart';
+import '../security/permission_policy.dart';
 
-/// Parsed manifest.json for a plugin (2.4).
 class PluginManifest {
   final String id;
   final String name;
   final String version;
   final int apiVersion;
   final String entry;
-  final List<Permission> permissions;
   final String minHostVersion;
-  final String? description;
+  final String description;
+  final List<Permission> permissions;
 
-  PluginManifest({
+  const PluginManifest({
     required this.id,
     required this.name,
     required this.version,
     required this.apiVersion,
     required this.entry,
-    required this.permissions,
     required this.minHostVersion,
-    this.description,
+    required this.description,
+    required this.permissions,
   });
 
-  factory PluginManifest.fromJson(Map<String, Object?> json) {
-    final id = json['id'] as String?;
-    final name = json['name'] as String?;
-    final version = json['version'] as String?;
-    final apiVersion = json['api_version'];
-    final entry = json['entry'] as String?;
-    final minHost = json['min_host_version'] as String?;
-    final perms = (json['permissions'] as List? ?? const [])
-        .map((e) => Permission.values.byName(e.toString().split('.').last))
-        .toList();
-
-    if (id == null || name == null || version == null ||
-        apiVersion == null || entry == null || minHost == null) {
-      throw const FormatException('manifest missing required field(s)');
+  factory PluginManifest.parse(String jsonText) {
+    final Map<String, dynamic> m =
+        jsonDecode(jsonText) as Map<String, dynamic>;
+    final List<String> requiredFields = <String>[
+      'id', 'name', 'version', 'api_version', 'entry',
+      'min_host_version', 'permissions', 'description',
+    ];
+    for (final String f in requiredFields) {
+      if (!m.containsKey(f)) {
+        throw FormatException('manifest 缺少必填字段: $f');
+      }
+    }
+    final List<dynamic> perms = (m['permissions'] as List<dynamic>?) ?? <dynamic>[];
+    final List<Permission> parsed = <Permission>[];
+    for (final dynamic p in perms) {
+      final Permission? perm = PermissionName.fromWire(p.toString());
+      if (perm == null) throw FormatException('未知权限: $p');
+      parsed.add(perm);
     }
     return PluginManifest(
-      id: id,
-      name: name,
-      version: version,
-      apiVersion: (apiVersion as num).toInt(),
-      entry: entry,
-      permissions: perms,
-      minHostVersion: minHost,
-      description: json['description'] as String?,
+      id: m['id'] as String,
+      name: m['name'] as String,
+      version: m['version'] as String,
+      apiVersion: (m['api_version'] as num).toInt(),
+      entry: m['entry'] as String,
+      minHostVersion: m['min_host_version'] as String,
+      description: m['description'] as String,
+      permissions: parsed,
     );
   }
 
-  factory PluginManifest.parse(String raw) =>
-      PluginManifest.fromJson(jsonDecode(raw) as Map<String, Object?>);
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'version': version,
+        'api_version': apiVersion,
+        'entry': entry,
+        'min_host_version': minHostVersion,
+        'description': description,
+        'permissions': permissions.map((Permission p) => p.wireName).toList(),
+      };
 }

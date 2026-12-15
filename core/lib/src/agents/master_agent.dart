@@ -1,138 +1,250 @@
+/// 主控 Agent。
+///
+/// 职责：理解需求 → 拆分任务 → 安排依赖 → 派发 → 汇总结果 → 处理失败。
+/// 默认按任务类型和模型能力自动分配子 Agent；用户可在设置中覆盖分配。
+
 import 'dart:convert';
 
-import '../agents/agent.dart';
+import 'agent.dart';
+import 'sub_agent.dart';
+import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
 import '../rpc/message_schema.dart';
 import '../tasks/task.dart';
 import '../tasks/task_queue.dart';
+import '../tools/logger.dart';
 
-/// Master agent: understands requirements, splits work, dispatches tasks,
-/// aggregates results and handles failures (2.1).
-class MasterAgent extends Agent {
-  final ModelManager models;
-  final String modelConfigId;
-  final TaskQueue queue;
+/// 解析后的执行计划。
+class Plan {
+  final List<PlanItem> tasks;
+  Plan(this.tasks);
 
-  MasterAgent({
-    required super.id,
-    required super.bus,
-    required this.models,
-    required this.modelConfigId,
-    required this.queue,
-  }) : super(role: 'master');
-
-  /// Ask the model to split a requirement into a plan of tasks.
-  Future<Plan> plan(String requirement, {Map<String, Object?> context = const {}}) async {
-    final client = models.client(modelConfigId);
-    emit(MessageType.plan, TaskState.pending, 'plan-${DateTime.now().microsecondsSinceEpoch}');
-
-    final system = '''
-You are the master agent of ForgeAI, an AI coding tool. Split the user requirement
-into concrete tasks. Respond ONLY with JSON: {"tasks":[{"title": "...", "description": "...", "role": "code|review|search|command|analysis|test", "depends_on": [indexes]}]}
-Roles: code (write code), review (review diffs), search (find files), command (run shell), analysis (error analysis), test (run tests).
-''';
-
-    final content = await client.chat([
-      {'role': 'system', 'content': system},
-      {'role': 'user', 'content': 'Requirement: $requirement\nContext: ${jsonEncode(context)}'},
-    ]);
-
-    return parsePlan(content);
-  }
-
-  /// Parse model output into a [Plan]; falls back to a single-task plan on
-  /// malformed output so the pipeline never stalls silently.
-  Plan parsePlan(String content) {
-    try {
-      final start = content.indexOf('{');
-      final end = content.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        final obj = jsonDecode(content.substring(start, end + 1)) as Map<String, Object?>;
-        final rawTasks = obj['tasks'] as List? ?? const [];
-        final tasks = <PlanTask>[];
-        var i = 0;
-        for (final raw in rawTasks) {
-          final m = Map<String, Object?>.from(raw as Map);
-          tasks.add(PlanTask(
-            title: m['title']?.toString() ?? 'task $i',
-            description: m['description']?.toString() ?? '',
-            role: m['role']?.toString() ?? 'code',
-            dependsOn: (m['depends_on'] as List? ?? const [])
-                .map((e) => (e as num).toInt())
-                .toList(),
-          ));
-          i++;
-        }
-        if (tasks.isNotEmpty) return Plan(tasks);
-      }
-    } catch (_) {/* fall through */}
-    return Plan([PlanTask(title: 'fallback task', description: 'execute requirement directly', role: 'code')]);
-  }
-
-  /// Turn a plan into concrete [Task]s and load the queue.
-  List<Task> materialize(Plan plan, {String? parentTaskId}) {
-    final tasks = <Task>[];
-    for (var i = 0; i < plan.tasks.length; i++) {
-      final pt = plan.tasks[i];
-      final id = parentTaskId != null ? '$parentTaskId.t$i' : 't$i';
-      tasks.add(Task(
-        id: id,
-        parentId: parentTaskId,
-        title: pt.title,
-        description: pt.description,
-        dependsOn: pt.dependsOn.map((d) => parentTaskId != null ? '$parentTaskId.t$d' : 't$d').toList(),
-        assignee: pt.role,
-      ));
-    }
-    queue.addAll(tasks);
-    return tasks;
-  }
-
-  /// Dispatch a task to a sub agent (manual or auto assignment).
-  Future<Object?> dispatch(Task task, Agent target) async {
-    emit(MessageType.dispatch, TaskState.running, task.id,
-        parentTaskId: task.parentId,
-        payload: {'assignee': target.id, 'role': target.role});
-    try {
-      task.start();
-      final result = await target.execute(task);
-      task.complete(result);
-      queue.complete(task);
-      return result;
-    } catch (e) {
-      task.fail('$e');
-      emit(MessageType.error, TaskState.failed, task.id,
-          parentTaskId: task.parentId, payload: {'error': '$e'});
-      return null;
-    }
-  }
-
-  /// Retry a failed task (2.1: retry/rollback support).
-  Future<Object?> retry(Task task, Agent target) async {
-    task.retries++;
-    task.state = TaskState.pending;
-    queue.retry(task);
-    return dispatch(task, target);
-  }
-
-  @override
-  Future<Object?> execute(Task task) async {
-    // Master itself executes a high-level requirement task: plan + run all.
-    final p = await plan(task.description);
-    final subtasks = materialize(p, parentTaskId: task.id);
-    return {'plan': p.tasks.map((t) => t.title).toList(), 'subtasks': subtasks.map((t) => t.id).toList()};
-  }
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'tasks': tasks.map((PlanItem t) => t.toJson()).toList(),
+      };
 }
 
-class PlanTask {
+class PlanItem {
   final String title;
   final String description;
   final String role;
   final List<int> dependsOn;
-  PlanTask({required this.title, required this.description, required this.role, this.dependsOn = const []});
+
+  const PlanItem({
+    required this.title,
+    required this.description,
+    required this.role,
+    this.dependsOn = const <int>[],
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'title': title,
+        'description': description,
+        'role': role,
+        'depends_on': dependsOn,
+      };
 }
 
-class Plan {
-  final List<PlanTask> tasks;
-  Plan(this.tasks);
+class MasterAgent extends Agent {
+  final ModelManager models;
+  final String? modelConfigId;
+  final TaskQueue queue;
+  final Logger logger;
+  final Map<String, SubAgent> _subAgents = <String, SubAgent>{};
+
+  /// 用户覆盖的角色→子 Agent 分配（role -> subAgentId）。
+  final Map<String, String> roleAssignments = <String, String>{};
+
+  MasterAgent({
+    required String id,
+    required MessageBus bus,
+    required this.models,
+    required this.queue,
+    required this.logger,
+    this.modelConfigId,
+  }) : super(
+          id: id,
+          role: 'master',
+          description: '理解需求、拆解任务、安排依赖、派发与汇总',
+          modelConfigId: modelConfigId,
+          bus: bus,
+        );
+
+  void registerSubAgent(SubAgent agent) => _subAgents[agent.id] = agent;
+
+  List<SubAgent> get subAgents => _subAgents.values.toList(growable: false);
+
+  /// 主控执行：先生成计划，再调度队列，汇总结果。
+  @override
+  Future<AgentResult> execute(AgentTask task) async {
+    final Stopwatch sw = Stopwatch()..start();
+    try {
+      await makePlan(task.description);
+      final Map<String, AgentResult> results = await runQueue();
+      final bool allOk = results.values.every((AgentResult r) => r.ok);
+      return AgentResult(
+        ok: allOk,
+        state: allOk ? TaskState.done : TaskState.failed,
+        output: <String, dynamic>{
+          'results': results.map(
+              (String k, AgentResult v) => MapEntry<String, dynamic>(k, v.output)),
+        },
+        trace: TaskTrace(elapsed: sw.elapsed, model: modelConfigId),
+      );
+    } catch (e) {
+      return AgentResult.failure(e.toString(),
+          trace: TaskTrace(elapsed: sw.elapsed));
+    }
+  }
+
+  /// 从模型输出中解析计划 JSON。容错：无法解析时退化为单个 code 任务。
+  Plan parsePlan(String raw) {
+    try {
+      final int start = raw.indexOf('{');
+      final int end = raw.lastIndexOf('}');
+      if (start >= 0 && end > start) {
+        final String jsonText = raw.substring(start, end + 1);
+        final Map<String, dynamic> obj = jsonDecode(jsonText) as Map<String, dynamic>;
+        final List<dynamic> arr = (obj['tasks'] as List<dynamic>?) ?? <dynamic>[];
+        final List<PlanItem> items = <PlanItem>[];
+        for (final dynamic e in arr) {
+          if (e is! Map) continue;
+          final List<int> deps = ((e['depends_on'] as List<dynamic>?) ?? <dynamic>[])
+              .map((dynamic d) => (d as num).toInt())
+              .toList();
+          items.add(PlanItem(
+            title: e['title']?.toString() ?? 'task',
+            description: e['description']?.toString() ?? '',
+            role: e['role']?.toString() ?? 'code',
+            dependsOn: deps,
+          ));
+        }
+        if (items.isNotEmpty) return Plan(items);
+      }
+    } catch (_) {
+      // 退化到默认计划
+    }
+    return Plan(<PlanItem>[
+      PlanItem(title: '实现需求', description: raw, role: 'code'),
+    ]);
+  }
+
+  /// 生成计划：优先调用主控模型，失败则用需求文本退化解析。
+  Future<Plan> makePlan(String requirement) async {
+    String raw = requirement;
+    final String? cid = modelConfigId;
+    if (cid != null && models.has(cid)) {
+      final String prompt = '把以下需求拆成 JSON 计划：{"tasks":[{"title","description","role","depends_on":[索引]}]}\n\n$requirement';
+      try {
+        raw = await models.complete(cid, prompt);
+      } catch (e) {
+        logger.warn(id, 'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
+      }
+    }
+    final Plan plan = parsePlan(raw);
+
+    // 将计划写入任务队列，建立依赖。
+    final List<String> ids = <String>[];
+    for (int i = 0; i < plan.tasks.length; i++) {
+      ids.add('task-$i');
+    }
+    for (int i = 0; i < plan.tasks.length; i++) {
+      final PlanItem item = plan.tasks[i];
+      final List<String> deps = item.dependsOn
+          .where((int idx) => idx >= 0 && idx < ids.length)
+          .map((int idx) => ids[idx])
+          .toList();
+      queue.add(Task(
+        id: ids[i],
+        title: item.title,
+        description: item.description,
+        role: item.role,
+        dependsOn: deps,
+      ));
+    }
+
+    bus.publish(
+      id,
+      AgentMessage(
+        taskId: 'plan',
+        agentId: id,
+        type: MessageType.plan,
+        state: TaskState.pending,
+        payload: plan.toJson(),
+      ),
+    );
+    return plan;
+  }
+
+  /// 按角色选择子 Agent。优先用户指定，其次角色匹配，最后任意可用。
+  SubAgent? _pick(String role) {
+    final String? assigned = roleAssignments[role];
+    if (assigned != null && _subAgents.containsKey(assigned)) {
+      return _subAgents[assigned];
+    }
+    for (final SubAgent a in _subAgents.values) {
+      if (a.role == role) return a;
+    }
+    if (_subAgents.isNotEmpty) return _subAgents.values.first;
+    return null;
+  }
+
+  /// 执行整个队列：按依赖顺序调度子 Agent，汇总结果，处理失败。
+  Future<Map<String, AgentResult>> runQueue() async {
+    final Map<String, AgentResult> results = <String, AgentResult>{};
+    while (true) {
+      final Task? task = queue.next();
+      if (task == null) break;
+      final SubAgent? agent = _pick(task.role);
+      if (agent == null) {
+        task.fail('没有可用的子 Agent 处理角色: ${task.role}');
+        results[task.id] = AgentResult.failure('no sub agent for ${task.role}');
+        continue;
+      }
+      task.start();
+      bus.publish(
+        id,
+        AgentMessage(
+          taskId: task.id,
+          parentTaskId: 'plan',
+          agentId: agent.id,
+          type: MessageType.dispatch,
+          state: TaskState.running,
+          payload: <String, dynamic>{'title': task.title, 'role': task.role},
+        ),
+      );
+      final AgentResult result;
+      try {
+        result = await agent.execute(AgentTask(
+          id: task.id,
+          parentId: 'plan',
+          title: task.title,
+          description: task.description,
+          role: task.role,
+        ));
+      } catch (e) {
+        task.fail(e.toString());
+        results[task.id] = AgentResult.failure(e.toString());
+        continue;
+      }
+      results[task.id] = result;
+      if (result.ok) {
+        task.complete(result.output);
+      } else {
+        task.fail(result.error ?? 'failed');
+        bus.publish(
+          id,
+          AgentMessage(
+            taskId: task.id,
+            agentId: agent.id,
+            type: MessageType.error,
+            state: task.state,
+            payload: <String, dynamic>{'error': result.error},
+          ),
+        );
+      }
+    }
+    logger.info(id, '队列执行完毕，共 ${results.length} 个任务');
+    return results;
+  }
 }

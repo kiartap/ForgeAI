@@ -1,17 +1,80 @@
-/// Fixed message schema shared by all agents (requirements 2.1).
-library;
+/// Agent 之间统一使用的固定消息 Schema。
+///
+/// 必含字段：task_id / parent_task_id / agent_id / type / payload / state / trace。
+/// type: plan | dispatch | result | status | error | cancel
+/// state: pending | running | waiting | done | failed | cancelled
 
-enum MessageType { plan, dispatch, result, status, error, cancel }
+import 'dart:convert';
 
-enum TaskState { pending, running, done, failed, cancelled }
+class MessageType {
+  static const String plan = 'plan';
+  static const String dispatch = 'dispatch';
+  static const String result = 'result';
+  static const String status = 'status';
+  static const String error = 'error';
+  static const String cancel = 'cancel';
 
+  static const List<String> all = <String>[
+    plan, dispatch, result, status, error, cancel
+  ];
+}
+
+class TaskState {
+  static const String pending = 'pending';
+  static const String running = 'running';
+  static const String waiting = 'waiting';
+  static const String done = 'done';
+  static const String failed = 'failed';
+  static const String cancelled = 'cancelled';
+
+  static const List<String> all = <String>[
+    pending, running, waiting, done, failed, cancelled
+  ];
+
+  static bool isTerminal(String s) =>
+      s == done || s == failed || s == cancelled;
+}
+
+/// 执行轨迹：耗时、模型、重试次数。
+class TaskTrace {
+  final Duration? elapsed;
+  final String? model;
+  final int retries;
+
+  const TaskTrace({this.elapsed, this.model, this.retries = 0});
+
+  TaskTrace copyWith({Duration? elapsed, String? model, int? retries}) {
+    return TaskTrace(
+      elapsed: elapsed ?? this.elapsed,
+      model: model ?? this.model,
+      retries: retries ?? this.retries,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'elapsed_ms': elapsed?.inMilliseconds,
+        'model': model,
+        'retries': retries,
+      };
+
+  factory TaskTrace.fromJson(Map<String, dynamic> json) {
+    final Object? ms = json['elapsed_ms'];
+    return TaskTrace(
+      elapsed: ms is num ? Duration(milliseconds: ms.toInt()) : null,
+      model: json['model'] as String?,
+      retries: (json['retries'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// 统一 Agent 消息。
 class AgentMessage {
   final String taskId;
   final String? parentTaskId;
   final String agentId;
-  final MessageType type;
-  final Map<String, Object?> payload;
-  final TaskState state;
+  final String type;
+  final Map<String, dynamic> payload;
+  final String state;
   final TaskTrace trace;
   final DateTime timestamp;
 
@@ -20,59 +83,66 @@ class AgentMessage {
     this.parentTaskId,
     required this.agentId,
     required this.type,
-    this.payload = const {},
-    required this.state,
+    Map<String, dynamic>? payload,
+    this.state = TaskState.pending,
     TaskTrace? trace,
     DateTime? timestamp,
-  })  : trace = trace ?? TaskTrace(),
+  })  : payload = payload ?? <String, dynamic>{},
+        trace = trace ?? const TaskTrace(),
         timestamp = timestamp ?? DateTime.now();
 
-  factory AgentMessage.fromJson(Map<String, Object?> json) => AgentMessage(
-        taskId: json['task_id'] as String,
-        parentTaskId: json['parent_task_id'] as String?,
-        agentId: json['agent_id'] as String,
-        type: MessageType.values.byName(json['type'] as String),
-        payload: Map<String, Object?>.from(json['payload'] as Map? ?? const {}),
-        state: TaskState.values.byName(json['state'] as String),
-        trace: json['trace'] is Map
-            ? TaskTrace.fromJson(Map<String, Object?>.from(json['trace'] as Map))
-            : null,
-        timestamp: json['timestamp'] != null
-            ? DateTime.parse(json['timestamp'] as String)
-            : null,
-      );
-
-  Map<String, Object?> toJson() => {
+  Map<String, dynamic> toJson() => <String, dynamic>{
         'task_id': taskId,
-        if (parentTaskId != null) 'parent_task_id': parentTaskId,
+        'parent_task_id': parentTaskId,
         'agent_id': agentId,
-        'type': type.name,
+        'type': type,
         'payload': payload,
-        'state': state.name,
+        'state': state,
         'trace': trace.toJson(),
         'timestamp': timestamp.toIso8601String(),
       };
 
-  @override
-  String toString() => 'AgentMessage($type $state $taskId from $agentId)';
-}
+  factory AgentMessage.fromJson(Map<String, dynamic> json) {
+    final Object? traceVal = json['trace'];
+    final Object? ts = json['timestamp'];
+    return AgentMessage(
+      taskId: json['task_id'] as String? ?? '',
+      parentTaskId: json['parent_task_id'] as String?,
+      agentId: json['agent_id'] as String? ?? '',
+      type: json['type'] as String? ?? MessageType.status,
+      payload: json['payload'] is Map
+          ? Map<String, dynamic>.from(json['payload'] as Map)
+          : <String, dynamic>{},
+      state: json['state'] as String? ?? TaskState.pending,
+      trace: traceVal is Map
+          ? TaskTrace.fromJson(Map<String, dynamic>.from(traceVal))
+          : const TaskTrace(),
+      timestamp: ts is String
+          ? DateTime.tryParse(ts) ?? DateTime.now()
+          : DateTime.now(),
+    );
+  }
 
-class TaskTrace {
-  final Duration? elapsed;
-  final String? model;
-  final int retries;
+  static AgentMessage fromJsonString(String text) =>
+      AgentMessage.fromJson(Map<String, dynamic>.from(jsonDecode(text) as Map));
 
-  TaskTrace({this.elapsed, this.model, this.retries = 0});
+  String toJsonString() => jsonEncode(toJson());
 
-  factory TaskTrace.fromJson(Map<String, Object?> json) => TaskTrace(
-        elapsed: json['elapsed_ms'] != null ? Duration(milliseconds: json['elapsed_ms'] as int) : null,
-        model: json['model'] as String?,
-        retries: json['retries'] as int? ?? 0,
-      );
-
-  Map<String, Object?> toJson() => {
-        if (elapsed != null) 'elapsed_ms': elapsed!.inMilliseconds,
-        if (model != null) 'model': model,
-        'retries': retries,
-      };
+  AgentMessage copyWith({
+    String? state,
+    Map<String, dynamic>? payload,
+    TaskTrace? trace,
+    String? type,
+  }) {
+    return AgentMessage(
+      taskId: taskId,
+      parentTaskId: parentTaskId,
+      agentId: agentId,
+      type: type ?? this.type,
+      payload: payload ?? this.payload,
+      state: state ?? this.state,
+      trace: trace ?? this.trace,
+      timestamp: timestamp,
+    );
+  }
 }

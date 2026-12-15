@@ -1,4 +1,4 @@
-name: CI
+name: build-release
 
 on:
   push:
@@ -10,74 +10,92 @@ permissions:
 
 jobs:
   build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
+            target: linux
             artifact: forgeai-linux-x64
-            build: flutter build linux --release
           - os: windows-latest
+            target: windows
             artifact: forgeai-windows-x64
-            build: flutter build windows --release
-          - os: macos-latest
-            artifact: forgeai-android-apk
-            build: flutter build apk --release
-    runs-on: ${{ matrix.os }}
+
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GH_TOKEN }}
 
-      - uses: subosito/flutter-action@v2
+      - name: Setup Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
 
-      - name: Get dependencies
+      - name: Core tests & analyze
+        working-directory: core
+        run: |
+          dart pub get
+          dart analyze
+          dart test
+
+      - name: App pub get
         working-directory: app
         run: flutter pub get
 
-      - name: Analyze core
-        working-directory: core
-        run: dart analyze
+      - name: Enable desktop
+        run: flutter config --enable-${{ matrix.target }}-desktop
 
-      - name: Test core
-        working-directory: core
-        run: dart test
-
-      - name: Build
+      - name: Build Linux
+        if: matrix.target == 'linux'
         working-directory: app
-        run: ${{ matrix.build }}
-
-      - name: Package artifact
-        shell: bash
         run: |
-          mkdir -p dist
-          if [[ "${{ matrix.artifact }}" == *apk* ]]; then
-            cp app/build/app/outputs/flutter-apk/app-release.apk dist/
-          elif [[ "${{ matrix.artifact }}" == *linux* ]]; then
-            tar czf dist/${{ matrix.artifact }}.tar.gz -C app/build/linux/x64/release/bundle .
-          else
-            tar czf dist/${{ matrix.artifact }}.tar.gz -C app/build/windows/x64/runner/Release .
-          fi
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtk-3-dev libblkid-dev liblzma-dev
+          flutter build linux --release
+
+      - name: Build Windows
+        if: matrix.target == 'windows'
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Package Linux
+        if: matrix.target == 'linux'
+        run: |
+          cd app/build/linux/x64/release/bundle
+          tar czf ${{ github.workspace }}/${{ matrix.artifact }}.tar.gz .
+
+      - name: Package Windows
+        if: matrix.target == 'windows'
+        run: |
+          cd app/build/windows/x64/runner/Release
+          Compress-Archive -Path * -DestinationPath ${{ github.workspace }}/${{ matrix.artifact }}.zip
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/
+          path: |
+            ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.zip
 
   release:
+    name: Publish Release
     needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-
-      - name: Create release
+          merge-multiple: true
+      - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/**/*
-          generate_release_notes: true
+          files: dist/*
+          body: |
+            ForgeAI 首版：Windows / Linux 桌面 + Linux 无头网页模式。
+            发布包含 GPL-3.0 许可证全文与版权声明，源码见本仓库。

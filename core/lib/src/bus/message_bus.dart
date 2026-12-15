@@ -1,56 +1,50 @@
+/// 进程内内存消息总线。
+///
+/// 主控 ↔ 子 Agent 同进程通信走此总线，避免序列化；
+/// 保留全量历史用于 UI 展示与排障。跨进程/插件走 stdio/WebSocket 但共用同一 Schema。
+
 import 'dart:async';
 
 import '../rpc/message_schema.dart';
 
-/// In-process message bus.
-///
-/// Master <-> sub agents communicate through this bus when running in the
-/// same process, avoiding serialization overhead (requirement 2.1). The same
-/// JSON-RPC schema is reused so a process boundary can be introduced later
-/// without touching agent code.
 class MessageBus {
-  final _subscriptions = <String, List<StreamController<AgentMessage>>>{};
-  final _global = <StreamController<AgentMessage>>[];
-  final _history = <AgentMessage>[];
+  final Map<String, StreamController<AgentMessage>> _channels =
+      <String, StreamController<AgentMessage>>{};
+  final List<AgentMessage> _history = <AgentMessage>[];
 
+  /// 全量消息历史（只读视图）。
+  List<AgentMessage> get history => List<AgentMessage>.unmodifiable(_history);
+
+  /// 订阅某个主题（通常是 agent_id 或 'all'）。
   Stream<AgentMessage> subscribe(String topic) {
-    final ctrl = StreamController<AgentMessage>.broadcast();
-    _subscriptions.putIfAbsent(topic, () => []).add(ctrl);
-    return ctrl.stream;
+    return _controller(topic).stream;
   }
 
-  Stream<AgentMessage> subscribeAll() {
-    final ctrl = StreamController<AgentMessage>.broadcast();
-    _global.add(ctrl);
-    return ctrl.stream;
-  }
-
-  /// Publish a message. [topic] usually equals the destination agent id.
+  /// 广播消息到指定主题，并同时投递到 'all' 主题。
   void publish(String topic, AgentMessage message) {
     _history.add(message);
-    for (final ctrl in _subscriptions[topic] ?? const []) {
-      if (!ctrl.isClosed) ctrl.add(message);
-    }
-    for (final ctrl in _global) {
-      if (!ctrl.isClosed) ctrl.add(message);
-    }
+    _emit(topic, message);
+    if (topic != 'all') _emit('all', message);
   }
 
-  List<AgentMessage> get history => List.unmodifiable(_history);
+  void _emit(String topic, AgentMessage message) {
+    final StreamController<AgentMessage>? c = _channels[topic];
+    if (c != null && !c.isClosed) c.add(message);
+  }
 
-  List<AgentMessage> historyFor(String taskId) =>
-      _history.where((m) => m.taskId == taskId || m.parentTaskId == taskId).toList();
+  StreamController<AgentMessage> _controller(String topic) {
+    return _channels.putIfAbsent(
+        topic, () => StreamController<AgentMessage>.broadcast());
+  }
+
+  /// 查询某任务相关的全部消息。
+  List<AgentMessage> messagesFor(String taskId) =>
+      _history.where((AgentMessage m) => m.taskId == taskId).toList();
 
   Future<void> dispose() async {
-    for (final list in _subscriptions.values) {
-      for (final ctrl in list) {
-        await ctrl.close();
-      }
+    for (final StreamController<AgentMessage> c in _channels.values) {
+      await c.close();
     }
-    for (final ctrl in _global) {
-      await ctrl.close();
-    }
-    _subscriptions.clear();
-    _global.clear();
+    _channels.clear();
   }
 }
