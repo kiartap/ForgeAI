@@ -11,7 +11,10 @@ import 'dart:io';
 
 import '../agents/master_agent.dart';
 import '../bus/message_bus.dart';
+import '../project/file_repository.dart';
+import '../project/project.dart';
 import '../project/project_manager.dart';
+import '../security/permission_policy.dart';
 import '../tools/logger.dart';
 import 'server_config.dart';
 import 'token_auth.dart';
@@ -24,6 +27,13 @@ class WebServer {
   final MasterAgent? master;
   final Logger logger;
 
+  /// 文件操作权限策略：默认授予读写（项目根沙箱仍由 FileRepository 强制）。
+  /// 危险操作（覆盖/删除/批量替换）通过 [confirm] 回调走二次确认令牌。
+  late final PermissionPolicy filePolicy;
+
+  /// 待确认的危险操作：token -> 描述。确认后执行并移除。
+  final Map<String, _PendingFileOp> _pendingOps = <String, _PendingFileOp>{};
+
   HttpServer? _server;
 
   WebServer({
@@ -33,7 +43,13 @@ class WebServer {
     required this.projects,
     required this.logger,
     this.master,
-  });
+    PermissionPolicy? filePolicy,
+  }) {
+    this.filePolicy = filePolicy ?? PermissionPolicy();
+    // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
+    this.filePolicy.grant(Permission.read);
+    this.filePolicy.grant(Permission.write);
+  }
 
   bool get isRunning => _server != null;
 
@@ -89,6 +105,22 @@ class WebServer {
         });
       } else if (path == '/api/projects' && method == 'POST') {
         await _createProject(req, res);
+      } else if (path == '/api/files/list' && method == 'GET') {
+        await _handleFiles(req, res, 'list');
+      } else if (path == '/api/files/read' && method == 'GET') {
+        await _handleFiles(req, res, 'read');
+      } else if (path == '/api/files/write' && method == 'POST') {
+        await _handleFiles(req, res, 'write');
+      } else if (path == '/api/files/create' && method == 'POST') {
+        await _handleFiles(req, res, 'create');
+      } else if (path == '/api/files/rename' && method == 'POST') {
+        await _handleFiles(req, res, 'rename');
+      } else if (path == '/api/files/delete' && method == 'POST') {
+        await _handleFiles(req, res, 'delete');
+      } else if (path == '/api/files/search' && method == 'GET') {
+        await _handleFiles(req, res, 'search');
+      } else if (path == '/api/confirm-file' && method == 'POST') {
+        await _confirmFileOp(req, res);
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
           'messages': bus.history
@@ -195,6 +227,212 @@ class WebServer {
     _json(res, <String, dynamic>{'ok': true, 'project': project.toJson()});
   }
 
+  // ─────────────────────────── 文件管理 API ───────────────────────────
+
+  /// 根据请求里的 project_id 取得项目对应的文件仓储。
+  /// 未指定时使用当前激活项目。
+  FileRepository? _repoFor(Map<String, dynamic> data) {
+    final String? id = data['project_id'] as String?;
+    final Project? project = (id == null || id.isEmpty)
+        ? projects.active
+        : projects.all.firstWhere(
+            (Project p) => p.id == id,
+            orElse: () => projects.active as Project,
+          );
+    if (project == null) return null;
+    return FileRepository(project: project, policy: filePolicy, logger: logger);
+  }
+
+  Future<Map<String, dynamic>> _readBody(HttpRequest req) async {
+    final String body = await utf8.decoder.bind(req).join();
+    try {
+      return jsonDecode(body) as Map<String, dynamic>;
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<void> _handleFiles(
+      HttpRequest req, HttpResponse res, String op) async {
+    // GET 用 query 参数，POST 用 JSON body，统一合并到 data。
+    final Map<String, dynamic> data = <String, dynamic>{};
+    req.uri.queryParameters.forEach((String k, String v) => data[k] = v);
+    if (req.method == 'POST') data.addAll(await _readBody(req));
+
+    final FileRepository? repo = _repoFor(data);
+    if (repo == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'no_project', 'message': '请先创建或打开项目'});
+      return;
+    }
+    final String path = (data['path'] as String?) ?? '';
+    try {
+      switch (op) {
+        case 'list':
+          final String dir = (data['path'] as String?) ?? '';
+          final List<Map<String, dynamic>> items = repo.list(dir).map((FileSystemEntity e) {
+            final String name = e.path.split(RegExp(r'[\\/]')).last;
+            return <String, dynamic>{
+              'name': name,
+              'path': pathOfProject(repo.project, e.path),
+              'is_dir': e is Directory,
+            };
+          }).toList();
+          _json(res, <String, dynamic>{'ok': true, 'items': items});
+          return;
+
+        case 'read':
+          if (path.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            return;
+          }
+          _json(res, <String, dynamic>{'ok': true, 'path': path, 'content': repo.read(path)});
+          return;
+
+        case 'create':
+          if (path.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            return;
+          }
+          repo.create(path, content: (data['content'] as String?) ?? '');
+          _json(res, <String, dynamic>{'ok': true, 'path': path, 'created': true});
+          return;
+
+        case 'write':
+          if (path.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            return;
+          }
+          final bool exists = File(repo.resolve(path)).existsSync();
+          if (exists && (data['confirmed'] as bool?) != true) {
+            // 覆盖已有文件：生成确认令牌，要求二次确认。
+            final String token = _newConfirmToken();
+            _pendingOps[token] = _PendingFileOp(
+                op: 'write', projectId: repo.project.id, path: path,
+                content: (data['content'] as String?) ?? '');
+            res.statusCode = 409;
+            _json(res, <String, dynamic>{
+              'error': 'confirmation_required',
+              'confirm_token': token,
+              'message': '文件已存在，覆盖需确认',
+            });
+            return;
+          }
+          repo.write(path, (data['content'] as String?) ?? '', confirmed: exists);
+          _json(res, <String, dynamic>{'ok': true, 'path': path, 'written': true});
+          return;
+
+        case 'rename':
+          final String from = (data['from'] as String?) ?? '';
+          final String to = (data['to'] as String?) ?? '';
+          if (from.isEmpty || to.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument'});
+            return;
+          }
+          repo.rename(from, to);
+          _json(res, <String, dynamic>{'ok': true, 'from': from, 'to': to});
+          return;
+
+        case 'delete':
+          if (path.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument'});
+            return;
+          }
+          if ((data['confirmed'] as bool?) != true) {
+            final String token = _newConfirmToken();
+            _pendingOps[token] =
+                _PendingFileOp(op: 'delete', projectId: repo.project.id, path: path);
+            res.statusCode = 409;
+            _json(res, <String, dynamic>{
+              'error': 'confirmation_required',
+              'confirm_token': token,
+              'message': '删除操作不可逆，需确认',
+            });
+            return;
+          }
+          repo.delete(path, confirmed: true);
+          _json(res, <String, dynamic>{'ok': true, 'path': path, 'deleted': true});
+          return;
+
+        case 'search':
+          final String needle = (data['q'] as String?) ?? '';
+          if (needle.isEmpty) {
+            res.statusCode = 400;
+            _json(res, <String, dynamic>{'error': 'invalid_argument'});
+            return;
+          }
+          final List<String> rawHits = repo.search(needle);
+          final List<String> hits = rawHits
+              .map((String h) => _hideProjectRoot(repo.project, h))
+              .toList(growable: false);
+          _json(res, <String, dynamic>{
+            'ok': true,
+            'hits': hits,
+          });
+          return;
+      }
+    } on FileAccessException catch (e) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'file_access_denied', 'message': e.message});
+      return;
+    }
+    res.statusCode = 400;
+    _json(res, <String, dynamic>{'error': 'unknown_op', 'op': op});
+  }
+
+  Future<void> _confirmFileOp(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String token = (data['confirm_token'] as String?) ?? '';
+    final _PendingFileOp? pending = _pendingOps.remove(token);
+    if (pending == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_token', 'message': '确认令牌无效或已过期'});
+      return;
+    }
+    final Project? project = projects.all.firstWhere(
+      (Project p) => p.id == pending.projectId,
+      orElse: () => projects.active as Project,
+    );
+    if (project == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'no_project'});
+      return;
+    }
+    final FileRepository repo =
+        FileRepository(project: project, policy: filePolicy, logger: logger);
+    try {
+      if (pending.op == 'write') {
+        repo.write(pending.path, pending.content ?? '', confirmed: true);
+      } else if (pending.op == 'delete') {
+        repo.delete(pending.path, confirmed: true);
+      }
+      _json(res, <String, dynamic>{'ok': true, 'op': pending.op, 'path': pending.path});
+    } on FileAccessException catch (e) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'file_access_denied', 'message': e.message});
+    }
+  }
+
+  String _newConfirmToken() {
+    final int t = DateTime.now().microsecondsSinceEpoch;
+    return 'cf-${t.toRadixString(36)}-${_pendingOps.length}';
+  }
+
+  /// 返回相对项目根的路径，避免把宿主绝对路径暴露给网页端。
+  String pathOfProject(Project project, String absPath) =>
+      _hideProjectRoot(project, absPath);
+
+  /// 把文本中出现的宿主绝对路径替换为项目相对路径（用于 search 的 "path:line: text"）。
+  String _hideProjectRoot(Project project, String text) {
+    final String root = project.rootPath.replaceAll('\\', '/');
+    return text.replaceAll('$root/', '');
+  }
+
   Future<void> _submitRequirement(HttpRequest req, HttpResponse res) async {
     if (master == null) {
       res.statusCode = 503;
@@ -255,4 +493,19 @@ class WebServer {
     return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>ForgeAI</title></head>'
         '<body><h2>ForgeAI 无头控制台</h2><p>网页资源未找到，请用 --web-root 指定 core/lib/src/headless 目录。</p></body></html>';
   }
+}
+
+/// 待二次确认的文件操作。确认令牌一次性，确认后立即移除。
+class _PendingFileOp {
+  final String op;
+  final String projectId;
+  final String path;
+  final String? content;
+
+  const _PendingFileOp({
+    required this.op,
+    required this.projectId,
+    required this.path,
+    this.content,
+  });
 }

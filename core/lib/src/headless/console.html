@@ -46,7 +46,17 @@
     <div class="bar"><input id="req" placeholder="提出开发需求…"><button onclick="submit()">提交</button></div>
   </div>
   <div class="panel"><h3>计划 / 任务状态</h3><div class="body" id="tasks">尚无任务。</div></div>
-  <div class="panel"><h3>文件 / 代码差异</h3><div class="body" id="files">项目文件区（通过 API 浏览与编辑）。</div></div>
+  <div class="panel"><h3>文件 / 代码差异</h3>
+    <div class="body" id="files">项目文件区。</div>
+    <div class="bar">
+      <input id="newFile" placeholder="新建文件路径，如 src/main.dart">
+      <button class="ghost" onclick="createFile()">新建</button>
+    </div>
+    <div class="bar">
+      <input id="editFile" placeholder="要编辑的文件路径">
+      <button class="ghost" onclick="readFile()">打开</button>
+    </div>
+  </div>
   <div class="panel"><h3>终端输出 / 日志</h3><div class="body" id="terminal">等待任务执行…</div></div>
 </div>
 
@@ -64,6 +74,32 @@ async function load(){
   const s = await api('/api/status'); document.getElementById('addr').textContent = s.url || '';
   const m = await api('/api/messages'); document.getElementById('conversation').textContent = (m.messages||[]).map(x=>'['+x.type+'] '+x.state+' · '+x.agent_id).join('\n') || '尚无对话。';
   const t = await api('/api/tasks'); document.getElementById('tasks').textContent = (t.tasks||[]).map(x=>x.title+' — '+x.state).join('\n') || '尚无任务。';
+  const f = await api('/api/files/list');
+  document.getElementById('files').textContent = (f.items||[]).map(x=>(x.is_dir?'[目录] ':'[文件] ')+x.path).join('\n') || '（项目为空，可用下方输入框新建文件）';
+}
+async function createFile(){
+  const path = document.getElementById('newFile').value.trim(); if(!path) return;
+  const code = prompt('文件内容（可留空）：','');
+  const r = await fetch('/api/files/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,content:code||''})});
+  const j = await r.json().catch(()=>({}));
+  alert(j.ok ? '已创建 '+path : (j.message||j.error||'创建失败'));
+  if(j.ok){ document.getElementById('newFile').value=''; load(); }
+}
+async function readFile(){
+  const path = document.getElementById('editFile').value.trim(); if(!path) return;
+  const j = await api('/api/files/read?path='+encodeURIComponent(path));
+  if(j.ok){
+    const next = prompt('编辑 '+path+'（确定保存，取消放弃）：', j.content||'');
+    if(next!==null){
+      const r = await fetch('/api/files/write',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,content:next,confirmed:true})});
+      const w = await r.json().catch(()=>({}));
+      if(w.error==='confirmation_required'){
+        const c = await fetch('/api/confirm-file',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm_token:w.confirm_token})});
+        const cj = await c.json().catch(()=>({})); alert(cj.ok?'已保存':(cj.message||'保存失败'));
+      } else { alert(w.ok?'已保存':(w.message||w.error||'保存失败')); }
+      load();
+    }
+  } else { alert(j.message||j.error||'读取失败'); }
 }
 async function submit(){
   const requirement = document.getElementById('req').value; if(!requirement) return;
