@@ -5,6 +5,12 @@
   "api_version": 1,
   "entry": "main.dart",
   "min_host_version": "0.1.0",
-  "description": "最小 Dart 原生插件示例：仅声明 notification 权限，演示通过 JSON-RPC 桥通知宿主。",
-  "permissions": ["notification"]
+  "description": "功能插件示例：演示文件读写/搜索/差异、模型补全、命令执行与通知等宿主能力，并暴露反向方法 demo.summary。",
+  "permissions": [
+    "filesystem:read",
+    "filesystem:write",
+    "model",
+    "terminal",
+    "notification"
+  ]
 }

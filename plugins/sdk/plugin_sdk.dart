@@ -1,0 +1,201 @@
+/// ForgeAI 插件 SDK —— 插件侧使用的轻量 JSON-RPC 客户端。
+///
+/// 插件是一个独立 Dart 进程，通过 stdio 与宿主通信：
+///  - 启动时在 stdout 打印一行 descriptor（plugin / api_version）完成握手；
+///  - 之后每行 stdout 是一条 JSON-RPC 请求/通知；
+///  - 宿主响应与宿主主动调用从 stdin 读入，按 id 分派。
+///
+/// 用法：
+/// ```dart
+/// final plugin = ForgePlugin(pluginId: 'com.example.demo', apiVersion: 1);
+/// plugin.on('host.ping', (params) async => {'pong': true}); // 暴露给宿主的能力
+/// await plugin.run((p) async {
+///   final caps = await p.call('host.capabilities');
+///   await p.notify('log', 'hello');
+/// });
+/// ```
+///
+/// SDK 只依赖 dart:io / dart:convert，插件目录无需 pubspec 即可 `dart run`。
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+class PluginRpcError implements Exception {
+  final int code;
+  final String message;
+  const PluginRpcError(this.code, this.message);
+  @override
+  String toString() => 'PluginRpcError($code): $message';
+}
+
+class ForgePlugin {
+  final String pluginId;
+  final int apiVersion;
+  final Stream<List<int>> input;
+  final IOSink output;
+
+  int _nextId = 0;
+  final Map<int, Completer<Map<String, dynamic>>> _pending =
+      <int, Completer<Map<String, dynamic>>>{};
+  final Map<String, Future<Object?> Function(Object?)> _handlers =
+      <String, Future<Object?> Function(Object?)>{};
+
+  StreamSubscription<String>? _sub;
+  bool _inputClosed = false;
+
+  ForgePlugin({
+    required this.pluginId,
+    this.apiVersion = 1,
+    Stream<List<int>>? input,
+    IOSink? output,
+  })  : input = input ?? stdin,
+        output = output ?? stdout;
+
+  /// 注册一个供宿主调用的方法。
+  void on(String method, Future<Object?> Function(Object? params) handler) =>
+      _handlers[method] = handler;
+
+  /// 握手并进入消息循环；[body] 可执行初始化调用，返回后保持监听直到宿主关闭 stdin。
+  Future<void> run([Future<void> Function(ForgePlugin plugin)? body]) async {
+    // 首行 descriptor —— 宿主据此校验身份与 API 版本。
+    output.writeln(jsonEncode(<String, dynamic>{
+      'plugin': pluginId,
+      'api_version': apiVersion,
+      'status': 'initialized',
+    }));
+
+    final Completer<void> done = Completer<void>();
+    _sub = input
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(
+          _onLine,
+          onDone: () {
+            _inputClosed = true;
+            for (final c in _pending.values) {
+              if (!c.isCompleted) {
+                c.completeError(const PluginRpcError(-32001, 'host closed stdin'));
+              }
+            }
+            _pending.clear();
+            if (!done.isCompleted) done.complete();
+          },
+          onError: (Object e) {
+            _inputClosed = true;
+            if (!done.isCompleted) done.completeError(e);
+          },
+        );
+
+    if (body != null) await body(this);
+    await done.future;
+  }
+
+  void _onLine(String line) {
+    final String text = line.trim();
+    if (text.isEmpty) return;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    final Map<dynamic, dynamic> m = decoded;
+    if (m['jsonrpc'] != '2.0') return;
+
+    // 对我们请求的响应。
+    if (m.containsKey('result') || m.containsKey('error')) {
+      final Object? rawId = m['id'];
+      final int? id = rawId is num ? rawId.toInt() : null;
+      if (id == null) return;
+      final Completer<Map<String, dynamic>>? c = _pending.remove(id);
+      if (c == null || c.isCompleted) return;
+      if (m.containsKey('error')) {
+        final Map e = (m['error'] as Map?) ?? <dynamic, dynamic>{};
+        c.completeError(PluginRpcError(
+          (e['code'] as num?)?.toInt() ?? -32603,
+          (e['message'] as String?) ?? 'rpc error',
+        ));
+      } else {
+        c.complete(Map<String, dynamic>.from(m));
+      }
+      return;
+    }
+
+    final Object? method = m['method'];
+    if (method is! String) return;
+    final bool hasId = m.containsKey('id') && m['id'] != null;
+
+    if (!hasId) {
+      // 宿主发来的通知：交给本地 handler（无响应）。
+      final handler = _handlers[method];
+      if (handler != null) handler(m['params']);
+      return;
+    }
+
+    // 宿主主动调用：执行本地 handler 并回响应。
+    final Object? id = m['id'];
+    final handler = _handlers[method];
+    if (handler == null) {
+      output.writeln(jsonEncode(<String, dynamic>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': <String, dynamic>{'code': -32601, 'message': 'method not found: $method'},
+      }));
+      return;
+    }
+    handler(m['params']).then((Object? result) {
+      output.writeln(jsonEncode(<String, dynamic>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'result': result ?? <String, dynamic>{},
+      }));
+    }).catchError((Object e) {
+      output.writeln(jsonEncode(<String, dynamic>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': <String, dynamic>{'code': -32000, 'message': e.toString()},
+      }));
+    });
+  }
+
+  /// 调用宿主能力，返回 result 字段。
+  Future<Object?> call(String method, [Object? params]) async {
+    if (_inputClosed) {
+      throw const PluginRpcError(-32001, 'host closed stdin');
+    }
+    final int id = ++_nextId;
+    final Completer<Map<String, dynamic>> c = Completer<Map<String, dynamic>>();
+    _pending[id] = c;
+    final Map<String, dynamic> msg = <String, dynamic>{
+      'jsonrpc': '2.0',
+      'id': id,
+      'method': method,
+    };
+    if (params != null) msg['params'] = params;
+    output.writeln(jsonEncode(msg));
+    try {
+      final Map<String, dynamic> resp = await c.future.timeout(const Duration(seconds: 60));
+      return resp['result'];
+    } on TimeoutException {
+      _pending.remove(id);
+      throw PluginRpcError(-32002, 'call timeout: $method');
+    }
+  }
+
+  /// 向宿主发送一条通知（无响应）。
+  void notify(String method, [Object? params]) {
+    if (_inputClosed) return;
+    final Map<String, dynamic> msg = <String, dynamic>{
+      'jsonrpc': '2.0',
+      'method': method,
+    };
+    if (params != null) msg['params'] = params;
+    output.writeln(jsonEncode(msg));
+  }
+
+  Future<void> close() async {
+    await _sub?.cancel();
+  }
+}

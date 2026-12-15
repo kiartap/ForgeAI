@@ -20,10 +20,12 @@ import '../build/native_environment.dart';
 import '../models/model_config.dart';
 import '../models/model_manager.dart';
 import '../plugins/plugin.dart';
+import '../plugins/plugin_host.dart';
 import '../plugins/plugin_runner.dart';
 import '../project/file_repository.dart';
 import '../project/project.dart';
 import '../project/project_manager.dart';
+import '../rpc/json_rpc.dart';
 import '../security/disk_secret_store.dart';
 import '../security/permission_policy.dart';
 import '../tasks/task.dart';
@@ -49,8 +51,15 @@ class WebServer {
   /// 插件管理器（真实生命周期状态）。
   final PluginManager pluginManager;
 
+  /// 插件宿主能力中心（暴露文件/模型/终端/通知等能力给插件）。
+  late final PluginHost pluginHost;
+
   /// 插件加载器（真正运行 Dart 插件入口）。
   late final PluginRunner pluginRunner;
+
+  /// 插件主动通知的最近记录（供 UI 拉取）。
+  final List<Map<String, dynamic>> _pluginNotifications =
+      <Map<String, dynamic>>[];
 
   /// 文件操作权限策略：默认授予读写（项目根沙箱仍由 FileRepository 强制）。
   /// 危险操作（覆盖/删除/批量替换）通过 [confirm] 回调走二次确认令牌。
@@ -80,10 +89,24 @@ class WebServer {
     this.master,
     PermissionPolicy? filePolicy,
   }) : pluginManager = pluginManager ?? PluginManager() {
+    pluginHost = PluginHost(
+      manager: this.pluginManager,
+      models: models,
+      logger: logger,
+      workspaceFor: () => _workspaces.values.isEmpty ? null : _workspaces.values.first,
+      onNotification: (PluginNotification n) {
+        _pluginNotifications.add(n.toJson());
+        if (_pluginNotifications.length > 200) {
+          _pluginNotifications.removeAt(0);
+        }
+        logger.info('plugin:${n.pluginId}', 'notify ${n.method}');
+      },
+    );
     pluginRunner = PluginRunner(
       manager: this.pluginManager,
       logger: logger,
       pluginRoot: Platform.environment['FORGEAI_PLUGIN_ROOT'],
+      host: pluginHost,
     );
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
@@ -220,8 +243,34 @@ class WebServer {
         _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
       } else if (path == '/api/plugins/unload' && method == 'POST') {
         final String id = (await _readBody(req))['id'] as String? ?? '';
-        pluginManager.unload(id);
+        await pluginRunner.unload(id);
         _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
+      } else if (path == '/api/plugins/capabilities' && method == 'GET') {
+        // 宿主暴露给插件的能力目录（方法名 / 所需权限 / 说明）。
+        _json(res, <String, dynamic>{
+          'capabilities': pluginHost.capabilitiesJson(),
+        });
+      } else if (path == '/api/plugins/notifications' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'notifications': List<Map<String, dynamic>>.from(_pluginNotifications),
+        });
+      } else if (path == '/api/plugins/call' && method == 'POST') {
+        // 宿主主动调用插件方法：body { id, method, params? }。
+        final Map<String, dynamic> data = await _readBody(req);
+        final String id = data['id'] as String? ?? '';
+        final String methodName = data['method'] as String? ?? '';
+        if (id.isEmpty || methodName.isEmpty) {
+          res.statusCode = 400;
+          _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 id 或 method'});
+        } else {
+          final RpcMessage reply =
+              await pluginRunner.call(id, methodName, data['params']);
+          _json(res, <String, dynamic>{
+            'ok': reply.type == RpcMessageType.result,
+            'result': reply.result,
+            'error': reply.error,
+          });
+        }
       } else if (path == '/api/plugins/permission' && method == 'POST') {
         // body: { id, grant: [permissions] } —— 用户授权（仅授予 manifest 声明的权限）。
         final Map<String, dynamic> data = await _readBody(req);
@@ -743,7 +792,18 @@ class WebServer {
       return;
     }
     final PluginLoadResult result = await pluginRunner.load(id, entry);
-    if (!result.ok) res.statusCode = 500;
+    if (result.ok) {
+      final PluginSession? session = pluginRunner.session(id);
+      session?.notifications.listen((PluginNotificationLike n) {
+        final Map<String, dynamic> json = n.toJson();
+        json['at'] = DateTime.now().toIso8601String();
+        _pluginNotifications.add(json);
+        if (_pluginNotifications.length > 200) _pluginNotifications.removeAt(0);
+        logger.info('plugin:$id', 'notify ${n.method}');
+      });
+    } else {
+      res.statusCode = 500;
+    }
     _json(res, result.toJson());
   }
 

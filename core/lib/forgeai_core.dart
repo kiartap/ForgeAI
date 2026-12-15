@@ -30,6 +30,7 @@ export 'src/models/model_manager.dart';
 export 'src/plugins/manifest.dart';
 export 'src/plugins/plugin.dart';
 export 'src/plugins/plugin_bridge.dart';
+export 'src/plugins/plugin_host.dart';
 export 'src/plugins/plugin_runner.dart';
 
 // Security
