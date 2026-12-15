@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 
 /// 对话区：提交需求并展示 Agent 执行消息流。

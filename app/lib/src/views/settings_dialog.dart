@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../state/app_state.dart';
 import '../platform/desktop_adapter.dart';

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 
 /// 终端/日志区：展示执行日志（已脱敏）与构建输出。
