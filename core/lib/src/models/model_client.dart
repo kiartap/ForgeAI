@@ -147,7 +147,8 @@ class ModelClient {
         'max_tokens': cfg.maxTokens,
         'stream': false,
       };
-      req.write(jsonEncode(payload));
+      // HttpClient 只接受 ASCII 字符串；非 ASCII（如中文 prompt）必须写 UTF-8 字节。
+      req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       final String body = await utf8.decoder.bind(res).join();
       if (res.statusCode != 200) {
@@ -183,13 +184,13 @@ class ModelClient {
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      req.write(jsonEncode(<String, dynamic>{
+      req.add(utf8.encode(jsonEncode(<String, dynamic>{
         'model': cfg.modelId,
         'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
         'temperature': cfg.temperature,
         'max_tokens': cfg.maxTokens,
         'stream': true,
-      }));
+      })));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       if (res.statusCode != 200) {
         final String body = await utf8.decoder.bind(res).join();
