@@ -2,15 +2,57 @@ name: build-release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
+  packages: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  meta:
+    name: Prepare version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Resolve build version
+        shell: bash
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            RELEASE="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME}" = "main" ]; then
+            BASE="$(tr -d ' \r\n' < VERSION 2>/dev/null || echo 0.3.0)"
+            MAJOR_MINOR="$(echo "$BASE" | cut -d. -f1-2)"
+            VERSION="${MAJOR_MINOR}.${GITHUB_RUN_NUMBER}"
+            TAG="v${VERSION}"
+            RELEASE="true"
+          else
+            VERSION="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+            TAG=""
+            RELEASE="false"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$VERSION tag=$TAG release=$RELEASE"
+
   build:
     name: Build ${{ matrix.target }}
+    needs: meta
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,6 +69,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Installer scripts syntax check
+        shell: bash
         run: |
           bash -n scripts/install.sh
           bash -n scripts/update.sh
@@ -58,6 +101,7 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
+          flutter pub get
           flutter analyze
 
       - name: Enable desktop
@@ -70,12 +114,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config g++ \
             libgtk-3-dev libblkid-dev liblzma-dev
-          flutter build linux --release
+          flutter build linux --release --dart-define=FORGEAI_VERSION=${{ needs.meta.outputs.version }}
 
       - name: Build Windows
         if: matrix.target == 'windows'
         working-directory: app
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=FORGEAI_VERSION=${{ needs.meta.outputs.version }}
 
       - name: Package Linux
         if: matrix.target == 'linux'
@@ -124,6 +168,7 @@ jobs:
 
   docker:
     name: Build & Push Docker Image
+    needs: meta
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -148,6 +193,7 @@ jobs:
           images: ghcr.io/kiartap/forgeai
           tags: |
             type=raw,value=latest
+            type=raw,value=${{ needs.meta.outputs.version }}
             type=ref,event=tag
             type=sha
 
@@ -162,25 +208,43 @@ jobs:
 
   release:
     name: Publish Release
-    needs: [build, docker]
+    needs: [meta, build, docker]
+    if: needs.meta.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure release tag exists on this commit
+        shell: bash
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "$TAG"
+          fi
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ForgeAI ${{ needs.meta.outputs.tag }}
           files: dist/*
           body: |
-            ForgeAI 首版：Windows / Linux 桌面 + Linux 无头网页模式。
+            ForgeAI ${{ needs.meta.outputs.tag }} 自动发布。
 
             - `forgeai-windows-x64.zip` / `forgeai-linux-x64.tar.gz`：桌面端
             - `forgeai-headless-windows-x64.zip` / `forgeai-headless-linux-x64.tar.gz`：无头服务（一键安装脚本默认下载）
-            - Docker 镜像：`ghcr.io/kiartap/forgeai:latest`
+            - Docker 镜像：`ghcr.io/kiartap/forgeai:latest`（同时带版本标签 `${{ needs.meta.outputs.version }}`）
 
-            一键安装：下载 `scripts/install.sh`，Linux 执行 `bash install.sh`；Windows 在 PowerShell 执行 `powershell -ExecutionPolicy Bypass -File scripts/install.ps1`（或 Git Bash 中 `bash install.sh`）。
+            一键安装：下载 `scripts/install.sh`，Linux 执行 `bash install.sh`；Windows 在 PowerShell 执行 `powershell -ExecutionPolicy Bypass -File scripts/install.ps1`。
             更新：`bash scripts/update.sh` / `powershell -ExecutionPolicy Bypass -File scripts/update.ps1`。
 
             发布包含 GPL-3.0 许可证全文与版权声明，源码见本仓库。

@@ -266,9 +266,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
               const _Label('版本与更新'),
               Row(
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '当前版本 v${UpdateService.currentVersion}',
-                    style: TextStyle(fontSize: 12.5, color: AppColors.ink2),
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.ink2),
                   ),
                   const Spacer(),
                   OutlinedButton(

@@ -5,4 +5,5 @@ plugins
 scripts
 docs
 **/.dart_tool
-**/build
+core/build
+headless/build

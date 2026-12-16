@@ -9,7 +9,14 @@ import 'dart:io';
 /// 启动独立脚本，等待当前进程退出后替换程序目录并重启（用户数据在
 /// ~/ForgeAI 下，不随程序目录替换，更新不丢数据）。
 class UpdateService {
-  static const String currentVersion = '0.1.0';
+  /// 构建时由 CI 通过 --dart-define=FORGEAI_VERSION 注入；本地开发回退到 0.3.0。
+  static const String _compiledVersion =
+      String.fromEnvironment('FORGEAI_VERSION', defaultValue: '0.3.0');
+  static String get currentVersion => _compiledVersion;
+
+  /// 设置 FORGEAI_DISABLE_UPDATE_CHECK=1 可关闭启动时自动检查更新。
+  static bool get startupCheckDisabled =>
+      Platform.environment['FORGEAI_DISABLE_UPDATE_CHECK'] == '1';
 
   static String get assetName =>
       Platform.isWindows ? 'forgeai-windows-x64.zip' : 'forgeai-linux-x64.tar.gz';

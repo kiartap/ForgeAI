@@ -14,7 +14,7 @@ import 'package:test/test.dart';
 
 String get _repoRoot {
   // core/test -> 仓库根
-  return Directory.current.path.replaceFirst(RegExp(r'/core$'), '');
+  return Directory.current.parent.path;
 }
 
 PluginManager _managerWithManifest(String manifestJson) {

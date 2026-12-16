@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart';
 import '../state/app_state.dart';
+import '../state/update_service.dart';
 import '../theme.dart';
 import 'panels/agents_panel.dart';
 import 'panels/changes_panel.dart';
@@ -32,6 +35,7 @@ class _MainScreenState extends State<MainScreen> {
   bool _showRight = true;
   bool _collapsed = false;
   bool _planMode = false;
+  bool _startupUpdateChecked = false;
   String _dockTab = 'files';
   String? _pendingOpenFile;
 
@@ -41,12 +45,145 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _s.confirmDialog = _confirmDialog;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkStartupUpdate());
   }
 
   @override
   void dispose() {
     _requirement.dispose();
     super.dispose();
+  }
+
+  /// 每次启动软件时检查更新；有新版本就弹出提示，由用户选择更新或暂不更新。
+  Future<void> _checkStartupUpdate() async {
+    if (!mounted || _startupUpdateChecked) return;
+    _startupUpdateChecked = true;
+    if (UpdateService.startupCheckDisabled) return;
+
+    String tag;
+    try {
+      tag = await UpdateService.checkLatest();
+    } catch (_) {
+      // 启动检查失败静默处理，不影响正常使用。
+      return;
+    }
+    if (!mounted) return;
+    if (UpdateService.compareVersions(tag, UpdateService.currentVersion) <= 0) {
+      return;
+    }
+
+    final bool? shouldUpdate = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: <Widget>[
+            Icon(Icons.system_update_alt, color: AppColors.accent, size: 20),
+            SizedBox(width: 8),
+            Text('发现新版本', style: TextStyle(fontSize: 15)),
+          ],
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'ForgeAI $tag 已发布，当前版本 v${UpdateService.currentVersion}。',
+                style: const TextStyle(fontSize: 13, color: AppColors.ink2, height: 1.6),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '更新只替换程序文件，~/ForgeAI 下的工作区与会话数据不会丢失。',
+                style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('暂不更新'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('立即更新'),
+          ),
+        ],
+      ),
+    );
+    if (shouldUpdate == true && mounted) {
+      await _runUpdate(tag);
+    }
+  }
+
+  Future<void> _runUpdate(String tag) async {
+    if (!mounted) return;
+    final ValueNotifier<String> progress =
+        ValueNotifier<String>('正在下载 $tag …');
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('正在更新', style: TextStyle(fontSize: 15)),
+        content: SizedBox(
+          width: 340,
+          child: ValueListenableBuilder<String>(
+            valueListenable: progress,
+            builder: (BuildContext _, String message, Widget? __) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const LinearProgressIndicator(minHeight: 4),
+                  const SizedBox(height: 12),
+                  Text(
+                    message,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: AppColors.ink3, height: 1.5),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    try {
+      final Directory stage = await UpdateService.downloadAndStage(
+        tag,
+        onProgress: (int got, int total) {
+          if (total > 0) {
+            final int pct = (got * 100 / total).clamp(0, 100).round();
+            progress.value =
+                '正在下载 $pct%（${(got / 1048576).toStringAsFixed(1)} / ${(total / 1048576).toStringAsFixed(1)} MB）';
+          } else {
+            progress.value = '正在下载 ${(got / 1048576).toStringAsFixed(1)} MB';
+          }
+        },
+      );
+      progress.value = '下载完成，正在启动更新程序…';
+      await UpdateService.applyAndRestart(stage);
+      progress.value = '更新程序已启动，应用即将重启…';
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      exit(0);
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('更新失败：$e')),
+        );
+      }
+    } finally {
+      progress.dispose();
+    }
   }
 
   /// 危险操作确认弹窗（覆盖 / 删除文件）。

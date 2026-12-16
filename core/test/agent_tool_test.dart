@@ -11,7 +11,7 @@ import 'package:forgeai_core/forgeai_core.dart';
 import 'package:test/test.dart';
 
 String get _repoRoot =>
-    Directory.current.path.replaceFirst(RegExp(r'/core$'), '');
+    Directory.current.parent.path;
 
 Future<bool> _waitFor(bool Function() predicate,
     {Duration timeout = const Duration(seconds: 20)}) async {

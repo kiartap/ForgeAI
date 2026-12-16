@@ -146,7 +146,7 @@ void main() {
   group('插件提示词钩子真实进程 E2E', () {
     test('插件通过 prompt.register 钩子改写宿主的系统提示词', () async {
       final String repoRoot =
-          Directory.current.path.replaceFirst(RegExp(r'/core$'), '');
+          Directory.current.parent.path;
       final PluginManager mgr = PluginManager();
       mgr.install(jsonEncode(<String, dynamic>{
         'id': 'com.forgeai.example',
