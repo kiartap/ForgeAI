@@ -121,3 +121,4 @@ dart bin/serve.dart --project-root /path/to/project
 [GPL-3.0](LICENSE) · Copyright (C) 2025 kiartap <1763688570@qq.com>
 
 项目发布版本包含本许可证全文、版权声明，并按 GPL 要求提供对应源码获取方式（见 [SECURITY.md](docs/SECURITY.md) 与仓库源码）。
+<!-- ForgeAI E2E 测试通过 -->
