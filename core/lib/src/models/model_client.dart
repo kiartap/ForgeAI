@@ -288,7 +288,8 @@ class ModelClient {
       if (systemPrompt != null && systemPrompt.isNotEmpty)
         ChatMessage('system', systemPrompt),
       ...?history,
-      ChatMessage('user', prompt),
+      // 工具回路续跑时 prompt 为空：此时历史已以 tool 结果结尾，不能再追加空 user 消息。
+      if (prompt.isNotEmpty) ChatMessage('user', prompt),
     ];
     return _withRetry<CompletionResult>(cfg, cancel, () async {
       return _completeWithToolsOnce(cfg, messages, tools, cancel: cancel);

@@ -74,12 +74,16 @@ class ModelManager {
   /// 直接补全（使用指定配置）。[onDelta] 非空时走流式并逐块回调。
   Future<String> complete(String configId, String prompt,
       {String? systemPrompt,
+      List<ChatMessage>? history,
       CancelToken? cancel,
       void Function(String delta)? onDelta}) {
     final ModelConfig? cfg = _configs[configId];
     if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
     return client.complete(cfg, prompt,
-        systemPrompt: systemPrompt, cancel: cancel, onDelta: onDelta);
+        systemPrompt: systemPrompt,
+        history: history,
+        cancel: cancel,
+        onDelta: onDelta);
   }
 
   /// 带工具定义的补全（function calling），使用指定配置。

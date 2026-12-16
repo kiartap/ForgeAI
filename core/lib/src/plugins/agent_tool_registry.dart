@@ -48,11 +48,17 @@ class RegisteredTool {
 
   bool get isLocal => localHandler != null;
 
+  /// 给 OpenAI 兼容接口使用的函数名：仅保留 [A-Za-z0-9_-]。
+  /// 很多上游会拒绝带 `.` 的函数名（HTTP 400），因此把 `fs.read` 这类内部名转成 `fs_read`，
+  /// 模型返回后再由 [AgentToolRegistry.resolveName] 映射回内部工具名。
+  static String openAiName(String name) =>
+      name.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+
   /// OpenAI function-calling 的 tools 数组元素。
   Map<String, dynamic> toOpenAITool() => <String, dynamic>{
         'type': 'function',
         'function': <String, dynamic>{
-          'name': name,
+          'name': openAiName(name),
           'description': description,
           'parameters': inputSchema,
         },
@@ -208,6 +214,16 @@ class AgentToolRegistry {
   List<Map<String, dynamic>> toOpenAITools() =>
       all.map((RegisteredTool t) => t.toOpenAITool()).toList(growable: false);
 
+  /// 把模型返回的函数名还原为注册时的内部工具名（兼容原名与 sanitize 后的名字）。
+  String resolveName(String modelName) {
+    final RegisteredTool? direct = _tools[modelName];
+    if (direct != null) return direct.name;
+    for (final RegisteredTool t in _tools.values) {
+      if (RegisteredTool.openAiName(t.name) == modelName) return t.name;
+    }
+    return modelName;
+  }
+
   /// 供模型 system prompt 使用的文本协议清单（不支持 function calling 的模型降级用）。
   String describeForPrompt() {
     if (_tools.isEmpty) return '';
@@ -219,7 +235,7 @@ class AgentToolRegistry {
       sb.writeln('- ${t.name}: ${t.description}');
       sb.writeln('  参数 schema: ${t.inputSchema}');
     }
-    sb.writeln('每次可输出多行调用指令；工具结果会以 tool 消息返回给你。');
+    sb.writeln('每次可输出多行调用指令；工具结果会返回给你；若任务尚未完成请继续输出调用指令，完成后直接给出最终回复。');
     return sb.toString();
   }
 

@@ -82,8 +82,9 @@ class SubAgent extends Agent {
             '指出具体问题并给出可执行的修改建议；若任务要求，可直接用 fs.write 修改文件。';
       case 'code':
       default:
-        return '你是代码编写 Agent。阅读必要的文件后，使用 fs.write / fs.create 写入完整文件内容，'
-            '或用 terminal.run 运行构建与测试验证修改。';
+        return '你是代码编写 Agent。只完成 description 中要求的任务，不要探索无关文件。'
+            '需要修改或新建文件时必须调用 fs.write / fs.create 真正写入磁盘（不是只回复文本），'
+            '必要时用 terminal.run 验证；完成并确认写入成功后，直接用一段简短文字说明修改结果，不要再调用工具。';
     }
   }
 
@@ -121,11 +122,15 @@ class SubAgent extends Agent {
     if (configId != null && models.has(configId)) {
       final String prompt = const JsonEncoder.withIndent('  ').convert(context);
       final StringBuffer sys = StringBuffer(rolePrompt(role));
-      final String? codeSys = codeTool?.systemPrompt(targetPath: targetPath);
-      if (codeSys != null && codeSys.isNotEmpty) {
-        sys
-          ..writeln()
-          ..writeln(codeSys);
+      // 无工具时才需要「文件块」文本协议提示；有工具回路时追加会与 function calling
+      // 冲突（模型被要求“只输出文件内容/不要解释”，反而不调用工具）。
+      if (!hasTools) {
+        final String? codeSys = codeTool?.systemPrompt(targetPath: targetPath);
+        if (codeSys != null && codeSys.isNotEmpty) {
+          sys
+            ..writeln()
+            ..writeln(codeSys);
+        }
       }
       final String baseSystem = sys.toString();
       try {
@@ -352,8 +357,10 @@ class SubAgent extends Agent {
     ExecutionControl? control,
   }) async {
     final AgentToolRegistry reg = toolRegistry!;
+    // 文本协议说明只用于降级路径；function calling 主路径只需工具定义与角色提示。
     final String toolsGuide = reg.describeForPrompt();
-    final String effectiveSystem = <String>[
+    final String effectiveSystem = systemPrompt ?? '';
+    final String fallbackSystem = <String>[
       if (systemPrompt != null && systemPrompt.isNotEmpty) systemPrompt,
       if (toolsGuide.isNotEmpty) toolsGuide,
     ].join('\n\n');
@@ -362,8 +369,12 @@ class SubAgent extends Agent {
 
     try {
       // ---- 主路径：OpenAI function calling ----
-      final List<ChatMessage> history = <ChatMessage>[];
-      String currentPrompt = prompt;
+      // 必须把原始用户需求放进 history：模型返回 tool_calls 后下一轮 prompt 置空，
+      // 若 history 里没有用户消息，模型会丢失任务目标（实测会答非所问/乱改文件）。
+      final List<ChatMessage> history = <ChatMessage>[
+        ChatMessage('user', prompt),
+      ];
+      String currentPrompt = '';
       for (int round = 0; round < maxToolRounds; round++) {
         await control?.checkpoint();
         final CompletionResult response = await models.completeWithTools(
@@ -384,12 +395,17 @@ class SubAgent extends Agent {
         history.add(ChatMessage('assistant', response.text,
             toolCalls: response.toolCalls));
         await control?.checkpoint();
+        // 模型看到的是 sanitize 后的函数名（如 fs_read），执行前映射回内部工具名（fs.read）。
+        final List<ToolCall> runCalls = response.toolCalls
+            .map((ToolCall c) =>
+                ToolCall(c.id, reg.resolveName(c.name), c.arguments))
+            .toList(growable: false);
         final List<ToolInvocationResult> results = await reg.invokeAll(
-          response.toolCalls,
+          runCalls,
           cancel: control?.cancelToken,
         );
-        for (int i = 0; i < response.toolCalls.length; i++) {
-          final ToolCall call = response.toolCalls[i];
+        for (int i = 0; i < runCalls.length; i++) {
+          final ToolCall call = runCalls[i];
           final ToolInvocationResult r = results[i];
           final String resultText = r.toModelText();
           history.add(ChatMessage.toolResult(call.id, resultText));
@@ -416,7 +432,7 @@ class SubAgent extends Agent {
       return _runTextProtocolLoop(
         configId: configId,
         prompt: prompt,
-        systemPrompt: effectiveSystem,
+        systemPrompt: fallbackSystem,
         reg: reg,
         trace: trace,
         control: control,
@@ -424,7 +440,8 @@ class SubAgent extends Agent {
     }
   }
 
-  /// 文本协议降级：普通补全 + 从输出解析 <<<TOOL:...>>> 指令并执行。
+  /// 文本协议降级：普通补全 + 从输出解析 <<<TOOL:...>>> 指令并执行，
+  /// 把工具结果回灌进下一轮对话继续，直到模型不再请求工具或达到轮数上限。
   Future<ToolLoopOutcome> _runTextProtocolLoop({
     required String configId,
     required String prompt,
@@ -433,41 +450,49 @@ class SubAgent extends Agent {
     required List<Map<String, dynamic>> trace,
     ExecutionControl? control,
   }) async {
-    await control?.checkpoint();
-    String text = await models.complete(
-      configId,
-      prompt,
-      systemPrompt: systemPrompt,
-      cancel: control?.cancelToken,
-    );
-    final List<ToolCall> calls = AgentToolRegistry.parseTextToolCalls(text);
-    if (calls.isEmpty) {
-      return ToolLoopOutcome(
-        text,
-        <String, dynamic>{'tools_used': trace, 'rounds': 0},
+    final List<ChatMessage> history = <ChatMessage>[];
+    String currentPrompt = prompt;
+    for (int round = 0; round < maxToolRounds; round++) {
+      await control?.checkpoint();
+      final String text = await models.complete(
+        configId,
+        currentPrompt,
+        systemPrompt: systemPrompt,
+        history: history,
+        cancel: control?.cancelToken,
       );
-    }
-    await control?.checkpoint();
-    final List<ToolInvocationResult> results =
-        await reg.invokeAll(calls, cancel: control?.cancelToken);
-    final StringBuffer summary = StringBuffer()
-      ..writeln(text.replaceAll(RegExp(r'<<<TOOL:.*?>>>', dotAll: true), '').trim())
-      ..writeln('工具执行结果：');
-    for (int i = 0; i < calls.length; i++) {
-      final ToolCall call = calls[i];
-      final ToolInvocationResult r = results[i];
-      summary.writeln('- ${call.name}: ${r.toModelText()}');
-      trace.add(<String, dynamic>{
-        'name': call.name,
-        'arguments': call.arguments,
-        'ok': r.ok,
-        'result': r.value,
-        'error': r.error,
-      });
+      final List<ToolCall> calls = AgentToolRegistry.parseTextToolCalls(text);
+      if (calls.isEmpty) {
+        return ToolLoopOutcome(
+          text,
+          <String, dynamic>{'tools_used': trace, 'rounds': round, 'mode': 'text'},
+        );
+      }
+      history.add(ChatMessage('assistant', text));
+      await control?.checkpoint();
+      final List<ToolInvocationResult> results =
+          await reg.invokeAll(calls, cancel: control?.cancelToken);
+      final StringBuffer feedback = StringBuffer()..writeln('工具执行结果：');
+      for (int i = 0; i < calls.length; i++) {
+        final ToolCall call = calls[i];
+        final ToolInvocationResult r = results[i];
+        feedback.writeln('- ${call.name}: ${r.toModelText()}');
+        trace.add(<String, dynamic>{
+          'name': call.name,
+          'arguments': call.arguments,
+          'ok': r.ok,
+          'result': r.value,
+          'error': r.error,
+        });
+        logger.info(id, 'tool(text) ${call.name} -> ${r.ok ? 'ok' : r.error}');
+      }
+      feedback.writeln('若任务尚未完成，请继续输出下一条 <<<TOOL:...>>> 指令；完成后直接给出最终回复。');
+      history.add(ChatMessage('user', feedback.toString()));
+      currentPrompt = '请基于上面的工具结果继续完成任务。';
     }
     return ToolLoopOutcome(
-      summary.toString(),
-      <String, dynamic>{'tools_used': trace, 'rounds': 1, 'mode': 'text'},
+      '工具调用达到上限（$maxToolRounds 轮）',
+      <String, dynamic>{'tools_used': trace, 'rounds': maxToolRounds, 'mode': 'text'},
     );
   }
 }

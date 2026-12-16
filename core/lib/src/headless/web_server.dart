@@ -1055,7 +1055,13 @@ class WebServer {
 
   Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
     try {
+      final Set<String> existing =
+          master.queue.tasks.map((Task t) => t.id).toSet();
       final Plan plan = await master.makePlan(job.requirement);
+      job.taskIds = master.queue.tasks
+          .map((Task t) => t.id)
+          .where((String id) => !existing.contains(id))
+          .toSet();
       job.plan = plan;
       final Map<String, AgentResult> results = await master.runQueue();
       job.results = results;
@@ -1142,6 +1148,9 @@ class _RequirementJob {
   String state; // running | done | failed | cancelled
   Plan? plan;
   Map<String, AgentResult> results = <String, AgentResult>{};
+
+  /// 本次需求对应的任务 id（共享队列里还留有历史任务，展示时必须过滤）。
+  Set<String> taskIds = <String>{};
   String? error;
   final DateTime startedAt;
   DateTime? finishedAt;
@@ -1178,6 +1187,7 @@ class _RequirementJob {
           }),
         ),
         'tasks': (tasks ?? <Task>[])
+            .where((Task t) => taskIds.contains(t.id))
             .map((Task t) => <String, dynamic>{
                   'id': t.id,
                   'title': t.title,

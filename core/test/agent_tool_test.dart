@@ -68,7 +68,9 @@ void main() {
       expect(reg.count, 1);
       final openai = reg.toOpenAITools().single;
       expect(openai['type'], 'function');
-      expect((openai['function'] as Map)['name'], 'do.thing');
+      expect((openai['function'] as Map)['name'], 'do_thing');
+      expect(reg.resolveName('do_thing'), 'do.thing');
+      expect(reg.resolveName('do.thing'), 'do.thing');
 
       final r = await reg.invoke(const ToolCall('c1', 'do.thing', <String, dynamic>{}));
       expect(r.ok, isTrue);
