@@ -541,6 +541,20 @@
           <div class="field"><label>Base URL</label><input id="mBase" placeholder="https://api.openai.com/v1"></div>
           <div class="field"><label>模型 ID</label><input id="mId" placeholder="gpt-4o-mini / deepseek-chat …"></div>
           <div class="field"><label>API Key（ChaCha20-Poly1305 加密存储）</label><input id="mKey" type="password" placeholder="sk-…"></div>
+          <div class="field"><label>上下文窗口与自动压缩</label>
+            <label class="tiny" style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+              <input id="mAuto" type="checkbox" checked onchange="syncModelAuto()"> 自动识别常见模型最长上下文（内置表）
+            </label>
+            <div class="row">
+              <input id="mCtx" type="number" placeholder="兜底/手动最长上下文 tokens（128000）" style="flex:1" disabled>
+              <select id="mRatio" style="width:112px">
+                <option value="0.70">70% 阈值</option>
+                <option value="0.75" selected>75% 阈值</option>
+                <option value="0.80">80% 阈值</option>
+              </select>
+            </div>
+            <div class="tiny muted" style="margin-top:5px">达到最长上下文的 70%~80% 时自动压缩较早上下文为摘要，保留最近轮次。</div>
+          </div>
           <div class="row"><button class="xs" onclick="saveModel()">保存配置</button><button class="xs ghost" onclick="testModel()">测试连接</button></div>
           <div id="modelMsg" class="tiny" style="margin-top:8px;color:var(--ink-3)"></div>
         </div>
@@ -1221,19 +1235,43 @@ async function loadModels() {
   try {
     const { j } = await api('/api/models'); const list = j.models || [];
     $('modelChip').textContent = list.length ? list[0].name + ' · ' + list[0].model_id : '未配置模型';
-    $('modelView').innerHTML = list.length ? list.map((m) =>
-      '<div class="card pad" style="margin-bottom:8px"><div class="row"><b>' + esc(m.name) + '</b><span class="pill accent">' + esc(m.model_id) + '</span></div>' +
-      '<div class="tiny muted mono" style="margin-top:4px;word-break:break-all">' + esc(m.base_url) + '</div>' +
-      '<div class="tiny muted" style="margin-top:4px">Key 引用：' + esc(m.api_key_ref) + '</div></div>').join('')
+    const fmt = (n) => { n = Number(n || 0); return n >= 1000000 ? (Math.round(n / 100000) / 10) + 'M' : Math.round(n / 1000) + 'K'; };
+    $('modelView').innerHTML = list.length ? list.map((m) => {
+      const ctx = m.effective_context_window || m.context_window || 0;
+      const ratio = Math.round(Number(m.context_compress_ratio || 0.75) * 100);
+      const auto = m.context_window_auto !== false ? '自动识别' : '手动设置';
+      const at = m.compress_at_tokens || Math.round(ctx * ratio / 100);
+      return '<div class="card pad" style="margin-bottom:8px"><div class="row"><b>' + esc(m.name) + '</b><span class="pill accent">' + esc(m.model_id) + '</span></div>' +
+        '<div class="tiny muted mono" style="margin-top:4px;word-break:break-all">' + esc(m.base_url) + '</div>' +
+        '<div class="tiny" style="margin-top:4px;color:var(--accent)">最长上下文 ' + fmt(ctx) + '（' + auto + '） · 达到 ' + ratio + '%（' + fmt(at) + ' tokens）自动压缩</div>' +
+        '<div class="tiny muted" style="margin-top:4px">Key 引用：' + esc(m.api_key_ref) + '</div></div>';
+    }).join('')
       : '<div class="empty">还没有模型配置，请在下方添加</div>';
   } catch (_) {}
 }
+function syncModelAuto() {
+  const auto = $('mAuto').checked;
+  $('mCtx').disabled = auto;
+  if (auto) $('mCtx').placeholder = '自动识别常见模型最长上下文（未命中时用 128000 兜底）';
+  else $('mCtx').placeholder = '手动最长上下文 tokens，如 128000';
+}
 async function saveModel() {
-  const body = { id: 'default', name: '默认模型', base_url: $('mBase').value.trim(), model_id: $('mId').value.trim(), api_key: $('mKey').value.trim() };
+  const body = {
+    id: 'default', name: '默认模型', base_url: $('mBase').value.trim(), model_id: $('mId').value.trim(), api_key: $('mKey').value.trim(),
+    context_window_auto: $('mAuto').checked,
+    context_compress_ratio: parseFloat($('mRatio').value || '0.75'),
+  };
+  const ctx = parseInt($('mCtx').value || '', 10);
+  if (ctx > 0) body.context_window = ctx;
   if (!body.base_url || !body.model_id) { toast('请填写 Base URL 与模型 ID'); return; }
   const { r, j } = await post('/api/models', body);
-  if (j.ok) { $('mKey').value = ''; $('modelMsg').textContent = '已保存（Key 已加密存储）'; toast('模型已保存'); await loadModels(); }
-  else $('modelMsg').textContent = j.message || '保存失败';
+  if (j.ok) {
+    $('mKey').value = '';
+    const eff = j.model && j.model.effective_context_window ? j.model.effective_context_window : 0;
+    $('modelMsg').textContent = '已保存（Key 已加密存储）' + (eff ? ' · 最长上下文 ' + Math.round(eff / 1000) + 'K' : '');
+    toast('模型已保存');
+    await loadModels();
+  } else $('modelMsg').textContent = j.message || '保存失败';
 }
 async function testModel() {
   $('modelMsg').textContent = '正在测试连接…';
@@ -1251,9 +1289,11 @@ async function loadAgents() {
     const assign = j.assignments || {};
     const modeLabel = { full: '继承完整上下文', summary: '仅继承总结', none: '独立上下文' };
     $('agentView').innerHTML = agents.length ? agents.map((a) => {
-      const inh = (a.inherit_mode && a.inherit_mode !== 'none') || a.context_messages > 0
+      const inh = (a.inherit_mode && a.inherit_mode !== 'none') || a.context_messages > 0 || a.compression_count > 0
         ? '<div class="tiny" style="color:var(--accent)">' + esc(modeLabel[a.inherit_mode] || '') +
-          (a.inherit_from ? ' ← ' + esc(a.inherit_from) : '') + ' · 记忆 ' + (a.context_messages || 0) + ' 条</div>'
+          (a.inherit_from ? ' ← ' + esc(a.inherit_from) : '') + ' · 记忆 ' + (a.context_messages || 0) + ' 条' +
+          (a.context_tokens != null ? ' · 上下文 ' + a.context_tokens + ' / ' + a.context_window + ' tokens（' + Math.round((a.context_compress_ratio || 0.75) * 100) + '% 时压缩）' : '') +
+          (a.compression_count ? ' · 已压缩 ' + a.compression_count + ' 次' : '') + '</div>'
         : '';
       const del = a.builtin ? '' : '<button class="xs ghost" onclick="deleteAgent(\'' + esc(a.id) + '\')">删除</button>';
       return '<div class="tool-row"><span>🤖</span><div style="flex:1"><div class="nm" style="font-family:var(--sans);font-weight:600">' + esc(a.id) +

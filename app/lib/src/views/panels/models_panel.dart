@@ -16,6 +16,9 @@ class _ModelsPanelState extends State<ModelsPanel> {
   final TextEditingController _base = TextEditingController();
   final TextEditingController _modelId = TextEditingController();
   final TextEditingController _key = TextEditingController();
+  final TextEditingController _ctx = TextEditingController(text: '128000');
+  bool _autoContext = true;
+  double _compressRatio = 0.75;
   String _msg = '';
   bool _testing = false;
 
@@ -26,6 +29,9 @@ class _ModelsPanelState extends State<ModelsPanel> {
     if (cfg != null) {
       _base.text = cfg.baseUrl;
       _modelId.text = cfg.modelId;
+      _ctx.text = '${cfg.contextWindow}';
+      _autoContext = cfg.contextWindowAuto;
+      _compressRatio = cfg.contextCompressRatio;
     }
   }
 
@@ -34,7 +40,21 @@ class _ModelsPanelState extends State<ModelsPanel> {
     _base.dispose();
     _modelId.dispose();
     _key.dispose();
+    _ctx.dispose();
     super.dispose();
+  }
+
+  int _manualContext() {
+    final int? v = int.tryParse(_ctx.text.trim());
+    return (v == null || v <= 0) ? 128000 : v;
+  }
+
+  int _effectivePreview(String modelId) {
+    if (!_autoContext) return _manualContext();
+    return core.ModelContextCatalog.resolve(
+      modelId,
+      fallback: _manualContext(),
+    );
   }
 
   Future<void> _save() async {
@@ -49,9 +69,17 @@ class _ModelsPanelState extends State<ModelsPanel> {
         baseUrl: base,
         modelId: modelId,
         apiKey: _key.text.trim(),
+        contextWindow: _manualContext(),
+        contextWindowAuto: _autoContext,
+        contextCompressRatio: _compressRatio,
       );
       _key.clear();
-      if (mounted) setState(() => _msg = '已保存（API Key 已 AEAD 加密持久化）');
+      if (mounted) {
+        final int effective = _effectivePreview(modelId);
+        setState(() => _msg =
+            '已保存（最长上下文约 ${core.ModelContextCatalog.formatTokens(effective)}，'
+            '达到 ${(_compressRatio * 100).round()}% 自动压缩）');
+      }
     } catch (e) {
       if (mounted) setState(() => _msg = '保存失败：$e');
     }
@@ -137,6 +165,15 @@ class _ModelsPanelState extends State<ModelsPanel> {
                       ),
                     ),
                     const SizedBox(height: 3),
+                    const SizedBox(height: 3),
+                    Text(
+                      '最长上下文 ${core.ModelContextCatalog.formatTokens(m.effectiveContextWindow)}'
+                      '${m.contextWindowAuto ? '（自动识别${m.contextSourceLabel != null ? ' · ${m.contextSourceLabel}' : ' · 未命中内置表，使用兜底值'}）' : '（手动设置）'}'
+                      ' · 达到 ${(m.contextCompressRatio * 100).round()}% 自动压缩',
+                      style: const TextStyle(
+                          fontSize: 10.5, color: AppColors.ink3),
+                    ),
+                    const SizedBox(height: 3),
                     Text(
                       'Key 引用：${m.apiKeyRef}',
                       style: const TextStyle(
@@ -166,9 +203,109 @@ class _ModelsPanelState extends State<ModelsPanel> {
               const SizedBox(height: 9),
               TextField(
                 controller: _modelId,
+                onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   labelText: '模型 ID',
                   hintText: 'gpt-4o-mini / deepseek-chat …',
+                ),
+              ),
+              const SizedBox(height: 9),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.bgSubtle,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Checkbox(
+                            value: _autoContext,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            onChanged: (bool? v) => setState(
+                                () => _autoContext = v ?? true),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Expanded(
+                          child: Text(
+                            '自动识别常见模型最长上下文（内置表）',
+                            style: TextStyle(
+                                fontSize: 11.5, color: AppColors.ink2),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 30, bottom: 3),
+                      child: Text(
+                        _autoContext
+                            ? '识别结果：${core.ModelContextCatalog.formatTokens(_effectivePreview(_modelId.text.trim()))}'
+                                '（${core.ModelContextCatalog.matchLabel(_modelId.text.trim()) ?? '未命中，使用兜底值'}）'
+                            : '使用下方手动设置的最长上下文',
+                        style: const TextStyle(
+                            fontSize: 10.5, color: AppColors.ink4),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            controller: _ctx,
+                            enabled: !_autoContext,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '兜底 / 手动最长上下文（tokens）',
+                              hintText: '128000',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppColors.lineStrong),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<double>(
+                                value: _compressRatio,
+                                isExpanded: true,
+                                style: const TextStyle(
+                                    fontSize: 12, color: AppColors.ink),
+                                items: const <DropdownMenuItem<double>>[
+                                  DropdownMenuItem(
+                                      value: 0.70, child: Text('70% 阈值')),
+                                  DropdownMenuItem(
+                                      value: 0.75, child: Text('75% 阈值')),
+                                  DropdownMenuItem(
+                                      value: 0.80, child: Text('80% 阈值')),
+                                ],
+                                onChanged: (double? v) => setState(
+                                    () => _compressRatio = v ?? 0.75),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    const Text(
+                      '上下文占用达到最长上下文的 70%~80%（默认 75%）时自动压缩较早对话为摘要并保留最近轮次，避免超窗。',
+                      style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 9),

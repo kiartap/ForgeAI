@@ -582,6 +582,9 @@ class AppState extends ChangeNotifier {
     required String baseUrl,
     required String modelId,
     required String apiKey,
+    int? contextWindow,
+    bool? contextWindowAuto,
+    double? contextCompressRatio,
   }) async {
     if (isRemote) {
       final Map<String, dynamic> r = await _remote!.configureModel(
@@ -590,6 +593,11 @@ class AppState extends ChangeNotifier {
           'base_url': baseUrl,
           'model_id': modelId,
           'api_key': apiKey,
+          if (contextWindow != null) 'context_window': contextWindow,
+          if (contextWindowAuto != null)
+            'context_window_auto': contextWindowAuto,
+          if (contextCompressRatio != null)
+            'context_compress_ratio': contextCompressRatio,
         },
       );
       if (r['ok'] != true) {
@@ -599,12 +607,17 @@ class AppState extends ChangeNotifier {
       _safeNotify();
       return;
     }
+    final ModelConfig? old = models.get('default');
     await models.configure(
       id: 'default',
       name: '默认模型',
       baseUrl: baseUrl,
       modelId: modelId,
       apiKey: apiKey,
+      contextWindow: contextWindow ?? old?.contextWindow ?? 128000,
+      contextWindowAuto: contextWindowAuto ?? old?.contextWindowAuto ?? true,
+      contextCompressRatio:
+          contextCompressRatio ?? old?.contextCompressRatio ?? 0.75,
     );
     if (_modelsFile != null) models.saveToFile(_modelsFile!);
     _safeNotify();

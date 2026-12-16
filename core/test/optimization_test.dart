@@ -33,6 +33,8 @@ void main() {
         inheritMode: 'summary',
         inheritedSummary: '旧总结内容',
         selfSummary: '自己的总结',
+        contextSummary: '压缩后的旧摘要',
+        compressionCount: 2,
         contextHistory: <ChatMessage>[
           const ChatMessage('user', '改 a 文件'),
           toolCallMsg,
@@ -55,6 +57,8 @@ void main() {
       expect(restored.inheritMode, 'summary');
       expect(restored.inheritedSummary, '旧总结内容');
       expect(restored.selfSummary, '自己的总结');
+      expect(restored.contextSummary, '压缩后的旧摘要');
+      expect(restored.compressionCount, 2);
       expect(restored.contextHistory.length, 4);
       expect(restored.contextHistory[1].toolCalls!.single.name, 'fs.write');
       expect(restored.contextHistory[1].toolCalls!.single.arguments['path'], 'a.txt');
@@ -104,6 +108,147 @@ void main() {
       );
       final ModelConfig back = ModelConfig.fromJson(cfg.toJson());
       expect(back.contextWindow, 64000);
+    });
+  });
+
+
+  group('内置常见模型最长上下文与自动压缩阈值', () {
+    test('内置表识别常见模型与模型名后缀', () {
+      expect(ModelContextCatalog.resolve('gpt-4o'), 128000);
+      expect(ModelContextCatalog.resolve('gpt-4o-mini'), 128000);
+      expect(ModelContextCatalog.resolve('gpt-4.1-mini'), 1047576);
+      expect(ModelContextCatalog.resolve('claude-sonnet-4-5'), 200000);
+      expect(ModelContextCatalog.resolve('claude-2.1'), 100000);
+      expect(ModelContextCatalog.resolve('deepseek-chat'), 128000);
+      expect(ModelContextCatalog.resolve('deepseek-v4-pro'), 128000);
+      expect(ModelContextCatalog.resolve('qwen-long'), 1000000);
+      expect(ModelContextCatalog.resolve('qwen-max'), 131072);
+      expect(ModelContextCatalog.resolve('qwen2.5-coder'), 32768);
+      expect(ModelContextCatalog.resolve('kimi-k2'), 128000);
+      expect(ModelContextCatalog.resolve('glm-4.5'), 128000);
+      expect(ModelContextCatalog.resolve('doubao-seed-1.6'), 256000);
+      expect(ModelContextCatalog.resolve('gemini-2.5-pro'), 1048576);
+      expect(ModelContextCatalog.resolve('llama-3.1-70b'), 128000);
+      expect(ModelContextCatalog.resolve('llama-3-8b'), 8192);
+      expect(ModelContextCatalog.resolve('gpt-4-32k'), 32768);
+      expect(ModelContextCatalog.resolve('llama-3-128k'), 131072);
+      expect(ModelContextCatalog.resolve('my-model-64k'), 65536);
+      expect(ModelContextCatalog.resolve('my-model-1m'), 1048576);
+      expect(ModelContextCatalog.resolve('unknown-model'), 128000);
+      expect(ModelContextCatalog.resolve('unknown', fallback: 32000), 32000);
+      expect(ModelContextCatalog.isKnown('gpt-4o'), isTrue);
+      expect(ModelContextCatalog.isKnown('unknown-model'), isFalse);
+    });
+
+    test('ModelConfig 自动识别、手动覆盖与 70%~80% 阈值限制', () {
+      const ModelConfig auto = ModelConfig(
+        id: 'default',
+        name: '默认',
+        baseUrl: 'http://x',
+        apiKeyRef: 'k',
+        modelId: 'gpt-4o',
+      );
+      expect(auto.effectiveContextWindow, 128000);
+      expect(auto.contextCompressRatio, 0.75);
+      expect(auto.compressAtTokens, 96000);
+
+      const ModelConfig auto80 = ModelConfig(
+        id: 'default',
+        name: '默认',
+        baseUrl: 'http://x',
+        apiKeyRef: 'k',
+        modelId: 'claude-sonnet-4',
+        contextCompressRatio: 0.80,
+      );
+      expect(auto80.effectiveContextWindow, 200000);
+      expect(auto80.compressAtTokens, 160000);
+
+      const ModelConfig manual = ModelConfig(
+        id: 'default',
+        name: '默认',
+        baseUrl: 'http://x',
+        apiKeyRef: 'k',
+        modelId: 'gpt-4o',
+        contextWindowAuto: false,
+        contextWindow: 64000,
+        contextCompressRatio: 0.95,
+      );
+      expect(manual.effectiveContextWindow, 64000);
+      expect(manual.contextCompressRatio, 0.80); // 限制在 70%~80%
+      expect(manual.compressAtTokens, 51200);
+
+      const ModelConfig low = ModelConfig(
+        id: 'default',
+        name: '默认',
+        baseUrl: 'http://x',
+        apiKeyRef: 'k',
+        modelId: 'unknown',
+        contextCompressRatio: 0.30,
+      );
+      expect(low.contextCompressRatio, 0.70);
+
+      final ModelConfig back = ModelConfig.fromJson(auto80.toJson());
+      expect(back.contextWindowAuto, isTrue);
+      expect(back.contextCompressRatio, 0.80);
+      expect(back.effectiveContextWindow, 200000);
+    });
+
+    test('SubAgent 使用模型配置的窗口/阈值并达到阈值时自动压缩较早轮次', () async {
+      final ModelManager models = ModelManager();
+      models.register(const ModelConfig(
+        id: 'default',
+        name: '默认',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKeyRef: 'k',
+        modelId: 'gpt-4o',
+        contextWindowAuto: true,
+        contextCompressRatio: 0.80,
+      ));
+      final SubAgent a = SubAgent(
+        id: 'sub-ctx',
+        role: 'code',
+        description: '上下文测试',
+        bus: MessageBus(),
+        models: models,
+        logger: Logger(),
+        modelConfigId: 'default',
+      );
+      expect(a.contextWindow, 128000);
+      expect(a.compressAtTokens, 102400);
+
+      // 默认 128k / 75% 阈值 = 96000 tokens；构造约 12 万 tokens 历史。
+      final SubAgent b = SubAgent(
+        id: 'sub-ctx2',
+        role: 'code',
+        description: '上下文压缩',
+        bus: MessageBus(),
+        models: ModelManager(),
+        logger: Logger(),
+      );
+      final List<ChatMessage> big = <ChatMessage>[];
+      for (int i = 0; i < 120; i++) {
+        big.add(ChatMessage('user', '第 $i 轮任务'));
+        big.add(ChatMessage('assistant', '第 $i 轮结果:\n${'x' * 4000}'));
+      }
+      b.contextHistory = big;
+      final int beforeTokens = b.contextTokens;
+      expect(beforeTokens, greaterThan(b.compressAtTokens));
+      await b.compactContext();
+      expect(b.compressionCount, 1);
+      expect(b.contextSummary.trim(), isNotEmpty);
+      expect(b.contextSummary, contains('轮任务'));
+      expect(b.contextTokens, lessThanOrEqualTo(b.compressAtTokens));
+      expect(b.contextHistory.length, lessThan(big.length));
+      expect(b.contextHistory.first.role, 'user');
+      // 压缩摘要持久化后仍保留。
+      final SubAgent? restored = SubAgent.fromStorageJson(
+        b.toStorageJson(),
+        bus: MessageBus(),
+        models: ModelManager(),
+        logger: Logger(),
+      );
+      expect(restored!.contextSummary, b.contextSummary);
+      expect(restored.compressionCount, 1);
     });
   });
 

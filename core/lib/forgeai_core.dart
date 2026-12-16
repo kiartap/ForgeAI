@@ -24,6 +24,7 @@ export 'src/tasks/task_queue.dart';
 
 // Models
 export 'src/models/model_config.dart';
+export 'src/models/context_catalog.dart';
 export 'src/models/model_client.dart';
 export 'src/models/model_manager.dart';
 

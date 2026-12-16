@@ -44,6 +44,8 @@ class ModelManager {
     Duration timeout = const Duration(seconds: 60),
     int maxRetries = 2,
     int contextWindow = 128000,
+    bool contextWindowAuto = true,
+    double contextCompressRatio = 0.75,
   }) async {
     final String keyRef = 'model/$id/key';
     if (apiKey.isNotEmpty) {
@@ -60,6 +62,8 @@ class ModelManager {
       timeout: timeout,
       maxRetries: maxRetries,
       contextWindow: contextWindow,
+      contextWindowAuto: contextWindowAuto,
+      contextCompressRatio: contextCompressRatio,
     ));
   }
 

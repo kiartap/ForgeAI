@@ -71,7 +71,11 @@ dart bin/serve.dart --status
 - `POST /api/prompt-hooks/preview`：`{stage, prompt, context?}` 在不执行任务的情况下应用钩子，返回原始/改写结果与轨迹。
 - `POST /api/prompt-hooks/clear`：清空钩子调试轨迹。
 - 动态子 Agent 持久化到数据目录 `agents.json`（定义、继承关系、总结；默认含完整上下文，设置 `FORGEAI_PERSIST_AGENT_CONTEXT=0` 可关闭）；重启后自动恢复。
-- 模型配置 `POST /api/models` 支持可选 `context_window`（默认 128000），用于裁剪子 Agent 继承上下文。
+- 模型配置 `POST /api/models` 支持上下文参数：
+  - `context_window_auto`（默认 `true`）：按内置常见模型表自动识别最长上下文（也支持 `-32k/-128k/-1m` 后缀）；
+  - `context_window`：手动/兜底最长上下文（默认 128000）；
+  - `context_compress_ratio`：自动压缩阈值，限制在 `0.70~0.80`（默认 `0.75`），达到最长上下文的该比例时自动压缩较早上下文为摘要。
+  - `GET /api/models` 返回 `effective_context_window` 与 `compress_at_tokens` 便于前端展示。
 - `/api/plugins*`、`/api/tools`：插件安装/授权/加载/禁用/卸载与已注册工具（内置 + 插件）。
 
 ## 安全默认

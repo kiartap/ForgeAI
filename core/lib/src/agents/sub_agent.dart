@@ -16,6 +16,7 @@ import 'dart:convert';
 import '../agents/agent.dart';
 import '../bus/message_bus.dart';
 import '../models/model_client.dart';
+import '../models/context_catalog.dart';
 import '../models/model_config.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
@@ -60,6 +61,12 @@ class SubAgent extends Agent {
   /// 该子 Agent 最近一次生成的总结。
   String selfSummary;
 
+  /// 上下文达到阈值自动压缩后，较早对话的事实摘要（会注入系统提示词）。
+  String contextSummary;
+
+  /// 自动压缩发生次数。
+  int compressionCount;
+
   bool _summaryDirty;
 
   /// 子 Agent 自己的对话上下文（跨任务累积，可被新子 Agent 继承）。
@@ -85,6 +92,8 @@ class SubAgent extends Agent {
     this.inheritedSummary = '',
     List<ChatMessage>? contextHistory,
     this.selfSummary = '',
+    this.contextSummary = '',
+    this.compressionCount = 0,
     bool summaryDirty = false,
   })  : _summaryDirty = summaryDirty,
         contextHistory =
@@ -128,6 +137,8 @@ class SubAgent extends Agent {
         inheritedSummary: inheritedSummary,
         contextHistory: contextHistory,
         selfSummary: selfSummary,
+        contextSummary: contextSummary,
+        compressionCount: compressionCount,
         summaryDirty: _summaryDirty,
       );
 
@@ -143,6 +154,8 @@ class SubAgent extends Agent {
         'inherit_mode': inheritMode,
         'inherited_summary': inheritedSummary,
         'self_summary': selfSummary,
+        'context_summary': contextSummary,
+        'compression_count': compressionCount,
         'summary_dirty': _summaryDirty,
         if (includeContext)
           'context_history':
@@ -201,8 +214,11 @@ class SubAgent extends Agent {
       inheritFrom: (rawFrom == null || rawFrom.isEmpty) ? null : rawFrom,
       inheritMode: mode,
       inheritedSummary: (json['inherited_summary'] ?? '').toString(),
-      contextHistory: trimMessages(history, maxTokens: 60000),
+      contextHistory: trimMessages(history, maxTokens: 120000),
       selfSummary: (json['self_summary'] ?? '').toString(),
+      contextSummary: (json['context_summary'] ?? '').toString(),
+      compressionCount:
+          (json['compression_count'] as num?)?.toInt() ?? 0,
       summaryDirty: json['summary_dirty'] == true,
     );
   }
@@ -216,6 +232,8 @@ class SubAgent extends Agent {
     if (mode == 'full') {
       contextHistory = List<ChatMessage>.of(parent.contextHistory);
       inheritedSummary = parent.selfSummary;
+      contextSummary = parent.contextSummary;
+      compressionCount = parent.compressionCount;
     } else {
       contextHistory = <ChatMessage>[];
       inheritedSummary = parent.selfSummary;
@@ -267,6 +285,9 @@ class SubAgent extends Agent {
     if (inheritedSummary.trim().isNotEmpty) {
       sb.writeln('继承的旧总结：\n${inheritedSummary.trim()}');
     }
+    if (contextSummary.trim().isNotEmpty) {
+      sb.writeln('较早上下文压缩摘要：\n${contextSummary.trim()}');
+    }
     // 取最近 24 条有效消息（历史很长时只总结最新的工作，而不是最早的）。
     final List<ChatMessage> recent = <ChatMessage>[];
     for (final ChatMessage m in contextHistory.reversed) {
@@ -295,32 +316,197 @@ class SubAgent extends Agent {
       if (parts.length >= 4) break;
     }
     final String body = parts.reversed.join('\n');
-    final String base = '职责：$description';
-    if (body.isEmpty) return base;
-    final String out = '$base\n最近工作摘要：\n$body';
-    return out.length > 3000 ? out.substring(0, 3000) : out;
+    final String compressed = contextSummary.trim();
+    final StringBuffer out = StringBuffer('职责：$description');
+    if (compressed.isNotEmpty) {
+      out
+        ..writeln()
+        ..writeln('较早上下文压缩摘要：')
+        ..writeln(compressed);
+    }
+    if (body.isNotEmpty) {
+      out
+        ..writeln()
+        ..writeln('最近工作摘要：')
+        ..writeln(body);
+    }
+    final String text = out.toString().trim();
+    return text.length > 3000 ? text.substring(0, 3000) : text;
   }
 
-  void _recordToolHistory(List<ChatMessage> history) {
-    final ModelConfig? cfg =
-        modelConfigId == null ? null : models.get(modelConfigId!);
-    final int window = cfg?.contextWindow ?? 128000;
+  ModelConfig? get _cfg =>
+      modelConfigId == null ? null : models.get(modelConfigId!);
+
+  /// 当前模型生效的最长上下文（自动识别常见模型或手动设置）。
+  int get contextWindow =>
+      _cfg?.effectiveContextWindow ?? ModelContextCatalog.defaultContextWindow;
+
+  /// 上下文压缩触发比例（0.70~0.80）。
+  double get contextCompressRatio => _cfg?.contextCompressRatio ?? 0.75;
+
+  /// 上下文达到该 token 数时自动压缩较早轮次。
+  int get compressAtTokens =>
+      (contextWindow * contextCompressRatio).round();
+
+  /// 当前上下文历史估算 token 数。
+  int get contextTokens => _messagesTokens(contextHistory);
+
+  /// 按当前模型窗口/压缩阈值整理已有上下文（超过阈值时压缩较早轮次为摘要）。
+  Future<void> compactContext() async {
+    if (contextHistory.isEmpty) return;
+    contextHistory =
+        await _applyContextBudget(List<ChatMessage>.of(contextHistory));
+  }
+
+  /// 按阈值压缩 + 安全裁剪：达到最长上下文的 70%~80% 触发压缩，
+  /// 把较早整轮压缩进 contextSummary，保留最近轮次。
+  Future<List<ChatMessage>> _applyContextBudget(
+      List<ChatMessage> history) async {
+    final ModelConfig? cfg = _cfg;
+    final int window =
+        cfg?.effectiveContextWindow ?? ModelContextCatalog.defaultContextWindow;
+    final double ratio = cfg?.contextCompressRatio ?? 0.75;
+    final int trigger = (window * ratio).round();
+    List<ChatMessage> out = history;
+    if (_messagesTokens(out) > trigger) {
+      out = await _compressHistory(out, cfg, trigger, window);
+    }
+    // 安全预算：给系统提示词与输出预留空间，绝不超出模型窗口。
     final int reserve = (cfg?.maxTokens ?? 4096) + 4000;
-    final int budget = (window - reserve) < 2000 ? 2000 : window - reserve;
-    contextHistory = trimMessages(history, maxTokens: budget);
+    final int maxSafe = window - reserve < 2000 ? 2000 : window - reserve;
+    return trimMessages(out, maxTokens: maxSafe);
+  }
+
+  List<List<ChatMessage>> _splitTurns(List<ChatMessage> history) {
+    final List<List<ChatMessage>> turns = <List<ChatMessage>>[];
+    List<ChatMessage> current = <ChatMessage>[];
+    for (final ChatMessage m in history) {
+      if (m.role == 'user' && current.isNotEmpty) {
+        turns.add(current);
+        current = <ChatMessage>[];
+      }
+      current.add(m);
+    }
+    if (current.isNotEmpty) turns.add(current);
+    return turns;
+  }
+
+  Future<List<ChatMessage>> _compressHistory(
+    List<ChatMessage> history,
+    ModelConfig? cfg,
+    int trigger,
+    int window,
+  ) async {
+    final List<List<ChatMessage>> turns = _splitTurns(history);
+    if (turns.length <= 1) return history;
+    final int target = ((trigger * 0.65).round()).clamp(512, window);
+    int remaining = _messagesTokens(history);
+    int drop = 0;
+    final List<ChatMessage> dropped = <ChatMessage>[];
+    while (turns.length - drop > 1 && remaining > target) {
+      final List<ChatMessage> turn = turns[drop];
+      dropped.addAll(turn);
+      remaining -= _messagesTokens(turn);
+      drop++;
+    }
+    if (dropped.isEmpty) return history;
+    final String summary = await _summarizeMessages(dropped, cfg);
+    if (summary.trim().isNotEmpty) {
+      final String old = contextSummary.trim();
+      String merged =
+          old.isEmpty ? summary.trim() : '$old\n${summary.trim()}';
+      if (merged.length > 6000) {
+        merged = merged.substring(merged.length - 6000);
+      }
+      contextSummary = merged;
+    }
+    compressionCount++;
+    _summaryDirty = true;
+    final List<ChatMessage> kept = <ChatMessage>[];
+    for (int i = drop; i < turns.length; i++) {
+      kept.addAll(turns[i]);
+    }
+    logger.info(
+      id,
+      'context compressed: dropped ${dropped.length} messages, '
+      '${_messagesTokens(kept)} tokens left (trigger=$trigger, window=$window, '
+      'ratio=${(contextCompressRatio * 100).round()}%)',
+    );
+    return kept;
+  }
+
+  /// 把被压缩掉的较早消息总结成事实摘要（优先模型，失败/无模型时本地摘要）。
+  Future<String> _summarizeMessages(
+      List<ChatMessage> messages, ModelConfig? cfg) async {
+    final String fallback = _localSummaryOf(messages);
+    final String? cid = modelConfigId;
+    if (cid == null || !models.has(cid)) return fallback;
+    final StringBuffer sb = StringBuffer();
+    for (final ChatMessage m in messages) {
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      final String preview = c.length > 1500 ? '${c.substring(0, 1500)}…' : c;
+      sb.writeln('[${m.role}] $preview');
+    }
+    String transcript = sb.toString();
+    if (transcript.length > 12000) {
+      transcript = transcript.substring(transcript.length - 12000);
+    }
+    if (transcript.trim().isEmpty) return fallback;
+    String sys = '你是上下文压缩器。请把即将被丢弃的较早对话压缩成简洁、可复用的事实摘要，'
+        '保留：任务目标、修改/创建的文件、关键决策与结论、未完成事项与下一步建议。'
+        '不要编造记录里没有的内容，只输出摘要正文。';
+    if (promptHooks != null) {
+      try {
+        sys = await promptHooks!.apply('summary', sys, context: <String, dynamic>{
+          'agent_id': id,
+          'role': role,
+          'kind': 'context_compress',
+        });
+      } catch (_) {}
+    }
+    try {
+      final String raw =
+          await models.complete(cid, transcript, systemPrompt: sys);
+      final String trimmed = raw.trim();
+      if (trimmed.isNotEmpty) {
+        return trimmed.length > 1800 ? trimmed.substring(0, 1800) : trimmed;
+      }
+    } catch (e) {
+      logger.warn(id, '上下文压缩摘要失败，使用本地摘要: ${Logger.redact(e.toString())}');
+    }
+    return fallback;
+  }
+
+  String _localSummaryOf(List<ChatMessage> messages) {
+    final List<String> parts = <String>[];
+    for (final ChatMessage m in messages.reversed) {
+      if (m.role != 'assistant' && m.role != 'user') continue;
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      parts.add(c.length > 500 ? '${c.substring(0, 500)}…' : c);
+      if (parts.length >= 6) break;
+    }
+    final String out = parts.reversed.join('\n');
+    return out.length > 2500 ? out.substring(out.length - 2500) : out;
+  }
+
+  Future<void> _recordToolHistory(List<ChatMessage> history) async {
+    contextHistory = await _applyContextBudget(history);
     _summaryDirty = true;
     // 立即提供一份本地摘要，模型总结按需刷新（ensureSummary）。
     final String quick = _fallbackSummary();
     if (quick.isNotEmpty) selfSummary = quick;
   }
 
-  void _appendSimpleTurn(String userPrompt, String assistantText) {
+  Future<void> _appendSimpleTurn(
+      String userPrompt, String assistantText) async {
     final List<ChatMessage> h = <ChatMessage>[
       ...contextHistory,
       ChatMessage('user', userPrompt),
       ChatMessage('assistant', assistantText),
     ];
-    _recordToolHistory(h);
+    await _recordToolHistory(h);
   }
 
   /// 粗略 token 估算：ASCII 约 4 字符/token，非 ASCII（中文等）约 1.5 字符/token。
@@ -404,6 +590,12 @@ class SubAgent extends Agent {
         'summary': selfSummary,
         'inherited_summary': inheritedSummary,
         'custom_prompt': customPrompt,
+        'context_tokens': contextTokens,
+        'context_window': contextWindow,
+        'compress_at_tokens': compressAtTokens,
+        'context_compress_ratio': contextCompressRatio,
+        'compression_count': compressionCount,
+        'has_context_summary': contextSummary.isNotEmpty,
       };
 
   /// 角色职责提示词。
@@ -464,6 +656,15 @@ class SubAgent extends Agent {
       return _cancelled(task, sw, configId);
     }
 
+    // 任务开始前先按窗口/阈值整理已有上下文（处理继承或重启恢复的大上下文）。
+    if (contextHistory.isNotEmpty) {
+      try {
+        await compactContext();
+      } catch (e) {
+        logger.warn(id, '上下文压缩失败: ${Logger.redact(e.toString())}');
+      }
+    }
+
     final bool hasTools = toolRegistry != null && toolRegistry!.count > 0;
     // 1) 有模型：调用模型生成结果（带工具时走 function calling 回路）。
     if (configId != null && models.has(configId)) {
@@ -485,6 +686,12 @@ class SubAgent extends Agent {
           ..writeln()
           ..writeln('你继承了 ${inheritFrom ?? '旧子 Agent'} 的总结（仅作背景参考，当前任务与它冲突时以当前任务为准）：')
           ..writeln(inheritedSummary.trim());
+      }
+      if (contextSummary.trim().isNotEmpty) {
+        sys
+          ..writeln()
+          ..writeln('较早对话已自动压缩为以下摘要（保留事实、文件与决策，当前任务优先）：')
+          ..writeln(contextSummary.trim());
       }
       // 无工具时才需要「文件块」文本协议提示；有工具回路时追加会与 function calling
       // 冲突（模型被要求“只输出文件内容/不要解释”，反而不调用工具）。
@@ -520,7 +727,7 @@ class SubAgent extends Agent {
           modelOutput = outcome.text;
           toolOutput = outcome.toolTrace.isEmpty ? null : outcome.toolTrace;
           if (outcome.history != null && outcome.history!.isNotEmpty) {
-            _recordToolHistory(outcome.history!);
+            await _recordToolHistory(outcome.history!);
           }
         } else {
           // 无工具：普通补全，支持流式增量（实时推送到消息总线）。
@@ -531,7 +738,7 @@ class SubAgent extends Agent {
             task: task,
             control: control,
           );
-          if (modelOutput.isNotEmpty) _appendSimpleTurn(prompt, modelOutput);
+          if (modelOutput.isNotEmpty) await _appendSimpleTurn(prompt, modelOutput);
         }
       } on OperationCancelledException {
         return _cancelled(task, sw, configId);
@@ -758,6 +965,14 @@ class SubAgent extends Agent {
       String currentPrompt = '';
       for (int round = 0; round < maxToolRounds; round++) {
         await control?.checkpoint();
+        // 单轮工具回路内也可能累积大量工具输出：超阈值时先压缩/裁剪再请求模型。
+        if (_messagesTokens(history) > compressAtTokens) {
+          final List<ChatMessage> compacted =
+              await _applyContextBudget(List<ChatMessage>.of(history));
+          history
+            ..clear()
+            ..addAll(compacted);
+        }
         final CompletionResult response = await models.completeWithTools(
           configId,
           currentPrompt,
@@ -844,6 +1059,13 @@ class SubAgent extends Agent {
     String currentPrompt = '';
     for (int round = 0; round < maxToolRounds; round++) {
       await control?.checkpoint();
+      if (_messagesTokens(history) > compressAtTokens) {
+        final List<ChatMessage> compacted =
+            await _applyContextBudget(List<ChatMessage>.of(history));
+        history
+          ..clear()
+          ..addAll(compacted);
+      }
       final String text = await models.complete(
         configId,
         currentPrompt,

@@ -21,6 +21,7 @@ import '../build/docker_environment.dart';
 import '../build/native_environment.dart';
 import '../models/model_client.dart';
 import '../models/model_config.dart';
+import '../models/context_catalog.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../plugins/plugin.dart';
@@ -864,6 +865,16 @@ class WebServer {
       // 仅写入加密密文，Key 明文绝不进入配置或日志。
       await secrets.setEncrypted(keyRef, apiKey);
     }
+    final ModelConfig? existing = models.get(id);
+    final bool auto = data['context_window_auto'] is bool
+        ? data['context_window_auto'] as bool
+        : (existing?.contextWindowAuto ?? true);
+    final int ctxWindow = (data['context_window'] as num?)?.toInt() ??
+        existing?.contextWindow ??
+        ModelContextCatalog.defaultContextWindow;
+    final double ratio = (data['context_compress_ratio'] as num?)?.toDouble() ??
+        existing?.contextCompressRatio ??
+        0.75;
     final ModelConfig cfg = ModelConfig(
       id: id,
       name: (data['name'] as String?) ?? id,
@@ -874,7 +885,9 @@ class WebServer {
       maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 4096,
       timeout: Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (data['max_retries'] as num?)?.toInt() ?? 2,
-      contextWindow: (data['context_window'] as num?)?.toInt() ?? 128000,
+      contextWindow: ctxWindow,
+      contextWindowAuto: auto,
+      contextCompressRatio: ratio,
     );
     models.register(cfg);
     _applyModelsToAgents();

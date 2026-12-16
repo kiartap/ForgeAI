@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../state/app_state.dart';
 import '../state/update_service.dart';
 import '../theme.dart';
@@ -344,6 +345,24 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                 ],
               ),
+              const SizedBox(height: 18),
+
+              const _Label('上下文与压缩'),
+              Builder(builder: (BuildContext _) {
+                final core.ModelConfig? cfg = s.models.get('default');
+                if (cfg == null) {
+                  return const Text(
+                    '尚未配置模型。配置模型后会自动识别常见模型最长上下文，并在「模型」面板设置 70%~80% 自动压缩阈值。',
+                    style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+                  );
+                }
+                return Text(
+                  '当前模型 ${cfg.modelId}：最长上下文约 ${core.ModelContextCatalog.formatTokens(cfg.effectiveContextWindow)}'
+                  '（${cfg.contextWindowAuto ? '自动识别${cfg.contextSourceLabel != null ? ' · ${cfg.contextSourceLabel}' : ' · 兜底'} ' : '手动设置'}）\n'
+                  '达到 ${(cfg.contextCompressRatio * 100).round()}%（约 ${core.ModelContextCatalog.formatTokens(cfg.compressAtTokens)} tokens）时自动压缩较早上下文为摘要；可在「模型」面板调整。',
+                  style: const TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+                );
+              }),
               const SizedBox(height: 18),
 
               const _Label('安全与存储'),

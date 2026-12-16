@@ -115,13 +115,18 @@ class AgentsPanel extends StatelessWidget {
                         style: const TextStyle(
                             fontSize: 10.5, color: AppColors.ink4),
                       ),
-                      if (a.inheritMode != 'none' || a.contextHistory.isNotEmpty)
+                      if (a.inheritMode != 'none' ||
+                          a.contextHistory.isNotEmpty ||
+                          a.compressionCount > 0)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
                             '${a.inheritMode == 'full' ? '继承完整上下文' : a.inheritMode == 'summary' ? '仅继承总结' : '独立上下文'}'
                             '${a.inheritFrom != null ? ' ← ${a.inheritFrom}' : ''}'
-                            ' · 记忆 ${a.contextHistory.length} 条',
+                            ' · 记忆 ${a.contextHistory.length} 条'
+                            ' · 上下文 ${a.contextTokens}/${a.contextWindow} tokens'
+                            '（${(a.contextCompressRatio * 100).round()}% 时压缩）'
+                            '${a.compressionCount > 0 ? ' · 已压缩 ${a.compressionCount} 次' : ''}',
                             style: const TextStyle(
                                 fontSize: 10, color: AppColors.accent),
                           ),
