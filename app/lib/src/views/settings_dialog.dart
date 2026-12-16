@@ -14,7 +14,8 @@ import 'panels/plugins_panel.dart';
 class SettingsDialog extends StatefulWidget {
   final AppState state;
   final String initialTab;
-  const SettingsDialog({super.key, required this.state, this.initialTab = 'general'});
+  const SettingsDialog(
+      {super.key, required this.state, this.initialTab = 'general'});
 
   @override
   State<SettingsDialog> createState() => _SettingsDialogState();
@@ -41,11 +42,31 @@ class _SettingsDialogState extends State<SettingsDialog>
   late String _tab;
 
   static const List<Map<String, dynamic>> _tabs = <Map<String, dynamic>>[
-    <String, dynamic>{'id': 'general', 'label': '通用', 'icon': Icons.tune_rounded},
-    <String, dynamic>{'id': 'models', 'label': '模型', 'icon': Icons.memory_rounded},
-    <String, dynamic>{'id': 'agents', 'label': '子 Agent', 'icon': Icons.hub_outlined},
-    <String, dynamic>{'id': 'plugins', 'label': '插件', 'icon': Icons.extension_outlined},
-    <String, dynamic>{'id': 'update', 'label': '更新', 'icon': Icons.system_update_alt_rounded},
+    <String, dynamic>{
+      'id': 'general',
+      'label': '通用',
+      'icon': Icons.tune_rounded
+    },
+    <String, dynamic>{
+      'id': 'models',
+      'label': '模型',
+      'icon': Icons.memory_rounded
+    },
+    <String, dynamic>{
+      'id': 'agents',
+      'label': '子 Agent',
+      'icon': Icons.hub_outlined
+    },
+    <String, dynamic>{
+      'id': 'plugins',
+      'label': '插件',
+      'icon': Icons.extension_outlined
+    },
+    <String, dynamic>{
+      'id': 'update',
+      'label': '更新',
+      'icon': Icons.system_update_alt_rounded
+    },
   ];
 
   @override
@@ -109,7 +130,8 @@ class _SettingsDialogState extends State<SettingsDialog>
       if (!mounted) return;
       setState(() {
         _connecting = false;
-        _connMsg = '连接失败：${e.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '')}';
+        _connMsg =
+            '连接失败：${e.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '')}';
         _connError = true;
       });
     }
@@ -158,7 +180,8 @@ class _SettingsDialogState extends State<SettingsDialog>
       _updMsg = '正在下载 $tag …';
     });
     try {
-      final stage = await UpdateService.downloadAndStage(tag, onProgress: (int got, int total) {
+      final stage = await UpdateService.downloadAndStage(tag,
+          onProgress: (int got, int total) {
         if (!mounted) return;
         final String totalText =
             total > 0 ? '/${UpdateService.prettyBytes(total)}' : '';
@@ -180,7 +203,8 @@ class _SettingsDialogState extends State<SettingsDialog>
       if (!mounted) return;
       setState(() {
         _updBusy = false;
-        _updMsg = '更新失败：${e.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '')}';
+        _updMsg =
+            '更新失败：${e.toString().replaceFirst(RegExp(r'^\w*Exception:?\s*'), '')}';
       });
     }
   }
@@ -208,53 +232,57 @@ class _SettingsDialogState extends State<SettingsDialog>
               color: Colors.white,
               borderRadius: BorderRadius.horizontal(left: Radius.circular(18)),
               boxShadow: <BoxShadow>[
-                BoxShadow(color: Color(0x33000000), blurRadius: 60, offset: Offset(-16, 0)),
+                BoxShadow(
+                    color: Color(0x33000000),
+                    blurRadius: 60,
+                    offset: Offset(-16, 0)),
               ],
             ),
             clipBehavior: Clip.antiAlias,
             child: Row(
-          children: <Widget>[
-            _navColumn(),
-            Container(width: 0.6, color: AppColors.line),
-            Expanded(
-              child: Column(
-                children: <Widget>[
-                  SizedBox(
-                    height: 52,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 0, 10, 0),
-                      child: Row(
-                        children: <Widget>[
-                          Text(
-                            title,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.ink,
-                            ),
+              children: <Widget>[
+                _navColumn(),
+                Container(width: 0.6, color: AppColors.line),
+                Expanded(
+                  child: Column(
+                    children: <Widget>[
+                      SizedBox(
+                        height: 52,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(22, 0, 10, 0),
+                          child: Row(
+                            children: <Widget>[
+                              Text(
+                                title,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                              const Spacer(),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                hoverColor: AppColors.bgHover,
+                                onTap: () => Navigator.of(context).pop(),
+                                child: const SizedBox(
+                                  width: 32,
+                                  height: 32,
+                                  child: Icon(Icons.close_rounded,
+                                      size: 18, color: AppColors.ink3),
+                                ),
+                              ),
+                            ],
                           ),
-                          const Spacer(),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            hoverColor: AppColors.bgHover,
-                            onTap: () => Navigator.of(context).pop(),
-                            child: const SizedBox(
-                              width: 32,
-                              height: 32,
-                              child: Icon(Icons.close_rounded, size: 18, color: AppColors.ink3),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
+                      Container(height: 0.6, color: AppColors.line),
+                      Expanded(child: _body()),
+                    ],
                   ),
-                  Container(height: 0.6, color: AppColors.line),
-                  Expanded(child: _body()),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
           ),
         ),
       ),
@@ -307,7 +335,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         t['label'] as String,
                         style: TextStyle(
                           fontSize: 13,
-                          fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                          fontWeight:
+                              active ? FontWeight.w500 : FontWeight.w400,
                           color: active ? AppColors.ink : AppColors.ink2,
                         ),
                       ),
@@ -434,7 +463,6 @@ class _SettingsDialogState extends State<SettingsDialog>
         style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
       ),
       const SizedBox(height: 18),
-
       const _Label('Linux 无头网页服务'),
       const Text(
         '桌面端与无头服务共享核心库；无头模式通过 headless/bin/serve.dart 启动。',
@@ -482,7 +510,6 @@ class _SettingsDialogState extends State<SettingsDialog>
         ],
       ),
       const SizedBox(height: 18),
-
       const _Label('安全与存储'),
       const Text(
         '· API Key 以 ChaCha20-Poly1305 认证加密后保存在 ~/ForgeAI/data，文件权限 600\n'
@@ -543,7 +570,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           '当前模型 ${cfg.modelId}：最长上下文约 ${core.ModelContextCatalog.formatTokens(cfg.effectiveContextWindow)}'
           '（${cfg.contextWindowAuto ? '自动识别${cfg.contextSourceLabel != null ? ' · ${cfg.contextSourceLabel}' : ' · 兜底'} ' : '手动设置'}）\n'
           '达到 ${(cfg.contextCompressRatio * 100).round()}%（约 ${core.ModelContextCatalog.formatTokens(cfg.compressAtTokens)} tokens）时自动压缩较早上下文为摘要；可在「模型」页调整。',
-          style: const TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+          style:
+              const TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
         );
       }),
     ]);

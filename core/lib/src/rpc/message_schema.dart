@@ -15,7 +15,12 @@ class MessageType {
   static const String cancel = 'cancel';
 
   static const List<String> all = <String>[
-    plan, dispatch, result, status, error, cancel
+    plan,
+    dispatch,
+    result,
+    status,
+    error,
+    cancel
   ];
 }
 
@@ -28,7 +33,12 @@ class TaskState {
   static const String cancelled = 'cancelled';
 
   static const List<String> all = <String>[
-    pending, running, waiting, done, failed, cancelled
+    pending,
+    running,
+    waiting,
+    done,
+    failed,
+    cancelled
   ];
 
   static bool isTerminal(String s) =>

@@ -33,7 +33,8 @@ class NativeEnvironment implements BuildEnvironment {
   String get mode => 'native';
 
   /// 探测工具路径与版本（which/where + --version）。
-  Future<ToolInfo?> detectTool(String name, {String versionFlag = '--version'}) async {
+  Future<ToolInfo?> detectTool(String name,
+      {String versionFlag = '--version'}) async {
     final String which = Platform.isWindows ? 'where' : 'which';
     try {
       final ProcessResult loc = await Process.run(which, <String>[name]);
@@ -126,8 +127,7 @@ class NativeEnvironment implements BuildEnvironment {
         args: parts.skip(1).toList(), workingDirectory: workingDirectory);
     final TerminalResult result = await _shell!.wait();
     sw.stop();
-    return BuildResult.fromTerminal(result,
-        mode: mode, elapsed: sw.elapsed);
+    return BuildResult.fromTerminal(result, mode: mode, elapsed: sw.elapsed);
   }
 
   @override

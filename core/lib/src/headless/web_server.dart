@@ -23,6 +23,7 @@ import '../models/model_client.dart';
 import '../models/model_config.dart';
 import '../models/context_catalog.dart';
 import '../rpc/message_schema.dart';
+import '../runtime/activity_merge.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../plugins/plugin.dart';
@@ -144,7 +145,8 @@ class WebServer {
             await pluginRunner.call(pluginId, method, params);
         if (resp.type == RpcMessageType.error) {
           return <String, dynamic>{
-            'error': resp.error ?? <String, dynamic>{'message': 'tool call failed'},
+            'error':
+                resp.error ?? <String, dynamic>{'message': 'tool call failed'},
           };
         }
         // 直接回传插件的原始返回；SDK 的 {ok,result}/{ok,error} 包装由
@@ -157,7 +159,8 @@ class WebServer {
 
     promptHooks = PromptHookRegistry(
       callPlugin: (String pluginId, String method, Object? params) async {
-        final RpcMessage resp = await pluginRunner.call(pluginId, method, params);
+        final RpcMessage resp =
+            await pluginRunner.call(pluginId, method, params);
         if (resp.type == RpcMessageType.error) {
           return <String, dynamic>{'error': resp.error};
         }
@@ -171,7 +174,8 @@ class WebServer {
       manager: this.pluginManager,
       models: models,
       logger: logger,
-      workspaceFor: () => _workspaces.values.isEmpty ? null : _workspaces.values.first,
+      workspaceFor: () =>
+          _workspaces.values.isEmpty ? null : _workspaces.values.first,
       onNotification: (PluginNotification n) {
         _pluginNotifications.add(n.toJson());
         if (_pluginNotifications.length > 200) {
@@ -199,8 +203,9 @@ class WebServer {
 
   /// 为指定项目构建工作区。
   /// AI 编辑走版本快照可回退；删除等不可逆操作由文件 API 的确认令牌把关。
-  Workspace workspaceFor(Project project) =>
-      _workspaces.putIfAbsent(project.id, () => Workspace(
+  Workspace workspaceFor(Project project) => _workspaces.putIfAbsent(
+      project.id,
+      () => Workspace(
             project: project,
             policy: filePolicy,
             logger: logger,
@@ -397,13 +402,19 @@ class WebServer {
         final String id = (await _readBody(req))['id'] as String? ?? '';
         pluginManager.disable(id);
         promptHooks.unregister(id);
-        _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'phase': pluginManager.get(id)?.phase.name ?? 'not_found'
+        });
       } else if (path == '/api/plugins/unload' && method == 'POST') {
         final String id = (await _readBody(req))['id'] as String? ?? '';
         await pluginRunner.unload(id);
         toolRegistry.unregister(id);
         promptHooks.unregister(id);
-        _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'phase': pluginManager.get(id)?.phase.name ?? 'not_found'
+        });
       } else if (path == '/api/plugins/capabilities' && method == 'GET') {
         // 宿主暴露给插件的能力目录（方法名 / 所需权限 / 说明）。
         _json(res, <String, dynamic>{
@@ -411,7 +422,8 @@ class WebServer {
         });
       } else if (path == '/api/plugins/notifications' && method == 'GET') {
         _json(res, <String, dynamic>{
-          'notifications': List<Map<String, dynamic>>.from(_pluginNotifications),
+          'notifications':
+              List<Map<String, dynamic>>.from(_pluginNotifications),
         });
       } else if (path == '/api/plugins/call' && method == 'POST') {
         // 宿主主动调用插件方法：body { id, method, params? }。
@@ -420,7 +432,10 @@ class WebServer {
         final String methodName = data['method'] as String? ?? '';
         if (id.isEmpty || methodName.isEmpty) {
           res.statusCode = 400;
-          _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 id 或 method'});
+          _json(res, <String, dynamic>{
+            'error': 'invalid_argument',
+            'message': '缺少 id 或 method'
+          });
         } else {
           final RpcMessage reply =
               await pluginRunner.call(id, methodName, data['params']);
@@ -435,8 +450,9 @@ class WebServer {
         final Map<String, dynamic> data = await _readBody(req);
         final String id = data['id'] as String? ?? '';
         final List<String> grant = (data['grant'] as List<dynamic>?)
-            ?.map((dynamic e) => e.toString())
-            .toList() ?? <String>[];
+                ?.map((dynamic e) => e.toString())
+                .toList() ??
+            <String>[];
         pluginManager.authorize(id, grant);
         final PluginState? s = pluginManager.get(id);
         _json(res, <String, dynamic>{
@@ -458,7 +474,8 @@ class WebServer {
             : <String, dynamic>{};
         if (name.isEmpty || toolRegistry.get(name) == null) {
           res.statusCode = 404;
-          _json(res, <String, dynamic>{'error': 'tool_not_found', 'name': name});
+          _json(
+              res, <String, dynamic>{'error': 'tool_not_found', 'name': name});
         } else {
           final ToolInvocationResult r =
               await toolRegistry.invoke(ToolCall('api', name, args));
@@ -471,7 +488,8 @@ class WebServer {
       } else if (path == '/api/tools/unregister' && method == 'POST') {
         final Map<String, dynamic> data = await _readBody(req);
         final String pluginId = data['plugin_id'] as String? ?? '';
-        final int removed = toolRegistry.unregister(pluginId, data['name'] as String?);
+        final int removed =
+            toolRegistry.unregister(pluginId, data['name'] as String?);
         _json(res, <String, dynamic>{'ok': true, 'removed': removed});
       } else if (path == '/api/sessions' && method == 'GET') {
         _json(res, <String, dynamic>{
@@ -482,7 +500,8 @@ class WebServer {
         final Map<String, dynamic> body = await _readBody(req);
         final String title = (body['title'] ?? '新会话').toString();
         final Map<String, dynamic> session = sessionStore.create(title: title);
-        _json(res, <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
+        _json(res,
+            <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
       } else if (path == '/api/session' && method == 'GET') {
         final String id = req.uri.queryParameters['id'] ?? '';
         final Map<String, dynamic>? session = sessionStore.get(id);
@@ -490,7 +509,8 @@ class WebServer {
           res.statusCode = 404;
           _json(res, <String, dynamic>{'error': 'session_not_found', 'id': id});
         } else {
-          _json(res, <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
+          _json(res,
+              <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
         }
       } else if (path == '/api/session' && method == 'DELETE') {
         final String id = req.uri.queryParameters['id'] ?? '';
@@ -498,9 +518,8 @@ class WebServer {
         _json(res, <String, dynamic>{'ok': ok});
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
-          'messages': bus.history
-              .map((var m) => m.toJson())
-              .toList(growable: false),
+          'messages':
+              bus.history.map((var m) => m.toJson()).toList(growable: false),
         });
       } else if (path == '/api/tasks') {
         final List<Map<String, dynamic>> tasks = master == null
@@ -530,10 +549,7 @@ class WebServer {
           _json(res, job.toJson(master?.queue.tasks));
         }
       } else if (path == '/api/confirm' && method == 'POST') {
-        _json(res, <String, dynamic>{
-          'ok': true,
-          'message': '危险操作已确认（由宿主执行）'
-        });
+        _json(res, <String, dynamic>{'ok': true, 'message': '危险操作已确认（由宿主执行）'});
       } else if (path == '/api/cancel' && method == 'POST') {
         master?.queue.cancelAll();
         final _RequirementJob? job = _activeJob;
@@ -552,7 +568,8 @@ class WebServer {
                   .toList(growable: false) ??
               <Map<String, dynamic>>[],
           'assignments': master?.roleAssignments ?? <String, String>{},
-          'hook_stages': PromptHookRegistry.allowedStages.toList(growable: false),
+          'hook_stages':
+              PromptHookRegistry.allowedStages.toList(growable: false),
           'prompt_hooks': promptHooks.toJsonList(),
           'hook_traces': promptHooks.tracesToJson(limit: 10),
           'persisted': _agentsFile() != null,
@@ -611,7 +628,8 @@ class WebServer {
     String? ip = req.connectionInfo?.remoteAddress.address;
     if (config.reverseProxyHeader != null) {
       final String? forwarded = req.headers.value(config.reverseProxyHeader!);
-      if (forwarded != null && forwarded.isNotEmpty) return forwarded.split(',').first.trim();
+      if (forwarded != null && forwarded.isNotEmpty)
+        return forwarded.split(',').first.trim();
     }
     return ip ?? 'unknown';
   }
@@ -693,7 +711,8 @@ class WebServer {
     final FileRepository? repo = _repoFor(data);
     if (repo == null) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'no_project', 'message': '请先创建或打开项目'});
+      _json(res,
+          <String, dynamic>{'error': 'no_project', 'message': '请先创建或打开项目'});
       return;
     }
     final String path = (data['path'] as String?) ?? '';
@@ -701,7 +720,8 @@ class WebServer {
       switch (op) {
         case 'list':
           final String dir = (data['path'] as String?) ?? '';
-          final List<Map<String, dynamic>> items = repo.list(dir).map((FileSystemEntity e) {
+          final List<Map<String, dynamic>> items =
+              repo.list(dir).map((FileSystemEntity e) {
             final String name = e.path.split(RegExp(r'[\\/]')).last;
             return <String, dynamic>{
               'name': name,
@@ -715,26 +735,40 @@ class WebServer {
         case 'read':
           if (path.isEmpty) {
             res.statusCode = 400;
-            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            _json(res, <String, dynamic>{
+              'error': 'invalid_argument',
+              'message': '缺少 path'
+            });
             return;
           }
-          _json(res, <String, dynamic>{'ok': true, 'path': path, 'content': repo.read(path)});
+          _json(res, <String, dynamic>{
+            'ok': true,
+            'path': path,
+            'content': repo.read(path)
+          });
           return;
 
         case 'create':
           if (path.isEmpty) {
             res.statusCode = 400;
-            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            _json(res, <String, dynamic>{
+              'error': 'invalid_argument',
+              'message': '缺少 path'
+            });
             return;
           }
           repo.create(path, content: (data['content'] as String?) ?? '');
-          _json(res, <String, dynamic>{'ok': true, 'path': path, 'created': true});
+          _json(res,
+              <String, dynamic>{'ok': true, 'path': path, 'created': true});
           return;
 
         case 'write':
           if (path.isEmpty) {
             res.statusCode = 400;
-            _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+            _json(res, <String, dynamic>{
+              'error': 'invalid_argument',
+              'message': '缺少 path'
+            });
             return;
           }
           final bool exists = File(repo.resolve(path)).existsSync();
@@ -742,7 +776,9 @@ class WebServer {
             // 覆盖已有文件：生成确认令牌，要求二次确认。
             final String token = _newConfirmToken();
             _pendingOps[token] = _PendingFileOp(
-                op: 'write', projectId: repo.project.id, path: path,
+                op: 'write',
+                projectId: repo.project.id,
+                path: path,
                 content: (data['content'] as String?) ?? '',
                 createdAt: DateTime.now());
             res.statusCode = 409;
@@ -754,9 +790,13 @@ class WebServer {
             return;
           }
           // 修改前生成版本快照，支持撤销/回退。
-          workspaceFor(repo.project).versions.snapshot(path, reason: 'before-web-edit');
-          repo.write(path, (data['content'] as String?) ?? '', confirmed: exists);
-          _json(res, <String, dynamic>{'ok': true, 'path': path, 'written': true});
+          workspaceFor(repo.project)
+              .versions
+              .snapshot(path, reason: 'before-web-edit');
+          repo.write(path, (data['content'] as String?) ?? '',
+              confirmed: exists);
+          _json(res,
+              <String, dynamic>{'ok': true, 'path': path, 'written': true});
           return;
 
         case 'rename':
@@ -780,10 +820,10 @@ class WebServer {
           if ((data['confirmed'] as bool?) != true) {
             final String token = _newConfirmToken();
             _pendingOps[token] = _PendingFileOp(
-              op: 'delete',
-              projectId: repo.project.id,
-              path: path,
-              createdAt: DateTime.now());
+                op: 'delete',
+                projectId: repo.project.id,
+                path: path,
+                createdAt: DateTime.now());
             res.statusCode = 409;
             _json(res, <String, dynamic>{
               'error': 'confirmation_required',
@@ -793,7 +833,8 @@ class WebServer {
             return;
           }
           repo.delete(path, confirmed: true);
-          _json(res, <String, dynamic>{'ok': true, 'path': path, 'deleted': true});
+          _json(res,
+              <String, dynamic>{'ok': true, 'path': path, 'deleted': true});
           return;
 
         case 'search':
@@ -815,7 +856,10 @@ class WebServer {
       }
     } on FileAccessException catch (e) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'file_access_denied', 'message': e.message});
+      _json(res, <String, dynamic>{
+        'error': 'file_access_denied',
+        'message': e.message
+      });
       return;
     }
     res.statusCode = 400;
@@ -829,7 +873,8 @@ class WebServer {
     if (pending == null ||
         DateTime.now().difference(pending.createdAt) > _pendingOpTtl) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'invalid_token', 'message': '确认令牌无效或已过期'});
+      _json(res,
+          <String, dynamic>{'error': 'invalid_token', 'message': '确认令牌无效或已过期'});
       return;
     }
     final Project? project = _projectFor(pending.projectId);
@@ -842,24 +887,35 @@ class WebServer {
         FileRepository(project: project, policy: filePolicy, logger: logger);
     try {
       if (pending.op == 'write') {
-        workspaceFor(project).versions.snapshot(pending.path, reason: 'before-confirmed-edit');
+        workspaceFor(project)
+            .versions
+            .snapshot(pending.path, reason: 'before-confirmed-edit');
         repo.write(pending.path, pending.content ?? '', confirmed: true);
       } else if (pending.op == 'delete') {
-        workspaceFor(project).versions.snapshot(pending.path, reason: 'before-delete');
+        workspaceFor(project)
+            .versions
+            .snapshot(pending.path, reason: 'before-delete');
         repo.delete(pending.path, confirmed: true);
       }
-      _json(res, <String, dynamic>{'ok': true, 'op': pending.op, 'path': pending.path});
+      _json(res, <String, dynamic>{
+        'ok': true,
+        'op': pending.op,
+        'path': pending.path
+      });
     } on FileAccessException catch (e) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'file_access_denied', 'message': e.message});
+      _json(res, <String, dynamic>{
+        'error': 'file_access_denied',
+        'message': e.message
+      });
     }
   }
 
   String _newConfirmToken() {
     // 清理过期/超量的待确认操作，防止重放与内存无限增长。
     final DateTime now = DateTime.now();
-    _pendingOps.removeWhere(
-        (String _, _PendingFileOp op) => now.difference(op.createdAt) > _pendingOpTtl);
+    _pendingOps.removeWhere((String _, _PendingFileOp op) =>
+        now.difference(op.createdAt) > _pendingOpTtl);
     while (_pendingOps.length >= _maxPendingOps) {
       _pendingOps.remove(_pendingOps.keys.first);
     }
@@ -889,7 +945,10 @@ class WebServer {
     final String apiKey = (data['api_key'] as String?) ?? '';
     if (baseUrl.isEmpty || modelId.isEmpty) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 base_url 或 model_id'});
+      _json(res, <String, dynamic>{
+        'error': 'invalid_argument',
+        'message': '缺少 base_url 或 model_id'
+      });
       return;
     }
     final String keyRef = 'model/$id/key';
@@ -915,7 +974,8 @@ class WebServer {
       modelId: modelId,
       temperature: (data['temperature'] as num?)?.toDouble() ?? 0.2,
       maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 8192,
-      timeout: Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
+      timeout:
+          Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (data['max_retries'] as num?)?.toInt() ?? 2,
       contextWindow: ctxWindow,
       contextWindowAuto: auto,
@@ -983,7 +1043,10 @@ class WebServer {
       _json(res, <String, dynamic>{'ok': true, 'models': list});
     } catch (e) {
       res.statusCode = 502;
-      _json(res, <String, dynamic>{'error': 'model_unreachable', 'message': Logger.redact(e.toString())});
+      _json(res, <String, dynamic>{
+        'error': 'model_unreachable',
+        'message': Logger.redact(e.toString())
+      });
     }
   }
 
@@ -1021,13 +1084,11 @@ class WebServer {
       final RemoteModelInfo? current = remote
           .where((RemoteModelInfo m) => m.id == selected)
           .cast<RemoteModelInfo?>()
-          .firstWhere((RemoteModelInfo? m) => m != null,
-              orElse: () => null);
+          .firstWhere((RemoteModelInfo? m) => m != null, orElse: () => null);
       _json(res, <String, dynamic>{
         'ok': true,
         'models': remote.map((RemoteModelInfo m) => m.toJson()).toList(),
-        'available_models':
-            remote.map((RemoteModelInfo m) => m.id).toList(),
+        'available_models': remote.map((RemoteModelInfo m) => m.id).toList(),
         'reasoning_efforts': current?.reasoningEfforts ?? const <String>[],
       });
     } catch (e) {
@@ -1071,7 +1132,10 @@ class WebServer {
     final String workDir = (data['working_directory'] as String?) ?? '';
     if (command.isEmpty) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 command'});
+      _json(res, <String, dynamic>{
+        'error': 'invalid_argument',
+        'message': '缺少 command'
+      });
       return;
     }
     final BuildEnvironment env;
@@ -1091,11 +1155,15 @@ class WebServer {
       env = NativeEnvironment();
     }
     try {
-      final BuildResult result = await env.run(command, workingDirectory: workDir.isEmpty ? null : workDir);
+      final BuildResult result = await env.run(command,
+          workingDirectory: workDir.isEmpty ? null : workDir);
       _json(res, <String, dynamic>{'ok': true, 'result': result.toJson()});
     } catch (e) {
       res.statusCode = 500;
-      _json(res, <String, dynamic>{'error': 'build_failed', 'message': Logger.redact(e.toString())});
+      _json(res, <String, dynamic>{
+        'error': 'build_failed',
+        'message': Logger.redact(e.toString())
+      });
     }
   }
 
@@ -1110,10 +1178,12 @@ class WebServer {
     final String before = (data['before'] as String?) ?? '';
     final String after = (data['after'] as String?) ?? '';
     final Workspace ws = workspaceFor(project);
-    _json(res, <String, dynamic>{'ok': true, 'diff': ws.diffText(before, after)});
+    _json(
+        res, <String, dynamic>{'ok': true, 'diff': ws.diffText(before, after)});
   }
 
-  Future<void> _handleVersion(HttpRequest req, HttpResponse res, String op) async {
+  Future<void> _handleVersion(
+      HttpRequest req, HttpResponse res, String op) async {
     final Map<String, dynamic> data = await _readBody(req);
     req.uri.queryParameters.forEach((String k, String v) => data[k] = v);
     final FileRepository? repo = _repoFor(data);
@@ -1150,7 +1220,10 @@ class WebServer {
     final String manifestJson = (data['manifest_json'] as String?) ?? '';
     if (manifestJson.isEmpty) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 manifest_json'});
+      _json(res, <String, dynamic>{
+        'error': 'invalid_argument',
+        'message': '缺少 manifest_json'
+      });
       return;
     }
     try {
@@ -1159,11 +1232,16 @@ class WebServer {
         'ok': true,
         'id': state.manifest.id,
         'phase': state.phase.name,
-        'declared_permissions': state.manifest.permissions.map((Permission p) => p.wireName).toList(),
+        'declared_permissions': state.manifest.permissions
+            .map((Permission p) => p.wireName)
+            .toList(),
       });
     } catch (e) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'manifest_invalid', 'message': e.toString()});
+      _json(res, <String, dynamic>{
+        'error': 'manifest_invalid',
+        'message': e.toString()
+      });
     }
   }
 
@@ -1173,7 +1251,10 @@ class WebServer {
     final String entry = (data['entry'] as String?) ?? '';
     if (id.isEmpty || entry.isEmpty) {
       res.statusCode = 400;
-      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 id 或 entry'});
+      _json(res, <String, dynamic>{
+        'error': 'invalid_argument',
+        'message': '缺少 id 或 entry'
+      });
       return;
     }
     final PluginLoadResult result = await pluginRunner.load(id, entry);
@@ -1228,12 +1309,17 @@ class WebServer {
         break;
       default:
         res.statusCode = 400;
-        _json(res, <String, dynamic>{'error': 'unknown_action', 'action': action});
+        _json(res,
+            <String, dynamic>{'error': 'unknown_action', 'action': action});
         return;
     }
     if (!ok) {
       res.statusCode = 404;
-      _json(res, <String, dynamic>{'error': 'task_not_actionable', 'id': id, 'action': action});
+      _json(res, <String, dynamic>{
+        'error': 'task_not_actionable',
+        'id': id,
+        'action': action
+      });
       return;
     }
     Map<String, AgentResult>? rerunResults;
@@ -1246,13 +1332,13 @@ class WebServer {
       'action': action,
       'state': t?.state,
       if (rerunResults != null)
-        'results': rerunResults.map(
-          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
-            'ok': v.ok,
-            'state': v.state,
-            'error': v.error,
-            'applied': v.output['applied'],
-          })),
+        'results': rerunResults.map((String k, AgentResult v) =>
+            MapEntry<String, dynamic>(k, <String, dynamic>{
+              'ok': v.ok,
+              'state': v.state,
+              'error': v.error,
+              'applied': v.output['applied'],
+            })),
     });
   }
 
@@ -1273,8 +1359,7 @@ class WebServer {
         (data['history_context'] as String?)?.trim() ?? '';
     final bool planMode = (data['plan_mode'] as bool?) ?? false;
     final bool sync = (data['sync'] as bool?) ?? false;
-    final String? requestedSession =
-        (data['session_id'] as String?)?.trim();
+    final String? requestedSession = (data['session_id'] as String?)?.trim();
     if (requirement.isEmpty) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'empty_requirement'});
@@ -1312,10 +1397,9 @@ class WebServer {
         }
       }
     }
-    final List<ChatMessage> historyMessages =
-        historyFromClient.isNotEmpty
-            ? historyFromClient
-            : _historyMessagesFromSession(session['messages']);
+    final List<ChatMessage> historyMessages = historyFromClient.isNotEmpty
+        ? historyFromClient
+        : _historyMessagesFromSession(session['messages']);
     sessionStore.appendMessage(sessionId, role: 'user', content: requirement);
     final _RequirementJob job = _RequirementJob(
       id: jobId,
@@ -1366,7 +1450,7 @@ class WebServer {
       item['task_id'] = m.taskId;
       item['agent_id'] = m.agentId;
       item['at'] = m.timestamp.toIso8601String();
-      job.activities.add(item);
+      mergeActivity(job.activities, item);
       if (job.activities.length > 400) {
         job.activities.removeRange(0, job.activities.length - 400);
       }
@@ -1414,6 +1498,8 @@ class WebServer {
             'job_id': job.id,
             'job_state': job.state,
             'changes': _jobChanges(job),
+            // 子 Agent 的思考/工具/结果一起存进消息，刷新或换设备后仍能回看。
+            'activities': _compactActivities(job.activities),
           },
         );
         sessionStore.setJob(sid, job.id, snapshot: snapshot);
@@ -1451,23 +1537,33 @@ class WebServer {
 
     final String action = (data['action'] as String?) ?? '';
     final bool wantsCreate = action == 'create' ||
-        (action.isEmpty && data['agent_id'] == null && data['role'] != null &&
+        (action.isEmpty &&
+            data['agent_id'] == null &&
+            data['role'] != null &&
             (data['id'] != null || data['inherit_mode'] != null));
     final bool wantsDelete = action == 'delete';
-    final bool wantsAssign =
-        action == 'assign' || (action.isEmpty && data['role'] != null && data['agent_id'] != null);
+    final bool wantsAssign = action == 'assign' ||
+        (action.isEmpty && data['role'] != null && data['agent_id'] != null);
     final bool wantsUpdatePrompt = action == 'update' || action == 'prompt';
 
     if (wantsDelete) {
       final String id = (data['id'] as String?) ?? '';
       if (id.isEmpty) {
         res.statusCode = 400;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '缺少 id'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'invalid_argument',
+          'message': '缺少 id'
+        });
         return;
       }
       if (master!.subAgents.length <= 1) {
         res.statusCode = 409;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'last_agent', 'message': '至少保留一个子 Agent'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'last_agent',
+          'message': '至少保留一个子 Agent'
+        });
         return;
       }
       final bool removed = master!.removeSubAgent(id);
@@ -1485,13 +1581,21 @@ class WebServer {
           .firstOrNull;
       if (agent == null) {
         res.statusCode = 404;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'not_found', 'message': 'Agent 不存在'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'not_found',
+          'message': 'Agent 不存在'
+        });
         return;
       }
       final String nextDesc = (data['description'] as String?)?.trim() ?? '';
       if (nextDesc.isEmpty && data['description'] != null) {
         res.statusCode = 400;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '职责描述不能为空'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'invalid_argument',
+          'message': '职责描述不能为空'
+        });
         return;
       }
       final SubAgent next = agent.copyWith(
@@ -1511,11 +1615,14 @@ class WebServer {
       final String role = ((data['role'] as String?) ?? 'code').trim().isEmpty
           ? 'code'
           : (data['role'] as String).trim();
-      final String description = ((data['description'] as String?) ?? '').trim();
-      final String inheritRaw = ((data['inherit_mode'] as String?) ?? 'none').trim();
+      final String description =
+          ((data['description'] as String?) ?? '').trim();
+      final String inheritRaw =
+          ((data['inherit_mode'] as String?) ?? 'none').trim();
       final String inheritMode = inheritRaw.isEmpty ? 'none' : inheritRaw;
       final String? inheritFrom = (data['inherit_from'] as String?)?.trim();
-      final String customPrompt = ((data['custom_prompt'] as String?) ?? '').trim();
+      final String customPrompt =
+          ((data['custom_prompt'] as String?) ?? '').trim();
       if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(id)) {
         res.statusCode = 400;
         _json(res, <String, dynamic>{
@@ -1527,24 +1634,40 @@ class WebServer {
       }
       if (description.isEmpty) {
         res.statusCode = 400;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '缺少 description'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'invalid_argument',
+          'message': '缺少 description'
+        });
         return;
       }
       if (!SubAgent.inheritModes.contains(inheritMode)) {
         res.statusCode = 400;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': 'inherit_mode 仅支持 none / full / summary'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'invalid_argument',
+          'message': 'inherit_mode 仅支持 none / full / summary'
+        });
         return;
       }
       if (master!.subAgents.any((SubAgent a) => a.id == id)) {
         res.statusCode = 409;
-        _json(res, <String, dynamic>{'ok': false, 'error': 'already_exists', 'message': 'Agent ID 已存在'});
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'already_exists',
+          'message': 'Agent ID 已存在'
+        });
         return;
       }
       SubAgent? parent;
       if (inheritMode != 'none') {
         if (inheritFrom == null || inheritFrom.isEmpty) {
           res.statusCode = 400;
-          _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '继承时必须选择 inherit_from'});
+          _json(res, <String, dynamic>{
+            'ok': false,
+            'error': 'invalid_argument',
+            'message': '继承时必须选择 inherit_from'
+          });
           return;
         }
         parent = master!.subAgents
@@ -1552,7 +1675,11 @@ class WebServer {
             .firstOrNull;
         if (parent == null) {
           res.statusCode = 404;
-          _json(res, <String, dynamic>{'ok': false, 'error': 'parent_not_found', 'message': '要继承的子 Agent 不存在'});
+          _json(res, <String, dynamic>{
+            'ok': false,
+            'error': 'parent_not_found',
+            'message': '要继承的子 Agent 不存在'
+          });
           return;
         }
         // 生成/刷新父 Agent 的总结，供仅总结或完整上下文模式使用。
@@ -1566,9 +1693,10 @@ class WebServer {
         bus: bus,
         models: models,
         logger: logger,
-        modelConfigId: (data['model_config_id'] as String?)?.trim().isNotEmpty == true
-            ? (data['model_config_id'] as String).trim()
-            : 'default',
+        modelConfigId:
+            (data['model_config_id'] as String?)?.trim().isNotEmpty == true
+                ? (data['model_config_id'] as String).trim()
+                : 'default',
         codeTool: coding ? codeTool : null,
         targetPath: coding ? 'generated_output.txt' : null,
         customPrompt: customPrompt,
@@ -1577,7 +1705,8 @@ class WebServer {
       master!.registerSubAgent(child);
       _dynamicAgentIds.add(id);
       _saveAgents();
-      logger.info('agent', 'created sub agent $id role=$role inherit=$inheritMode from=${parent?.id}');
+      logger.info('agent',
+          'created sub agent $id role=$role inherit=$inheritMode from=${parent?.id}');
       _json(res, <String, dynamic>{'ok': true, 'agent': child.toJson()});
       return;
     }
@@ -1591,7 +1720,11 @@ class WebServer {
     }
 
     res.statusCode = 400;
-    _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '未知的 Agent 操作'});
+    _json(res, <String, dynamic>{
+      'ok': false,
+      'error': 'invalid_argument',
+      'message': '未知的 Agent 操作'
+    });
   }
 
   Future<void> _previewPromptHooks(HttpRequest req, HttpResponse res) async {
@@ -1619,7 +1752,8 @@ class WebServer {
         ...Map<String, dynamic>.from(data['context'] as Map),
       };
     }
-    final String result = await promptHooks.apply(stage, original, context: context);
+    final String result =
+        await promptHooks.apply(stage, original, context: context);
     _json(res, <String, dynamic>{
       'ok': true,
       'stage': stage,
@@ -1655,91 +1789,110 @@ class WebServer {
         '<body><h2>ForgeAI 无头控制台</h2><p>网页资源未找到，请用 --web-root 指定 core/lib/src/headless 目录。</p></body></html>';
   }
 
-Map<String, dynamic> _sessionJson(Map<String, dynamic> session) {
-  final Map<String, dynamic> copy = <String, dynamic>{
-    ...session,
-    'messages': List<Map<String, dynamic>>.from(
-        (session['messages'] as List? ?? <dynamic>[])
-            .whereType<Map>()
-            .map((Map m) => Map<String, dynamic>.from(m))),
-  };
-  final String? jobId = session['job_id']?.toString();
-  if (jobId != null) {
-    final _RequirementJob? live = _jobs[jobId];
-    if (live != null) {
-      copy['job'] = live.toJson(master?.queue.tasks);
-      copy['job_state'] = live.state;
-    }
-  }
-  return copy;
-}
-
-List<Map<String, dynamic>> _jobChanges(_RequirementJob job) {
-  final List<Map<String, dynamic>> changes = <Map<String, dynamic>>[];
-  job.results.forEach((String _, AgentResult r) {
-    final Map<dynamic, dynamic> out = r.output;
-    final Object? applied = out['applied'];
-    if (applied is Map && applied['edits'] is List) {
-      for (final Object? e in applied['edits'] as List) {
-        if (e is Map && e['ok'] == true) {
-          changes.add(<String, dynamic>{
-            'path': e['path']?.toString() ?? '',
-            'diff': e['diff'] is List ? (e['diff'] as List).length : 0,
-          });
-        }
+  Map<String, dynamic> _sessionJson(Map<String, dynamic> session) {
+    final Map<String, dynamic> copy = <String, dynamic>{
+      ...session,
+      'messages': List<Map<String, dynamic>>.from(
+          (session['messages'] as List? ?? <dynamic>[])
+              .whereType<Map>()
+              .map((Map m) => Map<String, dynamic>.from(m))),
+    };
+    final String? jobId = session['job_id']?.toString();
+    if (jobId != null) {
+      final _RequirementJob? live = _jobs[jobId];
+      if (live != null) {
+        copy['job'] = live.toJson(master?.queue.tasks);
+        copy['job_state'] = live.state;
       }
     }
-    final Object? toolOutput = out['tool_output'];
-    if (toolOutput is Map && toolOutput['tools_used'] is List) {
-      for (final Object? u in toolOutput['tools_used'] as List) {
-        if (u is Map &&
-            u['ok'] == true &&
-            (u['name'] == 'fs.write' || u['name'] == 'fs.create') &&
-            u['result'] is Map) {
-          final Map result = u['result'] as Map;
-          if (result['path'] != null) {
+    return copy;
+  }
+
+  /// 存档用的活动精简：保留最近 160 条，超长文本截断，避免会话文件膨胀。
+  List<Map<String, dynamic>> _compactActivities(
+      List<Map<String, dynamic>> acts) {
+    final List<Map<String, dynamic>> list =
+        acts.length > 160 ? acts.sublist(acts.length - 160) : acts;
+    return list.map((Map<String, dynamic> a) {
+      final Map<String, dynamic> out = Map<String, dynamic>.from(a)
+        ..remove('streaming');
+      final Object? text = out['text'];
+      if (text is String && text.length > 4000) {
+        out['text'] = '${text.substring(0, 4000)}…';
+      }
+      final Object? args = out['args'];
+      if (args is String && args.length > 1200) {
+        out['args'] = '${args.substring(0, 1200)}…';
+      }
+      return out;
+    }).toList(growable: false);
+  }
+
+  List<Map<String, dynamic>> _jobChanges(_RequirementJob job) {
+    final List<Map<String, dynamic>> changes = <Map<String, dynamic>>[];
+    job.results.forEach((String _, AgentResult r) {
+      final Map<dynamic, dynamic> out = r.output;
+      final Object? applied = out['applied'];
+      if (applied is Map && applied['edits'] is List) {
+        for (final Object? e in applied['edits'] as List) {
+          if (e is Map && e['ok'] == true) {
             changes.add(<String, dynamic>{
-              'path': result['path'].toString(),
-              'diff': result['diff_lines'] is num
-                  ? (result['diff_lines'] as num).toInt()
-                  : 0,
+              'path': e['path']?.toString() ?? '',
+              'diff': e['diff'] is List ? (e['diff'] as List).length : 0,
             });
           }
         }
       }
-    }
-  });
-  return changes;
-}
-
-String _jobReplyText(_RequirementJob job) {
-  if (job.state == 'cancelled') return '任务已取消。';
-  if (job.state == 'failed') return '执行失败：${job.error ?? '未知错误'}';
-  final List<String> lines = <String>[];
-  final List tasks = job.plan?.toJson()['tasks'] as List? ?? <dynamic>[];
-  if (tasks.isNotEmpty) {
-    final List<String> plan = tasks
-        .whereType<Map>()
-        .map((Map t) => '${t['title'] ?? '任务'}[${t['role'] ?? ''}]')
-        .toList(growable: false);
-    lines.add('已拆解为 ${tasks.length} 个任务：${plan.join(' → ')}');
+      final Object? toolOutput = out['tool_output'];
+      if (toolOutput is Map && toolOutput['tools_used'] is List) {
+        for (final Object? u in toolOutput['tools_used'] as List) {
+          if (u is Map &&
+              u['ok'] == true &&
+              (u['name'] == 'fs.write' || u['name'] == 'fs.create') &&
+              u['result'] is Map) {
+            final Map result = u['result'] as Map;
+            if (result['path'] != null) {
+              changes.add(<String, dynamic>{
+                'path': result['path'].toString(),
+                'diff': result['diff_lines'] is num
+                    ? (result['diff_lines'] as num).toInt()
+                    : 0,
+              });
+            }
+          }
+        }
+      }
+    });
+    return changes;
   }
-  final Map<String, String> titles = <String, String>{
-    for (final Task t in master!.queue.tasks) t.id: t.title,
-  };
-  job.results.forEach((String id, AgentResult r) {
-    final String title = titles[id] ?? id;
-    if (r.error != null && r.error!.isNotEmpty) {
-      lines.add('✗ $title：${r.error}');
-      return;
-    }
-    String text = r.output['model_output']?.toString().trim() ?? '';
-    if (text.length > 500) text = '${text.substring(0, 500)}…';
-    lines.add(text.isEmpty ? '✓ $title 已完成' : '✓ $title：$text');
-  });
-  return lines.isEmpty ? '任务已完成。' : lines.join('\n');
-}
 
+  String _jobReplyText(_RequirementJob job) {
+    if (job.state == 'cancelled') return '任务已取消。';
+    if (job.state == 'failed') return '执行失败：${job.error ?? '未知错误'}';
+    final List<String> lines = <String>[];
+    final List tasks = job.plan?.toJson()['tasks'] as List? ?? <dynamic>[];
+    if (tasks.isNotEmpty) {
+      final List<String> plan = tasks
+          .whereType<Map>()
+          .map((Map t) => '${t['title'] ?? '任务'}[${t['role'] ?? ''}]')
+          .toList(growable: false);
+      lines.add('已拆解为 ${tasks.length} 个任务：${plan.join(' → ')}');
+    }
+    final Map<String, String> titles = <String, String>{
+      for (final Task t in master!.queue.tasks) t.id: t.title,
+    };
+    job.results.forEach((String id, AgentResult r) {
+      final String title = titles[id] ?? id;
+      if (r.error != null && r.error!.isNotEmpty) {
+        lines.add('✗ $title：${r.error}');
+        return;
+      }
+      String text = r.output['model_output']?.toString().trim() ?? '';
+      if (text.length > 500) text = '${text.substring(0, 500)}…';
+      lines.add(text.isEmpty ? '✓ $title 已完成' : '✓ $title：$text');
+    });
+    return lines.isEmpty ? '任务已完成。' : lines.join('\n');
+  }
 }
 
 /// 待二次确认的文件操作。确认令牌一次性，确认后立即移除。
@@ -1806,7 +1959,8 @@ class _RequirementJob {
         'plan': plan?.toJson(),
         'activities': List<Map<String, dynamic>>.from(activities),
         'results': results.map(
-          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
+          (String k, AgentResult v) =>
+              MapEntry<String, dynamic>(k, <String, dynamic>{
             'ok': v.ok,
             'state': v.state,
             'error': v.error,

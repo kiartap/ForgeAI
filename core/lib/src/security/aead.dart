@@ -136,7 +136,8 @@ List<int> _poly1305(List<int> key32, List<int> msg) {
   for (int off = 0; off < msg.length; off += 16) {
     final int end = min(off + 16, msg.length);
     final List<int> chunk = msg.sublist(off, end);
-    final BigInt n = _leBytesToBigInt(chunk) + (BigInt.one << (8 * chunk.length));
+    final BigInt n =
+        _leBytesToBigInt(chunk) + (BigInt.one << (8 * chunk.length));
     acc = ((acc + n) * r) % p;
   }
   final BigInt tag = (acc + s) & ((BigInt.one << 128) - BigInt.one);
@@ -193,14 +194,13 @@ class ChaCha20Poly1305 {
 
   /// 加密并认证。输出格式：nonce(12) || ciphertext || tag(16)。
   List<int> encrypt(List<int> plaintext, {List<int> aad = const <int>[]}) {
-    final List<int> nonce = List<int>.generate(
-        nonceLength, (_) => _rng.nextInt(256));
+    final List<int> nonce =
+        List<int>.generate(nonceLength, (_) => _rng.nextInt(256));
     return encryptWithNonce(plaintext, nonce, aad: aad);
   }
 
   /// 使用指定 nonce 加密（RFC 8439 测试向量 / 确定性场景用；生产必须随机 nonce）。
-  List<int> encryptWithNonce(
-      List<int> plaintext, List<int> nonce,
+  List<int> encryptWithNonce(List<int> plaintext, List<int> nonce,
       {List<int> aad = const <int>[]}) {
     if (nonce.length != nonceLength) {
       throw const AeadException('ChaCha20-Poly1305 nonce 必须为 12 字节');

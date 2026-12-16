@@ -52,8 +52,7 @@ class TopBar extends StatelessWidget {
                         ? '远程 · ${state.remoteHost}'
                         : (project?.name ?? '未打开项目'),
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 12, color: AppColors.ink2),
+                    style: const TextStyle(fontSize: 12, color: AppColors.ink2),
                   ),
                 ),
               ],
@@ -77,8 +76,7 @@ class TopBar extends StatelessWidget {
                   const SizedBox(width: 8),
                   Text(
                     'Agent 执行中 $done/$total',
-                    style: const TextStyle(
-                        fontSize: 12, color: AppColors.ink3),
+                    style: const TextStyle(fontSize: 12, color: AppColors.ink3),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton(

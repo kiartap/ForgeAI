@@ -25,8 +25,9 @@ class ModelManager {
 
   static SecretStore _defaultSecrets() {
     final Random rnd = Random.secure();
-    final String seed = List<String>.generate(
-        4, (_) => rnd.nextInt(1 << 32).toRadixString(16)).join();
+    final String seed =
+        List<String>.generate(4, (_) => rnd.nextInt(1 << 32).toRadixString(16))
+            .join();
     return InMemorySecretStore(machineSeed: seed);
   }
 
@@ -124,6 +125,31 @@ class ModelManager {
       history: history,
       tools: tools,
       cancel: cancel,
+    );
+  }
+
+  /// 带工具的流式补全：思考/正文逐块回调，供子 Agent 实时上报。
+  Future<CompletionResult> completeWithToolsStreaming(
+    String configId,
+    String prompt, {
+    String? systemPrompt,
+    List<ChatMessage>? history,
+    List<Map<String, dynamic>>? tools,
+    CancelToken? cancel,
+    void Function(String delta)? onContent,
+    void Function(String delta)? onReasoning,
+  }) {
+    final ModelConfig? cfg = _configs[configId];
+    if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
+    return client.completeWithToolsStreaming(
+      cfg,
+      prompt,
+      systemPrompt: systemPrompt,
+      history: history,
+      tools: tools,
+      cancel: cancel,
+      onContent: onContent,
+      onReasoning: onReasoning,
     );
   }
 

@@ -93,12 +93,14 @@ class _MainScreenState extends State<MainScreen> {
             children: <Widget>[
               Text(
                 'ForgeAI $tag 已发布，当前版本 v${UpdateService.currentVersion}。',
-                style: const TextStyle(fontSize: 13, color: AppColors.ink2, height: 1.6),
+                style: const TextStyle(
+                    fontSize: 13, color: AppColors.ink2, height: 1.6),
               ),
               const SizedBox(height: 8),
               const Text(
                 '更新只替换程序文件，~/ForgeAI 下的工作区与会话数据不会丢失。',
-                style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+                style:
+                    TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
               ),
             ],
           ),
@@ -122,8 +124,7 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _runUpdate(String tag) async {
     if (!mounted) return;
-    final ValueNotifier<String> progress =
-        ValueNotifier<String>('正在下载 $tag …');
+    final ValueNotifier<String> progress = ValueNotifier<String>('正在下载 $tag …');
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -414,8 +415,9 @@ class _MainScreenState extends State<MainScreen> {
 
   Widget _hero() {
     final Project? active = _s.projects.active;
-    final String wsLabel =
-        active == null ? (_s.isRemote ? _s.remoteUrl : '未打开项目') : active.rootPath;
+    final String wsLabel = active == null
+        ? (_s.isRemote ? _s.remoteUrl : '未打开项目')
+        : active.rootPath;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
@@ -447,7 +449,8 @@ class _MainScreenState extends State<MainScreen> {
                     decoration: BoxDecoration(
                       color: AppColors.sidebar,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: AppColors.lineStrong, width: 0.6),
+                      border:
+                          Border.all(color: AppColors.lineStrong, width: 0.6),
                     ),
                     child: const Text(
                       'ForgeAI',
@@ -530,7 +533,9 @@ class _MainScreenState extends State<MainScreen> {
             border: Border(left: BorderSide(color: AppColors.line, width: 0.6)),
             boxShadow: <BoxShadow>[
               BoxShadow(
-                  color: Color(0x14000000), blurRadius: 24, offset: Offset(-6, 0)),
+                  color: Color(0x14000000),
+                  blurRadius: 24,
+                  offset: Offset(-6, 0)),
             ],
           ),
           child: Column(
@@ -597,7 +602,8 @@ class _MainScreenState extends State<MainScreen> {
           children: <Widget>[
             Text(
               titles[_dockTab] ?? '',
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              style:
+                  const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
             ),
             const Spacer(),
             _headerButton(Icons.close_rounded, '关闭面板', () {

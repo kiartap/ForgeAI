@@ -29,8 +29,8 @@ class PluginBridge {
     _handlers[method] = (Object? params) async {
       if (requiredPermission != null &&
           !plugins.hasPermission(pluginId, requiredPermission)) {
-        throw PluginRpcException(-32003,
-            'permission denied: $requiredPermission');
+        throw PluginRpcException(
+            -32003, 'permission denied: $requiredPermission');
       }
       return handler(params);
     };
@@ -42,7 +42,8 @@ class PluginBridge {
     try {
       msg = RpcMessage.parse(text);
     } catch (e) {
-      return RpcMessage.errorResponse(null, -32700, 'parse error').toJsonString();
+      return RpcMessage.errorResponse(null, -32700, 'parse error')
+          .toJsonString();
     }
     if (msg.isError) return msg.toJsonString();
     if (msg.isNotification) {
@@ -56,7 +57,8 @@ class PluginBridge {
     final String method = msg.method ?? '';
     final Future<Object?> Function(Object? params)? h = _handlers[method];
     if (h == null) {
-      return RpcMessage.errorResponse(msg.id, -32601, 'method not found: $method')
+      return RpcMessage.errorResponse(
+              msg.id, -32601, 'method not found: $method')
           .toJsonString();
     }
     try {
@@ -68,7 +70,8 @@ class PluginBridge {
     } catch (e) {
       // 插件崩溃隔离：标记插件，返回错误，宿主状态不受影响。
       plugins.markCrashed(pluginId, e.toString());
-      logger.error('plugin:$pluginId', 'handler $method crashed: ${Logger.redact(e.toString())}');
+      logger.error('plugin:$pluginId',
+          'handler $method crashed: ${Logger.redact(e.toString())}');
       return RpcMessage.errorResponse(msg.id, -32000, 'plugin error')
           .toJsonString();
     }

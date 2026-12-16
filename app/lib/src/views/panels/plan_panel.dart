@@ -147,7 +147,9 @@ class _EmptyHint extends StatelessWidget {
             const SizedBox(height: 10),
             Text(title,
                 style: const TextStyle(
-                    fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.ink3)),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink3)),
             const SizedBox(height: 4),
             Text(
               desc,

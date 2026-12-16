@@ -7,15 +7,16 @@ import 'package:test/test.dart';
 void main() {
   group('JSON-RPC 2.0', () {
     test('request / result / error / notification 往返解析', () {
-      final RpcMessage req = RpcMessage.request(1, 'tool.call', {'name': 'read_file'});
+      final RpcMessage req =
+          RpcMessage.request(1, 'tool.call', {'name': 'read_file'});
       final RpcMessage parsed = RpcMessage.parse(req.toJsonString());
       expect(parsed.type, RpcMessageType.request);
       expect(parsed.id, 1);
       expect(parsed.method, 'tool.call');
       expect((parsed.params as Map)['name'], 'read_file');
 
-      final RpcMessage resp = RpcMessage.parse(
-          RpcMessage.response(2, 'ok').toJsonString());
+      final RpcMessage resp =
+          RpcMessage.parse(RpcMessage.response(2, 'ok').toJsonString());
       expect(resp.type, RpcMessageType.result);
       expect(resp.result, 'ok');
 
@@ -42,7 +43,9 @@ void main() {
         agentId: 'code-1',
         type: MessageType.result,
         state: TaskState.done,
-        payload: {'artifacts': ['a.dart']},
+        payload: {
+          'artifacts': ['a.dart']
+        },
         trace: TaskTrace(
             elapsed: const Duration(milliseconds: 12),
             model: 'gpt-4',
@@ -63,9 +66,13 @@ void main() {
       final MessageBus bus = MessageBus();
       final List<AgentMessage> received = <AgentMessage>[];
       final sub = bus.subscribe('agent-x').listen(received.add);
-      bus.publish('agent-x', AgentMessage(
-          taskId: 't', agentId: 'm', type: MessageType.dispatch,
-          state: TaskState.running));
+      bus.publish(
+          'agent-x',
+          AgentMessage(
+              taskId: 't',
+              agentId: 'm',
+              type: MessageType.dispatch,
+              state: TaskState.running));
       await Future<void>.delayed(Duration.zero);
       expect(received, hasLength(1));
       expect(bus.history, hasLength(1));
@@ -79,8 +86,10 @@ void main() {
     test('按依赖顺序执行', () {
       final TaskQueue q = TaskQueue();
       final Task a = Task(id: 'a', title: 'A', description: '');
-      final Task b = Task(id: 'b', title: 'B', description: '', dependsOn: ['a']);
-      final Task c = Task(id: 'c', title: 'C', description: '', dependsOn: ['a']);
+      final Task b =
+          Task(id: 'b', title: 'B', description: '', dependsOn: ['a']);
+      final Task c =
+          Task(id: 'c', title: 'C', description: '', dependsOn: ['a']);
       q.addAll([b, c, a]);
       final List<String> order = <String>[];
       Task? t;
@@ -163,7 +172,8 @@ void main() {
   group('PermissionPolicy', () {
     test('默认拒绝未授权权限', () {
       final p = PermissionPolicy();
-      final spec = ToolSpec(name: 'stub', description: '', permission: Permission.read);
+      final spec =
+          ToolSpec(name: 'stub', description: '', permission: Permission.read);
       final r = p.check(spec, {});
       expect(r.ok, isFalse);
       expect(r.error, contains('permission_denied'));
@@ -171,9 +181,16 @@ void main() {
 
     test('授权后放行；risky 需二次确认', () {
       bool confirmed = false;
-      final p = PermissionPolicy(confirm: (path, op) { confirmed = true; return true; });
+      final p = PermissionPolicy(confirm: (path, op) {
+        confirmed = true;
+        return true;
+      });
       p.grant(Permission.write);
-      final spec = ToolSpec(name: 'w', description: '', permission: Permission.write, risky: true);
+      final spec = ToolSpec(
+          name: 'w',
+          description: '',
+          permission: Permission.write,
+          risky: true);
       expect(p.check(spec, {'path': '/tmp/x'}).ok, isTrue);
       expect(confirmed, isTrue);
     });
@@ -187,7 +204,8 @@ void main() {
 
   group('SecretStore', () {
     test('加密存储不含明文，可解密', () async {
-      final InMemorySecretStore s = InMemorySecretStore(machineSeed: 'seed-123');
+      final InMemorySecretStore s =
+          InMemorySecretStore(machineSeed: 'seed-123');
       await s.setEncrypted('api_key', 'sk-super-secret-12345');
       expect(await s.loadKey('api_key'), isNot(contains('sk-super-secret')));
       expect(await s.getDecrypted('api_key'), 'sk-super-secret-12345');
@@ -197,9 +215,14 @@ void main() {
   group('PluginManifest', () {
     test('解析必填字段与权限', () {
       final m = PluginManifest.parse(jsonEncode({
-        'id': 'com.example.hello', 'name': 'Hello', 'version': '1.0.0',
-        'api_version': 1, 'entry': 'main.dart', 'min_host_version': '0.1.0',
-        'description': 'demo', 'permissions': ['network', 'filesystem:read'],
+        'id': 'com.example.hello',
+        'name': 'Hello',
+        'version': '1.0.0',
+        'api_version': 1,
+        'entry': 'main.dart',
+        'min_host_version': '0.1.0',
+        'description': 'demo',
+        'permissions': ['network', 'filesystem:read'],
       }));
       expect(m.id, 'com.example.hello');
       expect(m.permissions, contains(Permission.network));
@@ -215,8 +238,13 @@ void main() {
     test('安装→授权→初始化→运行，未授权不可访问', () {
       final mgr = PluginManager();
       final state = mgr.install(jsonEncode({
-        'id': 'p1', 'name': 'P', 'version': '1', 'api_version': 1,
-        'entry': 'main.dart', 'min_host_version': '0.1', 'description': 'd',
+        'id': 'p1',
+        'name': 'P',
+        'version': '1',
+        'api_version': 1,
+        'entry': 'main.dart',
+        'min_host_version': '0.1',
+        'description': 'd',
         'permissions': ['network'],
       }));
       expect(state.phase, PluginPhase.validated);
@@ -232,8 +260,13 @@ void main() {
     test('禁用/卸载状态转换', () {
       final mgr = PluginManager();
       mgr.install(jsonEncode({
-        'id': 'p2', 'name': 'P2', 'version': '1', 'api_version': 1,
-        'entry': 'main.dart', 'min_host_version': '0.1', 'description': 'd',
+        'id': 'p2',
+        'name': 'P2',
+        'version': '1',
+        'api_version': 1,
+        'entry': 'main.dart',
+        'min_host_version': '0.1',
+        'description': 'd',
         'permissions': ['filesystem:read'],
       }));
       mgr.authorize('p2', ['filesystem:read']);
@@ -252,8 +285,13 @@ void main() {
     test('调用已注册方法；未知方法 -32601', () async {
       final mgr = PluginManager();
       mgr.install(jsonEncode({
-        'id': 'p1', 'name': 'P', 'version': '1', 'api_version': 1,
-        'entry': 'main.dart', 'min_host_version': '0.1', 'description': 'd',
+        'id': 'p1',
+        'name': 'P',
+        'version': '1',
+        'api_version': 1,
+        'entry': 'main.dart',
+        'min_host_version': '0.1',
+        'description': 'd',
         'permissions': ['network'],
       }));
       mgr.authorize('p1', ['network']);
@@ -261,17 +299,24 @@ void main() {
       mgr.start('p1');
       final bridge = PluginBridge(plugins: mgr, pluginId: 'p1');
       bridge.registerHandler('echo', null, (params) async => params);
-      final out = await bridge.handle(RpcMessage.request(1, 'echo', {'x': 1}).toJsonString());
+      final out = await bridge
+          .handle(RpcMessage.request(1, 'echo', {'x': 1}).toJsonString());
       expect(RpcMessage.parse(out!).type, RpcMessageType.result);
-      final out2 = await bridge.handle(RpcMessage.request(2, 'nope').toJsonString());
+      final out2 =
+          await bridge.handle(RpcMessage.request(2, 'nope').toJsonString());
       expect((RpcMessage.parse(out2!).error as Map)['code'], -32601);
     });
 
     test('未授权权限 -> -32003', () async {
       final mgr = PluginManager();
       mgr.install(jsonEncode({
-        'id': 'p2', 'name': 'P', 'version': '1', 'api_version': 1,
-        'entry': 'main.dart', 'min_host_version': '0.1', 'description': 'd',
+        'id': 'p2',
+        'name': 'P',
+        'version': '1',
+        'api_version': 1,
+        'entry': 'main.dart',
+        'min_host_version': '0.1',
+        'description': 'd',
         'permissions': ['network'],
       }));
       mgr.authorize('p2', []);
@@ -279,7 +324,8 @@ void main() {
       mgr.start('p2');
       final bridge = PluginBridge(plugins: mgr, pluginId: 'p2');
       bridge.registerHandler('net', 'network', (params) async => 'ok');
-      final out = await bridge.handle(RpcMessage.request(1, 'net').toJsonString());
+      final out =
+          await bridge.handle(RpcMessage.request(1, 'net').toJsonString());
       expect((RpcMessage.parse(out!).error as Map)['code'], -32003);
     });
   });
@@ -307,11 +353,12 @@ void main() {
       final logger = Logger();
       final pm = ProjectManager(logger: logger);
       final project = pm.create(id: 'p', name: 'P', rootPath: dir.path);
-      final repo = FileRepository(project: project,
-          policy: PermissionPolicy(), logger: logger);
+      final repo = FileRepository(
+          project: project, policy: PermissionPolicy(), logger: logger);
       expect(repo.isAllowed('${dir.path}/a.dart'), isTrue);
       expect(repo.isAllowed('/etc/passwd'), isFalse);
-      expect(() => repo.read('/etc/passwd'), throwsA(isA<FileAccessException>()));
+      expect(
+          () => repo.read('/etc/passwd'), throwsA(isA<FileAccessException>()));
       dir.deleteSync(recursive: true);
     });
 
@@ -320,7 +367,8 @@ void main() {
       final logger = Logger();
       final policy = PermissionPolicy()..grant(Permission.write);
       final project = Project(id: 'p', name: 'P', rootPath: dir.path);
-      final repo = FileRepository(project: project, policy: policy, logger: logger);
+      final repo =
+          FileRepository(project: project, policy: policy, logger: logger);
       repo.write('a.txt', 'hello world');
       expect(repo.read('a.txt'), 'hello world');
       expect(repo.search('world'), isNotEmpty);
@@ -333,8 +381,10 @@ void main() {
   group('Diff 与版本', () {
     test('行级差异正确', () {
       final d = DiffEngine().diff('a\nb\nc', 'a\nx\nc');
-      expect(d.where((DiffLine l) => l.type == '-').map((l) => l.text).toList(), ['b']);
-      expect(d.where((DiffLine l) => l.type == '+').map((l) => l.text).toList(), ['x']);
+      expect(d.where((DiffLine l) => l.type == '-').map((l) => l.text).toList(),
+          ['b']);
+      expect(d.where((DiffLine l) => l.type == '+').map((l) => l.text).toList(),
+          ['x']);
     });
 
     test('快照与撤销', () async {
@@ -342,7 +392,8 @@ void main() {
       final logger = Logger();
       final project = Project(id: 'p', name: 'P', rootPath: dir.path);
       final policy = PermissionPolicy(confirm: (path, op) => true);
-      final repo = FileRepository(project: project, policy: policy, logger: logger);
+      final repo =
+          FileRepository(project: project, policy: policy, logger: logger);
       repo.write('f.txt', 'original');
       final versions = VersionStore(repo: repo, logger: logger);
       versions.snapshot('f.txt');
@@ -367,9 +418,11 @@ void main() {
     test('登录失败锁定、会话过期、重新生成 Token', () async {
       final store = InMemorySecretStore(machineSeed: 'seed');
       final auth = TokenAuth(
-        secrets: store, logger: Logger(),
-        sessionTtl: const Duration(milliseconds: 1),
-        maxFailures: 2, lockDuration: const Duration(seconds: 30));
+          secrets: store,
+          logger: Logger(),
+          sessionTtl: const Duration(milliseconds: 1),
+          maxFailures: 2,
+          lockDuration: const Duration(seconds: 30));
       await auth.initialize();
       expect(() => auth.login('wrong'), throwsA(isA<AuthException>()));
       expect(() => auth.login('wrong'), throwsA(isA<AuthException>()));
@@ -380,7 +433,8 @@ void main() {
   group('编译环境', () {
     test('Docker 检测返回状态字段', () async {
       final docker = DockerEnvironment(
-          image: 'dart:stable', containerName: 'forgeai-test',
+          image: 'dart:stable',
+          containerName: 'forgeai-test',
           projectMount: '/tmp');
       final info = await docker.describe();
       expect(info.containsKey('docker_installed'), isTrue);
@@ -399,7 +453,8 @@ void main() {
   group('Logger 脱敏', () {
     test('不记录 API Key', () {
       expect(Logger.redact('api_key=sk-12345'), isNot(contains('sk-12345')));
-      expect(Logger.redact('Authorization: Bearer abc.def'), isNot(contains('abc.def')));
+      expect(Logger.redact('Authorization: Bearer abc.def'),
+          isNot(contains('abc.def')));
     });
   });
 
@@ -407,10 +462,19 @@ void main() {
     test('Dart 词法分类与 HTML 转义', () {
       const src = '// hi\nfinal int x = 42; // note\nString s = "a<b";';
       final tokens = DartHighlighter.tokenize(src);
-      expect(tokens.any((t) => t.text == 'final' && t.kind == TokenKind.keyword), isTrue);
-      expect(tokens.any((t) => t.text == '42' && t.kind == TokenKind.number), isTrue);
-      expect(tokens.any((t) => t.text.startsWith('//') && t.kind == TokenKind.comment), isTrue);
-      expect(tokens.any((t) => t.text.contains('a<b') && t.kind == TokenKind.string), isTrue);
+      expect(
+          tokens.any((t) => t.text == 'final' && t.kind == TokenKind.keyword),
+          isTrue);
+      expect(tokens.any((t) => t.text == '42' && t.kind == TokenKind.number),
+          isTrue);
+      expect(
+          tokens.any(
+              (t) => t.text.startsWith('//') && t.kind == TokenKind.comment),
+          isTrue);
+      expect(
+          tokens
+              .any((t) => t.text.contains('a<b') && t.kind == TokenKind.string),
+          isTrue);
       final html = DartHighlighter.toHtml('// <x>\nfinal y = 1;');
       expect(html, contains('&lt;x&gt;')); // HTML 转义防注入
       expect(html, contains('tok-keyword'));

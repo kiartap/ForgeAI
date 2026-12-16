@@ -97,7 +97,8 @@ class PluginSession {
       _closed = true;
       for (final Completer<RpcMessage> c in _pending.values) {
         if (!c.isCompleted) {
-          c.complete(RpcMessage.errorResponse(null, -32001, 'plugin exited ($code)'));
+          c.complete(
+              RpcMessage.errorResponse(null, -32001, 'plugin exited ($code)'));
         }
       }
       _pending.clear();
@@ -109,7 +110,8 @@ class PluginSession {
 
   /// 通知流；订阅时先回放已缓存的历史通知。
   Stream<PluginNotificationLike> get notifications async* {
-    for (final PluginNotificationLike n in List<PluginNotificationLike>.from(_notificationLog)) {
+    for (final PluginNotificationLike n
+        in List<PluginNotificationLike>.from(_notificationLog)) {
       yield n;
     }
     yield* _notifications.stream;
@@ -155,8 +157,8 @@ class PluginSession {
         if (resp != null && !_closed) process.stdin.writeln(resp);
       }).catchError((Object e) {
         manager.markCrashed(pluginId, e.toString());
-        logger.error(
-            'plugin:$pluginId', 'rpc handler crashed: ${Logger.redact(e.toString())}');
+        logger.error('plugin:$pluginId',
+            'rpc handler crashed: ${Logger.redact(e.toString())}');
       });
     }
   }
@@ -169,7 +171,8 @@ class PluginSession {
     final int id = --_nextId; // 负数 id 与插件正整数 id 区分，避免冲突。
     final Completer<RpcMessage> completer = Completer<RpcMessage>();
     _pending[id] = completer;
-    process.stdin.writeln(RpcMessage.request(id, method, params).toJsonString());
+    process.stdin
+        .writeln(RpcMessage.request(id, method, params).toJsonString());
     try {
       return await completer.future.timeout(const Duration(seconds: 30));
     } on TimeoutException {
@@ -245,7 +248,8 @@ class PluginRunner {
     if (pluginRoot == null) return true;
     final String root = pluginRoot!.replaceAll('\\', '/');
     final String file = resolvedEntry.replaceAll('\\', '/');
-    final String normalizedRoot = root.endsWith('/') ? root.substring(0, root.length - 1) : root;
+    final String normalizedRoot =
+        root.endsWith('/') ? root.substring(0, root.length - 1) : root;
     return file == normalizedRoot || file.startsWith('$normalizedRoot/');
   }
 
@@ -257,7 +261,8 @@ class PluginRunner {
   }) async {
     final PluginState? state = manager.get(pluginId);
     if (state == null) {
-      return PluginLoadResult(ok: false, phase: 'unloaded', error: 'plugin not installed');
+      return PluginLoadResult(
+          ok: false, phase: 'unloaded', error: 'plugin not installed');
     }
     final String resolvedEntry = _resolveEntry(entry);
     if (!_entryAllowed(resolvedEntry)) {
@@ -266,7 +271,9 @@ class PluginRunner {
     }
     if (!File(resolvedEntry).existsSync()) {
       return PluginLoadResult(
-          ok: false, phase: state.phase.name, error: 'entry 不存在: $resolvedEntry');
+          ok: false,
+          phase: state.phase.name,
+          error: 'entry 不存在: $resolvedEntry');
     }
     try {
       final Process p = await Process.start(
@@ -276,7 +283,8 @@ class PluginRunner {
       );
 
       // 单一 stdout 订阅：首行走握手，之后每行交给 session.feed。
-      final Completer<Map<String, dynamic>?> desc = Completer<Map<String, dynamic>?>();
+      final Completer<Map<String, dynamic>?> desc =
+          Completer<Map<String, dynamic>?>();
       bool gotDescriptor = false;
       PluginSession? session;
       final StreamSubscription<String> stdoutSub = p.stdout
@@ -331,8 +339,8 @@ class PluginRunner {
             ok: false, phase: 'crashed', error: 'api_version 与 manifest 不一致');
       }
 
-      manager.authorize(
-          pluginId, state.manifest.permissions.map((Permission p) => p.wireName));
+      manager.authorize(pluginId,
+          state.manifest.permissions.map((Permission p) => p.wireName));
       manager.initialize(pluginId);
       manager.start(pluginId);
 
@@ -349,7 +357,8 @@ class PluginRunner {
       );
       _sessions[pluginId] = session;
 
-      logger.info('plugin:$pluginId', 'loaded ${state.manifest.name}, rpc pump running');
+      logger.info('plugin:$pluginId',
+          'loaded ${state.manifest.name}, rpc pump running');
       return PluginLoadResult(
         ok: true,
         phase: manager.get(pluginId)!.phase.name,

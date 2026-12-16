@@ -50,7 +50,7 @@ class Task {
     this.assignedAgentId,
     this.dependsOn = const <String>[],
     this.maxRetries = 2,
-  }) : state = TaskState.pending,
+  })  : state = TaskState.pending,
         retries = 0 {
     _suppressUnhandledDone();
   }

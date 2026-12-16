@@ -164,8 +164,8 @@ class MasterAgent extends Agent {
         ok: allOk,
         state: allOk ? TaskState.done : TaskState.failed,
         output: <String, dynamic>{
-          'results': results.map(
-              (String k, AgentResult v) => MapEntry<String, dynamic>(k, v.output)),
+          'results': results.map((String k, AgentResult v) =>
+              MapEntry<String, dynamic>(k, v.output)),
         },
         trace: TaskTrace(elapsed: sw.elapsed, model: modelConfigId),
       );
@@ -207,8 +207,9 @@ class MasterAgent extends Agent {
   }) {
     final List<String> issues = <String>[];
     List<PlanItem> parsed = <PlanItem>[];
-    final String fallbackDesc =
-        (fallbackRequirement ?? raw).trim().isEmpty ? '实现需求' : (fallbackRequirement ?? raw).trim();
+    final String fallbackDesc = (fallbackRequirement ?? raw).trim().isEmpty
+        ? '实现需求'
+        : (fallbackRequirement ?? raw).trim();
     try {
       final int start = raw.indexOf('{');
       final int end = raw.lastIndexOf('}');
@@ -246,8 +247,7 @@ class MasterAgent extends Agent {
                 title: (e['title'] ?? '').toString().trim(),
                 description: (e['description'] ?? '').toString().trim(),
                 role: (e['role'] ?? 'code').toString().trim(),
-                agentId:
-                    (agentId == null || agentId.isEmpty) ? null : agentId,
+                agentId: (agentId == null || agentId.isEmpty) ? null : agentId,
                 dependsOn: deps,
               ));
             }
@@ -489,8 +489,10 @@ class MasterAgent extends Agent {
       }
     }
     // 安全预算：系统提示词 + 本轮需求 + 输出 token + 余量。
-    final int reserve = (cfg?.maxTokens ?? 8192) + 4000 +
-        SubAgent.estimateTokens(systemPrompt) + 600;
+    final int reserve = (cfg?.maxTokens ?? 8192) +
+        4000 +
+        SubAgent.estimateTokens(systemPrompt) +
+        600;
     int hardBudget = window - reserve;
     if (hardBudget < 1024) hardBudget = 1024;
     final int summaryTokens = SubAgent.estimateTokens(summary);
@@ -516,7 +518,9 @@ class MasterAgent extends Agent {
     };
   }
 
-  Future<Plan> makePlan(String requirement, {String historyContext = '', List<ChatMessage> history = const <ChatMessage>[]}) async {
+  Future<Plan> makePlan(String requirement,
+      {String historyContext = '',
+      List<ChatMessage> history = const <ChatMessage>[]}) async {
     PlanValidationResult result =
         validatePlanText(requirement, fallbackRequirement: requirement);
     final String? cid = modelConfigId;
@@ -569,9 +573,7 @@ class MasterAgent extends Agent {
       }
       if (kept.isNotEmpty) {
         if (ctxBuf.isNotEmpty) ctxBuf.writeln();
-        ctxBuf.writeln(compressed
-            ? '【最近对话（未压缩部分）】'
-            : '【本会话完整对话记录】');
+        ctxBuf.writeln(compressed ? '【最近对话（未压缩部分）】' : '【本会话完整对话记录】');
         for (final ChatMessage m in kept) {
           ctxBuf.writeln(
               '${m.role == 'user' ? '用户' : 'ForgeAI'}：${m.content.trim()}');
@@ -592,8 +594,11 @@ class MasterAgent extends Agent {
               '把以下当前需求还原为具体任务并拆成 JSON 计划：\n\n$requirement';
       if (promptHooks != null) {
         try {
-          planSystem = await promptHooks!
-              .apply('plan', planSystem, context: <String, dynamic>{'agent_id': id, 'kind': 'plan_system'});
+          planSystem = await promptHooks!.apply('plan', planSystem,
+              context: <String, dynamic>{
+                'agent_id': id,
+                'kind': 'plan_system'
+              });
           // hook 在请求时对用户提示词统一处理，重试反馈在 hook 之后附加。
         } catch (_) {}
       }
@@ -603,7 +608,10 @@ class MasterAgent extends Agent {
           if (promptHooks != null) {
             try {
               planPrompt = await promptHooks!.apply('plan', planPrompt,
-                  context: <String, dynamic>{'agent_id': id, 'kind': 'plan_user'});
+                  context: <String, dynamic>{
+                    'agent_id': id,
+                    'kind': 'plan_user'
+                  });
             } catch (_) {}
           }
           final String raw =
@@ -614,8 +622,8 @@ class MasterAgent extends Agent {
             validateAgents: true,
           );
         } catch (e) {
-          logger.warn(id,
-              'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
+          logger.warn(
+              id, 'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
           return null;
         }
       }
@@ -624,9 +632,10 @@ class MasterAgent extends Agent {
       if (first != null) {
         result = first;
         if (!first.ok) {
-          logger.warn(id,
-              '计划校验发现问题，反馈模型重试一次: ${first.issues.take(6).join('; ')}');
-          final String feedback = '上一次计划存在以下问题：\n- ${first.issues.take(10).join('\n- ')}\n'
+          logger.warn(
+              id, '计划校验发现问题，反馈模型重试一次: ${first.issues.take(6).join('; ')}');
+          final String feedback =
+              '上一次计划存在以下问题：\n- ${first.issues.take(10).join('\n- ')}\n'
               '请重新输出完整、合法的 JSON 计划（只输出 JSON，不要解释）。';
           final PlanValidationResult? second =
               await requestPlan('$basePrompt\n\n$feedback');
@@ -712,7 +721,8 @@ class MasterAgent extends Agent {
     while (true) {
       final Task? task = queue.next();
       if (task == null) break;
-      final SubAgent? agent = _pick(task.role, preferredAgentId: task.assignedAgentId);
+      final SubAgent? agent =
+          _pick(task.role, preferredAgentId: task.assignedAgentId);
       if (agent != null && toolRegistry != null) {
         agent.toolRegistry ??= toolRegistry;
       }

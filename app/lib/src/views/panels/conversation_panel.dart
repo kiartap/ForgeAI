@@ -43,12 +43,19 @@ class _ChatViewState extends State<ChatView> {
     super.dispose();
   }
 
+  /// 本轮执行详情的快照：跑完之后仍留在对话末尾，便于回看思考与工具调用。
+  List<Map<String, dynamic>>? _lastActs;
+
   @override
   Widget build(BuildContext context) {
     final List<ChatTurn> turns = widget.state.turns;
-    final List<Map<String, dynamic>> acts = widget.state.busy
-        ? widget.state.taskActivities
-        : const <Map<String, dynamic>>[];
+    if (widget.state.busy && widget.state.taskActivities.isNotEmpty) {
+      _lastActs = widget.state.taskActivities;
+    } else if (turns.isEmpty) {
+      _lastActs = null;
+    }
+    final List<Map<String, dynamic>> acts =
+        _lastActs ?? const <Map<String, dynamic>>[];
     final int extra = acts.isNotEmpty ? 1 : 0;
     if (turns.length != _lastCount) {
       _lastCount = turns.length;
@@ -129,7 +136,8 @@ class _TaskActivitiesPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          ...groups.entries.map((MapEntry<String, List<Map<String, dynamic>>> e) {
+          ...groups.entries
+              .map((MapEntry<String, List<Map<String, dynamic>>> e) {
             final List<Map<String, dynamic>> list = e.value.length > 50
                 ? e.value.sublist(e.value.length - 50)
                 : e.value;
@@ -196,6 +204,8 @@ class _TaskActivitiesPanel extends StatelessWidget {
     } else {
       return const SizedBox.shrink();
     }
+    // 正在流式输出：行尾带光标，能看出「还在写」而不是卡住了。
+    if (a['streaming'] == true && body.isNotEmpty) body = '$body ▍';
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
       child: Column(
@@ -232,7 +242,8 @@ class _TaskActivitiesPanel extends StatelessWidget {
                 Expanded(
                   child: SelectableText(
                     body,
-                    style: TextStyle(fontSize: 11.5, color: bodyColor, height: 1.5),
+                    style: TextStyle(
+                        fontSize: 11.5, color: bodyColor, height: 1.5),
                   ),
                 ),
             ],
@@ -295,8 +306,9 @@ class _TurnBubble extends StatelessWidget {
         ),
       );
     }
-    final Color textColor =
-        turn.error ? AppColors.err : (isSystem ? AppColors.warn : AppColors.ink);
+    final Color textColor = turn.error
+        ? AppColors.err
+        : (isSystem ? AppColors.warn : AppColors.ink);
     return Padding(
       padding: const EdgeInsets.only(bottom: 24),
       child: Column(

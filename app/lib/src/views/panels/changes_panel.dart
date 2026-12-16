@@ -6,7 +6,8 @@ import '../../theme.dart';
 class ChangesPanel extends StatelessWidget {
   final AppState state;
   final ValueChanged<String> onOpenFile;
-  const ChangesPanel({super.key, required this.state, required this.onOpenFile});
+  const ChangesPanel(
+      {super.key, required this.state, required this.onOpenFile});
 
   @override
   Widget build(BuildContext context) {

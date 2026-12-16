@@ -17,7 +17,9 @@ class DesktopAdapter {
   /// 默认项目目录（应用私有目录下）。
   String defaultProjectRoot() {
     final String base = Platform.isWindows
-        ? (Platform.environment['APPDATA'] ?? Platform.environment['USERPROFILE'] ?? '.')
+        ? (Platform.environment['APPDATA'] ??
+            Platform.environment['USERPROFILE'] ??
+            '.')
         : (Platform.environment['HOME'] ?? '.');
     return '$base${Platform.pathSeparator}ForgeAI';
   }

@@ -42,8 +42,13 @@ class SubAgent extends Agent {
   /// 可由 MasterAgent 在装配阶段延迟注入（见 attachToolRegistry）。
   AgentToolRegistry? toolRegistry;
 
-  /// 工具回路最大轮数，防止模型无限调用工具。
+  /// 工具回路最大轮数；<= 0 表示不限制（默认）。
+  ///
+  /// 不设硬上限才不会出现「任务没做完就被卡在轮数上限」；改为按「同一调用
+  /// 连续重复」检测死循环，正常的长任务可以一直调用下去。
   final int maxToolRounds;
+
+  bool get _unlimitedRounds => maxToolRounds <= 0;
 
   /// 提示词钩子注册中心（插件可改写 system / user 提示词）。
   PromptHookRegistry? promptHooks;
@@ -84,7 +89,7 @@ class SubAgent extends Agent {
     this.codeTool,
     this.targetPath,
     this.toolRegistry,
-    this.maxToolRounds = 24,
+    this.maxToolRounds = 0,
     this.promptHooks,
     this.customPrompt = '',
     this.inheritFrom,
@@ -195,7 +200,8 @@ class SubAgent extends Agent {
         }
       }
     }
-    final String? rawFrom = (json['inherit_from'] as Object?)?.toString().trim();
+    final String? rawFrom =
+        (json['inherit_from'] as Object?)?.toString().trim();
     final String? modelId = (json['model_config_id'] as Object?)?.toString();
     return SubAgent(
       id: id,
@@ -217,8 +223,7 @@ class SubAgent extends Agent {
       contextHistory: trimMessages(history, maxTokens: 120000),
       selfSummary: (json['self_summary'] ?? '').toString(),
       contextSummary: (json['context_summary'] ?? '').toString(),
-      compressionCount:
-          (json['compression_count'] as num?)?.toInt() ?? 0,
+      compressionCount: (json['compression_count'] as num?)?.toInt() ?? 0,
       summaryDirty: json['summary_dirty'] == true,
     );
   }
@@ -263,8 +268,8 @@ class SubAgent extends Agent {
         } catch (_) {}
       }
       try {
-        final String s = await models.complete(configId, transcript,
-            systemPrompt: sys);
+        final String s =
+            await models.complete(configId, transcript, systemPrompt: sys);
         result = s.trim();
       } catch (e) {
         logger.warn(id, '生成总结失败，使用本地摘要: ${Logger.redact(e.toString())}');
@@ -345,8 +350,7 @@ class SubAgent extends Agent {
   double get contextCompressRatio => _cfg?.contextCompressRatio ?? 0.75;
 
   /// 上下文达到该 token 数时自动压缩较早轮次。
-  int get compressAtTokens =>
-      (contextWindow * contextCompressRatio).round();
+  int get compressAtTokens => (contextWindow * contextCompressRatio).round();
 
   /// 当前上下文历史估算 token 数。
   int get contextTokens => _messagesTokens(contextHistory);
@@ -413,8 +417,7 @@ class SubAgent extends Agent {
     final String summary = await _summarizeMessages(dropped, cfg);
     if (summary.trim().isNotEmpty) {
       final String old = contextSummary.trim();
-      String merged =
-          old.isEmpty ? summary.trim() : '$old\n${summary.trim()}';
+      String merged = old.isEmpty ? summary.trim() : '$old\n${summary.trim()}';
       if (merged.length > 6000) {
         merged = merged.substring(merged.length - 6000);
       }
@@ -458,7 +461,8 @@ class SubAgent extends Agent {
         '不要编造记录里没有的内容，只输出摘要正文。';
     if (promptHooks != null) {
       try {
-        sys = await promptHooks!.apply('summary', sys, context: <String, dynamic>{
+        sys =
+            await promptHooks!.apply('summary', sys, context: <String, dynamic>{
           'agent_id': id,
           'role': role,
           'kind': 'context_compress',
@@ -529,7 +533,9 @@ class SubAgent extends Agent {
     final List<ToolCall>? calls = m.toolCalls;
     if (calls != null) {
       for (final ToolCall c in calls) {
-        total += 8 + estimateTokens(c.name) + estimateTokens(jsonEncode(c.arguments));
+        total += 8 +
+            estimateTokens(c.name) +
+            estimateTokens(jsonEncode(c.arguments));
       }
     }
     return total;
@@ -620,6 +626,8 @@ class SubAgent extends Agent {
         return '你是代码编写 Agent，目标是一次交付完整、可直接运行的高质量成果。'
             '只围绕 description 完成任务，但设计、实现、自测要一次做到位，不要交半成品。'
             '需要修改或新建文件时必须调用 fs.write / fs.create 真正写入磁盘（不是只回复文本），'
+            '这两个工具每次都必须同时给出 path（项目内相对路径，如 lib/main.dart）与 content（完整内容），'
+            '漏掉 path 会直接失败、白跑一轮；'
             '大文件一次写完整，禁止用 TODO、占位符或“其余略”省略关键内容；'
             '涉及界面/动画/交互的任务，要主动做出精致细节、完整状态与可操作控件，而不是最简骨架。'
             '写完后用 terminal.run 做语法检查或运行验证，发现报错立即修复重新验证；'
@@ -688,7 +696,8 @@ class SubAgent extends Agent {
       if (inheritedSummary.trim().isNotEmpty) {
         sys
           ..writeln()
-          ..writeln('你继承了 ${inheritFrom ?? '旧子 Agent'} 的总结（仅作背景参考，当前任务与它冲突时以当前任务为准）：')
+          ..writeln(
+              '你继承了 ${inheritFrom ?? '旧子 Agent'} 的总结（仅作背景参考，当前任务与它冲突时以当前任务为准）：')
           ..writeln(inheritedSummary.trim());
       }
       if (contextSummary.trim().isNotEmpty) {
@@ -709,14 +718,17 @@ class SubAgent extends Agent {
       }
       String baseSystem = sys.toString();
       if (promptHooks != null) {
-        baseSystem = await promptHooks!
-            .apply('system', baseSystem,
-                context: <String, dynamic>{'agent_id': id, 'role': role})
-            .catchError((Object _) => baseSystem);
-        prompt = await promptHooks!
-            .apply('user', prompt,
-                context: <String, dynamic>{'agent_id': id, 'role': role, 'title': task.title})
-            .catchError((Object _) => prompt);
+        baseSystem = await promptHooks!.apply('system', baseSystem,
+            context: <String, dynamic>{
+              'agent_id': id,
+              'role': role
+            }).catchError((Object _) => baseSystem);
+        prompt = await promptHooks!.apply('user', prompt,
+            context: <String, dynamic>{
+              'agent_id': id,
+              'role': role,
+              'title': task.title
+            }).catchError((Object _) => prompt);
       }
       try {
         if (hasTools) {
@@ -743,7 +755,8 @@ class SubAgent extends Agent {
             task: task,
             control: control,
           );
-          if (modelOutput.isNotEmpty) await _appendSimpleTurn(prompt, modelOutput);
+          if (modelOutput.isNotEmpty)
+            await _appendSimpleTurn(prompt, modelOutput);
         }
       } on OperationCancelledException {
         return _cancelled(task, sw, configId);
@@ -760,7 +773,8 @@ class SubAgent extends Agent {
     // 若模型已通过工具回路（fs.write/fs.create 等）操作文件，则不再走文本块落盘，
     // 避免把最终答复误写进默认目标文件。
     bool wroteViaTools = false;
-    final Object? usedTools = toolOutput is Map ? toolOutput['tools_used'] : null;
+    final Object? usedTools =
+        toolOutput is Map ? toolOutput['tools_used'] : null;
     if (usedTools is List) {
       for (final Object? t in usedTools) {
         if (t is Map &&
@@ -928,11 +942,10 @@ class SubAgent extends Agent {
         preview.write(delta);
         if (sinceEmit.elapsedMilliseconds >= 500) {
           sinceEmit.reset();
-          emitStatus(task.id, TaskState.running,
-              payload: <String, dynamic>{
-                'stream': true,
-                'preview': preview.toString(),
-              });
+          emitStatus(task.id, TaskState.running, payload: <String, dynamic>{
+            'stream': true,
+            'preview': preview.toString(),
+          });
         }
       },
     );
@@ -953,6 +966,7 @@ class SubAgent extends Agent {
       emitStatus(taskId, TaskState.running,
           payload: <String, dynamic>{'activity': activity});
     }
+
     String clip(String s, int max) =>
         s.length > max ? '${s.substring(0, max)}…' : s;
     final AgentToolRegistry reg = toolRegistry!;
@@ -975,7 +989,11 @@ class SubAgent extends Agent {
         ChatMessage('user', prompt),
       ];
       String currentPrompt = '';
-      for (int round = 0; round < maxToolRounds; round++) {
+      // 默认不限轮数：只要模型还在推进就继续，退出靠「模型不再要工具」或用户取消。
+      // 死循环保护见下方「同一调用连续失败」检测。
+      String lastSig = '';
+      int repeatCount = 0;
+      for (int round = 0; _unlimitedRounds || round < maxToolRounds; round++) {
         await control?.checkpoint();
         // 单轮工具回路内也可能累积大量工具输出：超阈值时先压缩/裁剪再请求模型。
         if (_messagesTokens(history) > compressAtTokens) {
@@ -990,26 +1008,82 @@ class SubAgent extends Agent {
           'round': round + 1,
           'text': '正在思考第 ${round + 1} 轮…',
         });
-        final CompletionResult response = await models.completeWithTools(
+        // 思考与正文逐字回流：delta 事件携带「本轮累计全文」，两端 UI 直接替换
+        // 同一行文本，既能看到逐字推进，又不会因丢包出现错位。
+        final StringBuffer reasonBuf = StringBuffer();
+        final StringBuffer contentBuf = StringBuffer();
+        bool reasoningOpen = false;
+        bool contentOpen = false;
+        bool firstReason = true;
+        bool firstContent = true;
+        final Stopwatch throttle = Stopwatch()..start();
+        void pushDelta(String kind, String full, {bool force = false}) {
+          if (!force && throttle.elapsedMilliseconds < 220) return;
+          throttle.reset();
+          emitActivity(<String, dynamic>{
+            'kind': kind,
+            'round': round + 1,
+            'text': clip(full, 6000),
+          });
+        }
+
+        final CompletionResult response =
+            await models.completeWithToolsStreaming(
           configId,
           currentPrompt,
           systemPrompt: effectiveSystem,
           history: history,
           tools: reg.toOpenAITools(),
           cancel: control?.cancelToken,
+          onReasoning: (String d) {
+            if (!reasoningOpen) {
+              reasoningOpen = true;
+              emitActivity(<String, dynamic>{
+                'kind': 'reasoning_start',
+                'round': round + 1,
+                'text': '',
+              });
+              throttle.reset();
+            }
+            reasonBuf.write(d);
+            pushDelta('reasoning_delta', reasonBuf.toString(),
+                force: firstReason);
+            firstReason = false;
+          },
+          onContent: (String d) {
+            if (!contentOpen) {
+              contentOpen = true;
+              emitActivity(<String, dynamic>{
+                'kind': 'message_start',
+                'round': round + 1,
+                'text': '',
+              });
+              throttle.reset();
+            }
+            contentBuf.write(d);
+            pushDelta('message_delta', contentBuf.toString(),
+                force: firstContent);
+            firstContent = false;
+          },
         );
-        if (response.reasoning.trim().isNotEmpty) {
+        if (reasoningOpen) {
           emitActivity(<String, dynamic>{
             'kind': 'reasoning',
             'round': round + 1,
-            'text': clip(response.reasoning.trim(), 5000),
+            'text': clip(response.reasoning.trim(), 20000),
+          });
+        } else if (response.reasoning.trim().isNotEmpty) {
+          emitActivity(<String, dynamic>{
+            'kind': 'reasoning',
+            'round': round + 1,
+            'text': clip(response.reasoning.trim(), 20000),
           });
         }
-        if (response.text.trim().isNotEmpty) {
+        if (contentOpen || response.text.trim().isNotEmpty) {
           emitActivity(<String, dynamic>{
             'kind': 'message',
             'round': round + 1,
-            'text': clip(response.text.trim(), 2500),
+            'text': clip(response.text.trim(), 6000),
           });
         }
         if (!response.hasTools) {
@@ -1068,6 +1142,32 @@ class SubAgent extends Agent {
           });
           logger.info(id, 'tool ${call.name} -> ${r.ok ? 'ok' : r.error}');
         }
+        // 死循环保护：同一批调用连续失败且参数一模一样时停下，避免无限烧 token。
+        final String sig = runCalls
+            .map((ToolCall c) => '${c.name}${jsonEncode(c.arguments)}')
+            .join('|');
+        final bool allFailed = results.isNotEmpty &&
+            results.every((ToolInvocationResult r) => !r.ok);
+        if (allFailed && sig == lastSig) {
+          repeatCount += 1;
+        } else {
+          repeatCount = 0;
+          lastSig = sig;
+        }
+        if (repeatCount >= 8) {
+          const String msg = '检测到完全相同的工具调用连续失败，已停止以免死循环';
+          emitActivity(<String, dynamic>{
+            'kind': 'thinking',
+            'round': round + 1,
+            'text': msg,
+          });
+          history.add(ChatMessage('assistant', msg));
+          return ToolLoopOutcome(
+            msg,
+            <String, dynamic>{'tools_used': trace, 'rounds': round},
+            history: history,
+          );
+        }
         // 下一轮让模型基于 tool 结果继续；prompt 置空避免重复原始需求。
         currentPrompt = '';
       }
@@ -1110,6 +1210,7 @@ class SubAgent extends Agent {
       emitStatus(taskId, TaskState.running,
           payload: <String, dynamic>{'activity': activity});
     }
+
     String clip(String s, int max) =>
         s.length > max ? '${s.substring(0, max)}…' : s;
     final List<ChatMessage> history = <ChatMessage>[
@@ -1117,7 +1218,7 @@ class SubAgent extends Agent {
       ChatMessage('user', prompt),
     ];
     String currentPrompt = '';
-    for (int round = 0; round < maxToolRounds; round++) {
+    for (int round = 0; _unlimitedRounds || round < maxToolRounds; round++) {
       await control?.checkpoint();
       if (_messagesTokens(history) > compressAtTokens) {
         final List<ChatMessage> compacted =
@@ -1148,7 +1249,11 @@ class SubAgent extends Agent {
         history.add(ChatMessage('assistant', text));
         return ToolLoopOutcome(
           text,
-          <String, dynamic>{'tools_used': trace, 'rounds': round, 'mode': 'text'},
+          <String, dynamic>{
+            'tools_used': trace,
+            'rounds': round,
+            'mode': 'text'
+          },
           history: history,
         );
       }
@@ -1198,7 +1303,11 @@ class SubAgent extends Agent {
     history.add(ChatMessage('assistant', '工具调用达到上限（$maxToolRounds 轮）'));
     return ToolLoopOutcome(
       '工具调用达到上限（$maxToolRounds 轮）',
-      <String, dynamic>{'tools_used': trace, 'rounds': maxToolRounds, 'mode': 'text'},
+      <String, dynamic>{
+        'tools_used': trace,
+        'rounds': maxToolRounds,
+        'mode': 'text'
+      },
       history: history,
     );
   }

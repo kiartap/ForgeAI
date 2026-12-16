@@ -27,7 +27,8 @@ class TerminalResult {
 
 abstract class TerminalShell {
   Stream<String> get onOutput;
-  Future<void> start(String command, {String? workingDirectory, List<String>? args});
+  Future<void> start(String command,
+      {String? workingDirectory, List<String>? args});
   Future<void> write(String input);
   void resize(int rows, int cols);
   Future<void> kill();

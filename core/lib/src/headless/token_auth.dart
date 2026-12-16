@@ -28,8 +28,8 @@ class AuthSession {
   final DateTime createdAt;
   DateTime lastSeen;
 
-  AuthSession(this.token, this.createdAt,
-      {this.clientId = 'default'}) : lastSeen = createdAt;
+  AuthSession(this.token, this.createdAt, {this.clientId = 'default'})
+      : lastSeen = createdAt;
 }
 
 class _Bucket {
@@ -124,15 +124,16 @@ class TokenAuth {
   String login(String presented, {String clientId = 'default'}) {
     _checkLocked(clientId);
     final String? expected = _configuredToken;
-    if (expected == null || expected.isEmpty || !_constantTimeEquals(presented, expected)) {
+    if (expected == null ||
+        expected.isEmpty ||
+        !_constantTimeEquals(presented, expected)) {
       final int failures = (_failuresByClient[clientId] ?? 0) + 1;
       _failuresByClient[clientId] = failures;
       _globalFailures += 1;
       logger.warn('auth',
           'failed login attempt from $clientId ($failures/$maxFailures)');
       if (failures >= maxFailures) {
-        _lockedUntilByClient[clientId] =
-            DateTime.now().add(lockDuration);
+        _lockedUntilByClient[clientId] = DateTime.now().add(lockDuration);
         _failuresByClient[clientId] = 0;
         throw AuthException('too_many_attempts', '失败次数过多，请稍后再试');
       }
@@ -147,7 +148,8 @@ class TokenAuth {
     _failuresByClient[clientId] = 0;
     _globalFailures = 0;
     final String session = _randomToken();
-    _sessions[session] = AuthSession(session, DateTime.now(), clientId: clientId);
+    _sessions[session] =
+        AuthSession(session, DateTime.now(), clientId: clientId);
     return session;
   }
 
@@ -179,8 +181,8 @@ class TokenAuth {
 
   void _rateLimit(String clientId) {
     final DateTime now = DateTime.now();
-    final _Bucket b = _buckets.putIfAbsent(
-        clientId, () => _Bucket(burst.toDouble(), now));
+    final _Bucket b =
+        _buckets.putIfAbsent(clientId, () => _Bucket(burst.toDouble(), now));
     final double elapsedSec = now.difference(b.last).inMicroseconds / 1e6;
     if (elapsedSec > 0) {
       b.tokens = min(burst.toDouble(), b.tokens + elapsedSec * refillPerSecond);

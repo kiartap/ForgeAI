@@ -125,7 +125,8 @@ class CodeTool {
         });
       }
     }
-    final int applied = results.where((Map<String, dynamic> r) => r['ok'] as bool).length;
+    final int applied =
+        results.where((Map<String, dynamic> r) => r['ok'] as bool).length;
     logger.info('code_tool', 'applied $applied/${edits.length} edits');
     return <String, dynamic>{
       'applied': applied,
@@ -136,9 +137,8 @@ class CodeTool {
 
   /// 生成给模型的系统提示，引导其输出可解析的文件块。
   String systemPrompt({String? targetPath}) {
-    final String target = targetPath == null
-        ? ''
-        : '\n本次任务的默认目标文件是 $targetPath。';
+    final String target =
+        targetPath == null ? '' : '\n本次任务的默认目标文件是 $targetPath。';
     return '你是一名代码编写 Agent。只输出要写入的文件内容，使用如下格式：\n'
         '<<<FILE: 路径/文件名.扩展名\n'
         '完整文件内容\n'
@@ -147,6 +147,6 @@ class CodeTool {
   }
 
   /// 把解析结果编码为给消息总线/日志的紧凑 JSON。
-  String toWire(List<FileEdit> edits) => jsonEncode(
-      edits.map((FileEdit e) => e.toJson()).toList(growable: false));
+  String toWire(List<FileEdit> edits) =>
+      jsonEncode(edits.map((FileEdit e) => e.toJson()).toList(growable: false));
 }

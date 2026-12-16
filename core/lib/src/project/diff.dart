@@ -24,15 +24,13 @@ class DiffEngine {
     final List<String> b = after.split('\n');
     final int n = a.length;
     final int m = b.length;
-    final List<List<int>> dp = List<List<int>>.generate(
-        n + 1, (_) => List<int>.filled(m + 1, 0));
+    final List<List<int>> dp =
+        List<List<int>>.generate(n + 1, (_) => List<int>.filled(m + 1, 0));
     for (int i = n - 1; i >= 0; i--) {
       for (int j = m - 1; j >= 0; j--) {
         dp[i][j] = a[i] == b[j]
             ? dp[i + 1][j + 1] + 1
-            : (dp[i + 1][j] > dp[i][j + 1]
-                ? dp[i + 1][j]
-                : dp[i][j + 1]);
+            : (dp[i + 1][j] > dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1]);
       }
     }
     final List<DiffLine> out = <DiffLine>[];
@@ -94,7 +92,8 @@ class FileVersion {
 class VersionStore {
   final FileRepository repo;
   final Logger logger;
-  final Map<String, List<FileVersion>> _versions = <String, List<FileVersion>>{};
+  final Map<String, List<FileVersion>> _versions =
+      <String, List<FileVersion>>{};
 
   VersionStore({required this.repo, required this.logger});
 
@@ -109,8 +108,8 @@ class VersionStore {
     logger.info('version', 'snapshot ${path} ($reason)');
   }
 
-  List<FileVersion> history(String path) =>
-      List<FileVersion>.unmodifiable(_versions[repo.resolve(path)] ?? <FileVersion>[]);
+  List<FileVersion> history(String path) => List<FileVersion>.unmodifiable(
+      _versions[repo.resolve(path)] ?? <FileVersion>[]);
 
   /// 撤销：恢复到最近一个版本，并移除该版本记录。
   String? undo(String path) {
@@ -144,7 +143,8 @@ class VersionStore {
   }
 
   void load(String jsonText) {
-    final Map<String, dynamic> obj = jsonDecode(jsonText) as Map<String, dynamic>;
+    final Map<String, dynamic> obj =
+        jsonDecode(jsonText) as Map<String, dynamic>;
     obj.forEach((String k, dynamic v) {
       _versions[k] = (v as List<dynamic>)
           .map((dynamic e) => FileVersion.fromJson(e as Map<String, dynamic>))

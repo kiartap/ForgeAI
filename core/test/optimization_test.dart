@@ -17,7 +17,8 @@ void main() {
         'assistant',
         '',
         toolCalls: <ToolCall>[
-          ToolCall('call-1', 'fs.write', <String, dynamic>{'path': 'a.txt', 'content': 'hi'}),
+          ToolCall('call-1', 'fs.write',
+              <String, dynamic>{'path': 'a.txt', 'content': 'hi'}),
         ],
       );
       final SubAgent a = SubAgent(
@@ -61,7 +62,8 @@ void main() {
       expect(restored.compressionCount, 2);
       expect(restored.contextHistory.length, 4);
       expect(restored.contextHistory[1].toolCalls!.single.name, 'fs.write');
-      expect(restored.contextHistory[1].toolCalls!.single.arguments['path'], 'a.txt');
+      expect(restored.contextHistory[1].toolCalls!.single.arguments['path'],
+          'a.txt');
       expect(restored.contextHistory[2].toolCallId, 'call-1');
 
       // 关闭完整上下文时只保存定义与总结。
@@ -110,7 +112,6 @@ void main() {
       expect(back.contextWindow, 64000);
     });
   });
-
 
   group('内置常见模型最长上下文与自动压缩阈值', () {
     test('内置表识别常见模型与模型名后缀', () {
@@ -272,7 +273,11 @@ void main() {
       // 留下的 turn 中不存在孤立 tool 消息。
       for (final ChatMessage m in trimmed) {
         if (m.role == 'tool') {
-          expect(trimmed.any((ChatMessage x) => x.toolCalls?.any((ToolCall c) => c.id == m.toolCallId) == true), isTrue);
+          expect(
+              trimmed.any((ChatMessage x) =>
+                  x.toolCalls?.any((ToolCall c) => c.id == m.toolCallId) ==
+                  true),
+              isTrue);
         }
       }
     });
@@ -329,8 +334,8 @@ void main() {
           },
         ],
       });
-      final PlanValidationResult res =
-          master.validatePlanText(raw, fallbackRequirement: '需求', validateAgents: true);
+      final PlanValidationResult res = master.validatePlanText(raw,
+          fallbackRequirement: '需求', validateAgents: true);
       expect(res.ok, isFalse);
       expect(res.issues, isNotEmpty);
       expect(res.plan.tasks.length, 2);
@@ -403,7 +408,8 @@ void main() {
           return <String, dynamic>{'append': 'APPENDED'};
         },
       );
-      hooks.register(pluginId: 'com.a', name: 'h1', stage: 'system', priority: 5);
+      hooks.register(
+          pluginId: 'com.a', name: 'h1', stage: 'system', priority: 5);
       final String out = await hooks.apply('system', 'BASE');
       expect(out, 'BASE\n\nAPPENDED');
       final List<Map<String, dynamic>> traces = hooks.tracesToJson();

@@ -106,8 +106,10 @@ class AppState extends ChangeNotifier {
       return remoteUrl;
     }
   }
+
   int get toolCount => isRemote ? remoteTools.length : toolRegistry.count;
-  int get pluginCount => isRemote ? remotePlugins.length : pluginManager.all.length;
+  int get pluginCount =>
+      isRemote ? remotePlugins.length : pluginManager.all.length;
 
   AppState() : projects = ProjectManager(logger: Logger()) {
     _init();
@@ -145,8 +147,7 @@ class AppState extends ChangeNotifier {
       final String persistCtxEnv =
           (Platform.environment['FORGEAI_PERSIST_AGENT_CONTEXT'] ?? '1')
               .toLowerCase();
-      persistAgentContext =
-          persistCtxEnv != '0' && persistCtxEnv != 'false';
+      persistAgentContext = persistCtxEnv != '0' && persistCtxEnv != 'false';
 
       // 3) 主控 Agent。
       master = MasterAgent(
@@ -165,8 +166,8 @@ class AppState extends ChangeNotifier {
               await pluginRunner.call(pluginId, method, params);
           if (resp.type == RpcMessageType.error) {
             return <String, dynamic>{
-              'error':
-                  resp.error ?? <String, dynamic>{'message': 'tool call failed'},
+              'error': resp.error ??
+                  <String, dynamic>{'message': 'tool call failed'},
             };
           }
           return resp.result;
@@ -267,7 +268,8 @@ class AppState extends ChangeNotifier {
           title: (m['title'] ?? '').toString(),
           text: (m['text'] ?? '').toString(),
           error: m['error'] == true,
-          files: (m['files'] as List?)?.map((dynamic e) => e.toString()).toList(),
+          files:
+              (m['files'] as List?)?.map((dynamic e) => e.toString()).toList(),
           time: DateTime.tryParse((m['time'] ?? '').toString()),
         ));
       }
@@ -342,8 +344,9 @@ class AppState extends ChangeNotifier {
   /// 注册全部角色子 Agent：全部绑定 default 模型并注入内置工具；
   /// code/review 额外绑定 CodeTool（文本文件块落盘，自动快照）。
   void _registerAgents() {
-    final CodeTool? codeTool =
-        workspace == null ? null : CodeTool(workspace: workspace!, logger: logger);
+    final CodeTool? codeTool = workspace == null
+        ? null
+        : CodeTool(workspace: workspace!, logger: logger);
     const List<String> roles = <String>[
       'code',
       'review',
@@ -489,7 +492,7 @@ class AppState extends ChangeNotifier {
         item['task_id'] = m.taskId;
         item['agent_id'] = m.agentId;
         item['at'] = m.timestamp.toIso8601String();
-        taskActivities.add(item);
+        mergeActivity(taskActivities, item);
         if (taskActivities.length > 400) {
           taskActivities.removeRange(0, taskActivities.length - 400);
         }
@@ -506,8 +509,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (m.type == MessageType.result) {
-      final String text =
-          (payload['model_output'] ?? '').toString().trim();
+      final String text = (payload['model_output'] ?? '').toString().trim();
       final List<String> files = <String>[];
       final Object? applied = payload['applied'];
       if (applied is Map && applied['edits'] is List) {
@@ -587,7 +589,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// 打开或创建项目。
-  void openProject({required String id, required String name, required String root}) {
+  void openProject(
+      {required String id, required String name, required String root}) {
     Project? existing;
     for (final Project p in projects.all) {
       if (p.id == id) existing = p;
@@ -600,7 +603,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// 提交需求：后台执行，不阻塞 UI；期间可取消。
-  Future<void> submitRequirement(String requirement, {bool planMode = false}) async {
+  Future<void> submitRequirement(String requirement,
+      {bool planMode = false}) async {
     final String text = requirement.trim();
     if (text.isEmpty || busy) return;
     // 主控 AI 拿到本会话中用户发过的全部内容（含助手回复），
@@ -625,8 +629,7 @@ class AppState extends ChangeNotifier {
         },
       ));
       if (r.state == TaskState.cancelled) {
-        turns.add(ChatTurn(
-            role: 'system', title: '已取消', text: '任务已取消。'));
+        turns.add(ChatTurn(role: 'system', title: '已取消', text: '任务已取消。'));
       } else if (!r.ok && r.error != null) {
         turns.add(ChatTurn(
             role: 'system', title: '执行失败', text: r.error!, error: true));
@@ -653,7 +656,8 @@ class AppState extends ChangeNotifier {
           t.title == '正在生成…') {
         continue;
       }
-      out.add(ChatMessage(t.role == 'user' ? 'user' : 'assistant', t.text.trim()));
+      out.add(
+          ChatMessage(t.role == 'user' ? 'user' : 'assistant', t.text.trim()));
     }
     return out;
   }
@@ -712,7 +716,8 @@ class AppState extends ChangeNotifier {
         },
       );
       if (r['ok'] != true) {
-        throw RemoteException((r['message'] ?? r['error'] ?? '保存失败').toString());
+        throw RemoteException(
+            (r['message'] ?? r['error'] ?? '保存失败').toString());
       }
       await _reloadRemoteModels();
       _safeNotify();
@@ -732,8 +737,10 @@ class AppState extends ChangeNotifier {
       maxTokens: old?.maxTokens ?? 8192,
       thinkingLevel: thinkingLevel ?? old?.thinkingLevel ?? 'default',
       thinkingBudget: thinkingBudget ?? old?.thinkingBudget ?? 0,
-      availableModels: availableModels ?? old?.availableModels ?? const <String>[],
-      reasoningEfforts: reasoningEfforts ?? old?.reasoningEfforts ?? const <String>[],
+      availableModels:
+          availableModels ?? old?.availableModels ?? const <String>[],
+      reasoningEfforts:
+          reasoningEfforts ?? old?.reasoningEfforts ?? const <String>[],
     );
     if (_modelsFile != null) models.saveToFile(_modelsFile!);
     _safeNotify();
@@ -782,7 +789,11 @@ class AppState extends ChangeNotifier {
     final String mid = (modelId ?? cfg?.modelId ?? '').trim();
     final String key = (apiKey ?? '').trim();
     if (url.isEmpty) {
-      return (models: const <String>[], efforts: const <String>[], error: '请先填写 Base URL');
+      return (
+        models: const <String>[],
+        efforts: const <String>[],
+        error: '请先填写 Base URL'
+      );
     }
     if (isRemote) {
       try {
@@ -794,15 +805,21 @@ class AppState extends ChangeNotifier {
             error: (r['message'] ?? r['error'] ?? '获取失败').toString()
           );
         }
-        final List<String> ms = ((r['available_models'] as List?) ?? const <Object?>[])
-            .map((Object? e) => e.toString())
-            .toList();
-        final List<String> es = ((r['reasoning_efforts'] as List?) ?? const <Object?>[])
-            .map((Object? e) => e.toString())
-            .toList();
+        final List<String> ms =
+            ((r['available_models'] as List?) ?? const <Object?>[])
+                .map((Object? e) => e.toString())
+                .toList();
+        final List<String> es =
+            ((r['reasoning_efforts'] as List?) ?? const <Object?>[])
+                .map((Object? e) => e.toString())
+                .toList();
         return (models: ms, efforts: es, error: null);
       } catch (e) {
-        return (models: const <String>[], efforts: const <String>[], error: '获取失败：$e');
+        return (
+          models: const <String>[],
+          efforts: const <String>[],
+          error: '获取失败：$e'
+        );
       }
     }
     String keyRef = cfg?.apiKeyRef ?? 'model/default/key';
@@ -830,7 +847,11 @@ class AppState extends ChangeNotifier {
         error: null
       );
     } catch (e) {
-      return (models: const <String>[], efforts: const <String>[], error: '获取失败：$e');
+      return (
+        models: const <String>[],
+        efforts: const <String>[],
+        error: '获取失败：$e'
+      );
     }
   }
 
@@ -878,7 +899,9 @@ class AppState extends ChangeNotifier {
         ok = master.queue.rerun(id);
         break;
     }
-    if (ok && run && (action == 'resume' || action == 'retry' || action == 'rerun')) {
+    if (ok &&
+        run &&
+        (action == 'resume' || action == 'retry' || action == 'rerun')) {
       unawaited(master.runQueue().then((_) {
         _saveCustomAgents();
         _safeNotify();
@@ -975,7 +998,8 @@ class AppState extends ChangeNotifier {
   void _applyRemoteAgents(Map<String, dynamic> agentsResp) {
     master.roleAssignments.clear();
     master.clearSubAgents();
-    final List<dynamic> agentsList = (agentsResp['agents'] as List?) ?? <dynamic>[];
+    final List<dynamic> agentsList =
+        (agentsResp['agents'] as List?) ?? <dynamic>[];
     for (final Object? a in agentsList) {
       if (a is! Map) continue;
       final String id = (a['id'] ?? '').toString();
@@ -1001,7 +1025,8 @@ class AppState extends ChangeNotifier {
     final Object? assign = agentsResp['assignments'];
     if (assign is Map) {
       assign.forEach((Object? k, Object? v) {
-        if (k != null && v != null) master.roleAssignments[k.toString()] = v.toString();
+        if (k != null && v != null)
+          master.roleAssignments[k.toString()] = v.toString();
       });
     }
   }
@@ -1038,15 +1063,19 @@ class AppState extends ChangeNotifier {
     }
     if (isRemote) {
       try {
-        final Map<String, dynamic> r = await _remote!.createAgent(<String, dynamic>{
+        final Map<String, dynamic> r =
+            await _remote!.createAgent(<String, dynamic>{
           'id': aid,
           'role': role,
           'description': desc,
           'inherit_mode': inheritMode,
-          if (inheritFrom != null && inheritMode != 'none') 'inherit_from': inheritFrom,
-          if (customPrompt.trim().isNotEmpty) 'custom_prompt': customPrompt.trim(),
+          if (inheritFrom != null && inheritMode != 'none')
+            'inherit_from': inheritFrom,
+          if (customPrompt.trim().isNotEmpty)
+            'custom_prompt': customPrompt.trim(),
         });
-        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '创建失败').toString();
+        if (r['ok'] != true)
+          return (r['message'] ?? r['error'] ?? '创建失败').toString();
         await _reloadRemoteAgents();
         return null;
       } catch (e) {
@@ -1100,12 +1129,14 @@ class AppState extends ChangeNotifier {
     if (desc.isEmpty) return '请填写职责描述';
     if (isRemote) {
       try {
-        final Map<String, dynamic> r = await _remote!.updateAgent(<String, dynamic>{
+        final Map<String, dynamic> r =
+            await _remote!.updateAgent(<String, dynamic>{
           'id': aid,
           'description': desc,
           'custom_prompt': customPrompt.trim(),
         });
-        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '保存失败').toString();
+        if (r['ok'] != true)
+          return (r['message'] ?? r['error'] ?? '保存失败').toString();
         await _reloadRemoteAgents();
         return null;
       } catch (e) {
@@ -1136,7 +1167,8 @@ class AppState extends ChangeNotifier {
     if (isRemote) {
       try {
         final Map<String, dynamic> r = await _remote!.deleteAgent(id);
-        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '删除失败').toString();
+        if (r['ok'] != true)
+          return (r['message'] ?? r['error'] ?? '删除失败').toString();
         await _reloadRemoteAgents();
         return null;
       } catch (e) {
@@ -1235,7 +1267,8 @@ class AppState extends ChangeNotifier {
   // ── 远端需求执行（异步任务 + 轮询） ─────────────────────────────
 
   Future<void> _submitRemote(String text,
-      {bool planMode = false, List<ChatMessage> history = const <ChatMessage>[]}) async {
+      {bool planMode = false,
+      List<ChatMessage> history = const <ChatMessage>[]}) async {
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
     _remoteTasks = <Task>[];
@@ -1247,13 +1280,13 @@ class AppState extends ChangeNotifier {
     _safeNotify();
     try {
       final Map<String, dynamic> r = await _remote!.submitRequirement(
-          text,
-          planMode: planMode,
-          history: history
-              .map((ChatMessage m) =>
-                  <String, String>{'role': m.role, 'content': m.content})
-              .toList(growable: false),
-        );
+        text,
+        planMode: planMode,
+        history: history
+            .map((ChatMessage m) =>
+                <String, String>{'role': m.role, 'content': m.content})
+            .toList(growable: false),
+      );
       if (r['status'] == 202 && r['job_id'] != null) {
         _remoteJobId = r['job_id'].toString();
       } else if (r['ok'] == true && r['id'] != null) {
@@ -1261,13 +1294,15 @@ class AppState extends ChangeNotifier {
         _applyRemoteJob(r, finalPass: true);
         return;
       } else {
-        throw RemoteException((r['message'] ?? r['error'] ?? '提交失败').toString());
+        throw RemoteException(
+            (r['message'] ?? r['error'] ?? '提交失败').toString());
       }
       _remotePolling = true;
       while (_remotePolling && !_disposed) {
         final Map<String, dynamic> j = await _remote!.job(_remoteJobId!);
         if (!_disposed && j['ok'] != true) {
-          throw RemoteException((j['message'] ?? j['error'] ?? '查询任务失败').toString());
+          throw RemoteException(
+              (j['message'] ?? j['error'] ?? '查询任务失败').toString());
         }
         final String state = (j['state'] ?? '').toString();
         _applyRemoteJob(j, finalPass: state != 'running');
@@ -1298,7 +1333,8 @@ class AppState extends ChangeNotifier {
     if (acts is List) {
       taskActivities
         ..clear()
-        ..addAll(acts.whereType<Map>().map((Map m) => Map<String, dynamic>.from(m)));
+        ..addAll(
+            acts.whereType<Map>().map((Map m) => Map<String, dynamic>.from(m)));
     }
 
     final List<Task> mapped = <Task>[];
@@ -1365,8 +1401,9 @@ class AppState extends ChangeNotifier {
         // 按任务顺序输出；未在 tasks 中的结果排在后面。
         final List<String> ids = <String>[
           ...mapped.map((Task t) => t.id).where(results.containsKey),
-          ...results.keys.map((dynamic k) => k.toString()).where(
-              (String k) => !mapped.any((Task t) => t.id == k)),
+          ...results.keys
+              .map((dynamic k) => k.toString())
+              .where((String k) => !mapped.any((Task t) => t.id == k)),
         ];
         for (final String id in ids) {
           final Object? rr = results[id];
@@ -1449,7 +1486,11 @@ class AppState extends ChangeNotifier {
     return entries.map((FileSystemEntity e) {
       final String name = e.path.replaceAll('\\', '/').split('/').last;
       final String rel = dir.isEmpty ? name : '$dir/$name';
-      return <String, dynamic>{'name': name, 'path': rel, 'is_dir': e is Directory};
+      return <String, dynamic>{
+        'name': name,
+        'path': rel,
+        'is_dir': e is Directory
+      };
     }).toList(growable: false);
   }
 
@@ -1467,16 +1508,19 @@ class AppState extends ChangeNotifier {
       if (r['status'] == 409 && r['confirm_token'] != null) {
         final String detail = (r['message'] ?? '覆盖已有文件: $path').toString();
         final Future<bool> Function(String, String, String)? cb = confirmDialog;
-        final bool ok = cb == null ? false : await cb(path, 'overwrite', detail);
+        final bool ok =
+            cb == null ? false : await cb(path, 'overwrite', detail);
         if (!ok) throw RemoteException('覆盖文件未获用户确认: $path');
         r = await _remote!.confirmFile(r['confirm_token'].toString());
         if (r['ok'] != true) {
-          throw RemoteException((r['message'] ?? r['error'] ?? '确认失败').toString());
+          throw RemoteException(
+              (r['message'] ?? r['error'] ?? '确认失败').toString());
         }
         return;
       }
       if (r['ok'] != true) {
-        throw RemoteException((r['message'] ?? r['error'] ?? '保存失败').toString());
+        throw RemoteException(
+            (r['message'] ?? r['error'] ?? '保存失败').toString());
       }
       return;
     }
@@ -1556,6 +1600,8 @@ class AppState extends ChangeNotifier {
   List<String> pluginPermissions(String id) {
     final PluginState? s = pluginManager.get(id);
     if (s == null) return const <String>[];
-    return s.manifest.permissions.map((Permission perm) => perm.wireName).toList();
+    return s.manifest.permissions
+        .map((Permission perm) => perm.wireName)
+        .toList();
   }
 }

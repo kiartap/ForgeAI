@@ -56,7 +56,8 @@ class DockerEnvironment implements BuildEnvironment {
 
   Future<bool> isInstalled() async {
     try {
-      final ProcessResult r = await Process.run('docker', <String>['--version']);
+      final ProcessResult r =
+          await Process.run('docker', <String>['--version']);
       return r.exitCode == 0;
     } catch (_) {
       return false;
@@ -84,13 +85,19 @@ class DockerEnvironment implements BuildEnvironment {
     _requireDocker();
     return Process.run('docker', <String>[
       'create',
-      '--name', containerName,
-      '--memory', '${memoryMb}m',
-      '--cpus', cpus.toString(),
-      '-v', '$projectMount:$containerWorkdir',
-      '-w', containerWorkdir,
+      '--name',
+      containerName,
+      '--memory',
+      '${memoryMb}m',
+      '--cpus',
+      cpus.toString(),
+      '-v',
+      '$projectMount:$containerWorkdir',
+      '-w',
+      containerWorkdir,
       image,
-      'sleep', 'infinity',
+      'sleep',
+      'infinity',
     ]);
   }
 
@@ -100,8 +107,8 @@ class DockerEnvironment implements BuildEnvironment {
   Future<ProcessResult> stopContainer() =>
       Process.run('docker', <String>['stop', containerName]);
 
-  Future<ProcessResult> removeContainer() => Process.run(
-      'docker', <String>['rm', '-f', containerName]);
+  Future<ProcessResult> removeContainer() =>
+      Process.run('docker', <String>['rm', '-f', containerName]);
 
   Future<ProcessResult> rebuild() async {
     await removeContainer();
@@ -110,9 +117,8 @@ class DockerEnvironment implements BuildEnvironment {
   }
 
   Future<String> logs({int tail = 200}) async {
-    final ProcessResult r = await Process.run('docker', <String>[
-      'logs', '--tail', tail.toString(), containerName
-    ]);
+    final ProcessResult r = await Process.run(
+        'docker', <String>['logs', '--tail', tail.toString(), containerName]);
     return r.stdout.toString();
   }
 
@@ -135,14 +141,18 @@ class DockerEnvironment implements BuildEnvironment {
     final Stopwatch sw = Stopwatch()..start();
     _shell = ProcessTerminalShell();
     final List<String> dockerArgs = <String>[
-      'exec', '-i', containerName, 'bash', '-lc', command
+      'exec',
+      '-i',
+      containerName,
+      'bash',
+      '-lc',
+      command
     ];
-    await _shell!.start('docker', args: dockerArgs,
-        workingDirectory: workingDirectory);
+    await _shell!
+        .start('docker', args: dockerArgs, workingDirectory: workingDirectory);
     final TerminalResult result = await _shell!.wait();
     sw.stop();
-    return BuildResult.fromTerminal(result,
-        mode: mode, elapsed: sw.elapsed);
+    return BuildResult.fromTerminal(result, mode: mode, elapsed: sw.elapsed);
   }
 
   @override

@@ -27,18 +27,24 @@ class PluginManifest {
   });
 
   factory PluginManifest.parse(String jsonText) {
-    final Map<String, dynamic> m =
-        jsonDecode(jsonText) as Map<String, dynamic>;
+    final Map<String, dynamic> m = jsonDecode(jsonText) as Map<String, dynamic>;
     final List<String> requiredFields = <String>[
-      'id', 'name', 'version', 'api_version', 'entry',
-      'min_host_version', 'permissions', 'description',
+      'id',
+      'name',
+      'version',
+      'api_version',
+      'entry',
+      'min_host_version',
+      'permissions',
+      'description',
     ];
     for (final String f in requiredFields) {
       if (!m.containsKey(f)) {
         throw FormatException('manifest 缺少必填字段: $f');
       }
     }
-    final List<dynamic> perms = (m['permissions'] as List<dynamic>?) ?? <dynamic>[];
+    final List<dynamic> perms =
+        (m['permissions'] as List<dynamic>?) ?? <dynamic>[];
     final List<Permission> parsed = <Permission>[];
     for (final dynamic p in perms) {
       final Permission? perm = PermissionName.fromWire(p.toString());

@@ -41,8 +41,7 @@ class TerminalPanel extends StatelessWidget {
                 const Spacer(),
                 Text(
                   '${entries.length} 条',
-                  style:
-                      const TextStyle(fontSize: 10.5, color: AppColors.ink4),
+                  style: const TextStyle(fontSize: 10.5, color: AppColors.ink4),
                 ),
               ],
             ),
@@ -65,7 +64,8 @@ class TerminalPanel extends StatelessWidget {
                           : e.level == core.LogLevel.warn
                               ? AppColors.warn
                               : AppColors.ink3;
-                      final String t = '${e.time.hour.toString().padLeft(2, '0')}:'
+                      final String t =
+                          '${e.time.hour.toString().padLeft(2, '0')}:'
                           '${e.time.minute.toString().padLeft(2, '0')}:'
                           '${e.time.second.toString().padLeft(2, '0')}';
                       return Padding(

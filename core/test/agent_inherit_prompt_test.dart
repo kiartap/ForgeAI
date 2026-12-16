@@ -1,8 +1,8 @@
 /// 动态子 Agent 上下文继承 / 总结继承 + 插件提示词钩子 测试。
 
-
 @Timeout(Duration(seconds: 120))
 library;
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,10 +28,13 @@ void main() {
         hasPermission: (String pid, String perm) =>
             perm == 'prompt' && granted.contains(pid),
         callPlugin: (String pid, String method, Object? params) async {
-          final Map<String, dynamic> p = Map<String, dynamic>.from(params as Map);
+          final Map<String, dynamic> p =
+              Map<String, dynamic>.from(params as Map);
           calls.add(<String, dynamic>{'pid': pid, ...p});
-          if (pid == 'com.a' && p['hook'] == 'a1') return <String, dynamic>{'append': 'A1'};
-          if (pid == 'com.a' && p['hook'] == 'a2') return <String, dynamic>{'prepend': 'A2'};
+          if (pid == 'com.a' && p['hook'] == 'a1')
+            return <String, dynamic>{'append': 'A1'};
+          if (pid == 'com.a' && p['hook'] == 'a2')
+            return <String, dynamic>{'prepend': 'A2'};
           return <String, dynamic>{'prompt': 'REPLACED'};
         },
       );
@@ -43,8 +46,10 @@ void main() {
       expect(() => hooks.register(pluginId: 'com.a', name: 'x', stage: 'bad'),
           throwsArgumentError);
 
-      hooks.register(pluginId: 'com.a', name: 'a2', stage: 'system', priority: 20);
-      hooks.register(pluginId: 'com.a', name: 'a1', stage: 'system', priority: 10);
+      hooks.register(
+          pluginId: 'com.a', name: 'a2', stage: 'system', priority: 20);
+      hooks.register(
+          pluginId: 'com.a', name: 'a1', stage: 'system', priority: 10);
       hooks.register(pluginId: 'com.a', name: 'u1', stage: 'user', priority: 1);
 
       final String out = await hooks.apply('system', 'BASE',
@@ -145,8 +150,7 @@ void main() {
 
   group('插件提示词钩子真实进程 E2E', () {
     test('插件通过 prompt.register 钩子改写宿主的系统提示词', () async {
-      final String repoRoot =
-          Directory.current.parent.path;
+      final String repoRoot = Directory.current.parent.path;
       final PluginManager mgr = PluginManager();
       mgr.install(jsonEncode(<String, dynamic>{
         'id': 'com.forgeai.example',
@@ -184,12 +188,12 @@ void main() {
         pluginRoot: '$repoRoot/plugins/example-plugin',
         host: host,
       );
-      final PluginLoadResult loaded =
-          await runner.load('com.forgeai.example', '$repoRoot/plugins/example-plugin/main.dart',
-              timeout: const Duration(seconds: 60));
+      final PluginLoadResult loaded = await runner.load(
+          'com.forgeai.example', '$repoRoot/plugins/example-plugin/main.dart',
+          timeout: const Duration(seconds: 60));
       expect(loaded.ok, isTrue, reason: '${loaded.error}');
-      final bool registered =
-          await _waitFor(() => hooks.all.any((PromptHook h) => h.name == 'example-concise'));
+      final bool registered = await _waitFor(
+          () => hooks.all.any((PromptHook h) => h.name == 'example-concise'));
       expect(registered, isTrue, reason: '插件未成功注册提示词钩子');
       final String out = await hooks.apply('system', 'BASE PROMPT',
           context: <String, dynamic>{'agent_id': 'sub-code', 'role': 'code'});

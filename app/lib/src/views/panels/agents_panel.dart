@@ -40,8 +40,7 @@ class AgentsPanel extends StatelessWidget {
               child: Checkbox(
                 value: state.persistAgentContext,
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                onChanged: (bool? v) =>
-                    state.setPersistAgentContext(v ?? true),
+                onChanged: (bool? v) => state.setPersistAgentContext(v ?? true),
               ),
             ),
             const SizedBox(width: 4),
@@ -138,7 +137,8 @@ class AgentsPanel extends StatelessWidget {
                   IconButton(
                     tooltip: '编辑子 Agent',
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
                     icon: const Icon(Icons.edit_outlined,
                         size: 15, color: AppColors.ink4),
                     onPressed: () =>
@@ -148,14 +148,15 @@ class AgentsPanel extends StatelessWidget {
                   IconButton(
                     tooltip: '删除子 Agent',
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 28),
                     icon: const Icon(Icons.close_rounded,
                         size: 16, color: AppColors.ink4),
                     onPressed: () async {
                       final String? err = await state.deleteSubAgent(a.id);
                       if (err != null && context.mounted) {
-                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(content: Text(err)));
+                        ScaffoldMessenger.maybeOf(context)
+                            ?.showSnackBar(SnackBar(content: Text(err)));
                       }
                     },
                   ),
@@ -211,7 +212,8 @@ class AgentsPanel extends StatelessWidget {
                             icon: const Icon(Icons.expand_more_rounded,
                                 size: 17, color: AppColors.ink3),
                             items: agents
-                                .map((core.SubAgent a) => DropdownMenuItem<String>(
+                                .map((core.SubAgent a) =>
+                                    DropdownMenuItem<String>(
                                       value: a.id,
                                       child: Text(a.id,
                                           style: const TextStyle(fontSize: 12)),
@@ -281,8 +283,8 @@ class _HooksDebugCard extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: 4),
                   child: Text(
                     '${h['plugin_id']} / ${h['name']} · 阶段 ${h['stage']} · 优先级 ${h['priority']}',
-                    style: const TextStyle(
-                        fontSize: 10.5, color: AppColors.ink2),
+                    style:
+                        const TextStyle(fontSize: 10.5, color: AppColors.ink2),
                   ),
                 )),
           const SizedBox(height: 8),
@@ -313,9 +315,8 @@ class _HooksDebugCard extends StatelessWidget {
                       '${err.isNotEmpty ? ' · 错误: $err' : ''}',
                       style: TextStyle(
                         fontSize: 10,
-                        color: err.isNotEmpty
-                            ? Colors.redAccent
-                            : AppColors.ink3,
+                        color:
+                            err.isNotEmpty ? Colors.redAccent : AppColors.ink3,
                       ),
                     ),
                     if (preview.isNotEmpty && t['changed'] == true)
@@ -350,7 +351,9 @@ Future<void> _showAgentDialog(BuildContext context, AppState state,
   String? inheritFrom = existing?.inheritFrom;
   String? error;
   final List<core.SubAgent> parents = state.subAgents;
-  if (editing && inheritFrom != null && !parents.any((core.SubAgent a) => a.id == inheritFrom)) {
+  if (editing &&
+      inheritFrom != null &&
+      !parents.any((core.SubAgent a) => a.id == inheritFrom)) {
     inheritFrom = null;
     inheritMode = 'none';
   }
@@ -389,7 +392,8 @@ Future<void> _showAgentDialog(BuildContext context, AppState state,
                   ),
                 ),
                 const SizedBox(height: 10),
-                const Text('角色', style: TextStyle(fontSize: 11.5, color: AppColors.ink3)),
+                const Text('角色',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.ink3)),
                 const SizedBox(height: 4),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -401,7 +405,8 @@ Future<void> _showAgentDialog(BuildContext context, AppState state,
                     child: DropdownButton<String>(
                       value: role,
                       isExpanded: true,
-                      style: const TextStyle(fontSize: 12.5, color: AppColors.ink),
+                      style:
+                          const TextStyle(fontSize: 12.5, color: AppColors.ink),
                       items: roles
                           .map((String r) => DropdownMenuItem<String>(
                               value: r, child: Text(r)))
@@ -438,85 +443,95 @@ Future<void> _showAgentDialog(BuildContext context, AppState state,
                   ),
                 ),
                 if (!editing) ...<Widget>[
-                const SizedBox(height: 12),
-                const Text('继承旧子 Agent 的上下文/总结',
-                    style: TextStyle(fontSize: 11.5, color: AppColors.ink3)),
-                const SizedBox(height: 4),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.lineStrong),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String?>(
-                            value: inheritFrom,
-                            isExpanded: true,
-                            hint: const Text('选择旧子 Agent',
-                                style: TextStyle(fontSize: 12, color: AppColors.ink4)),
-                            style: const TextStyle(fontSize: 12, color: AppColors.ink),
-                            items: parents
-                                .map((core.SubAgent a) => DropdownMenuItem<String?>(
-                                      value: a.id,
-                                      child: Text('${a.id} · ${a.role}'),
-                                    ))
-                                .toList(growable: false),
-                            onChanged: (String? v) => setSt(() {
-                              inheritFrom = v;
-                              if (v == null) inheritMode = 'none';
-                              if (v != null && inheritMode == 'none') {
-                                inheritMode = 'summary';
-                              }
-                            }),
+                  const SizedBox(height: 12),
+                  const Text('继承旧子 Agent 的上下文/总结',
+                      style: TextStyle(fontSize: 11.5, color: AppColors.ink3)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.lineStrong),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String?>(
+                              value: inheritFrom,
+                              isExpanded: true,
+                              hint: const Text('选择旧子 Agent',
+                                  style: TextStyle(
+                                      fontSize: 12, color: AppColors.ink4)),
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.ink),
+                              items: parents
+                                  .map((core.SubAgent a) =>
+                                      DropdownMenuItem<String?>(
+                                        value: a.id,
+                                        child: Text('${a.id} · ${a.role}'),
+                                      ))
+                                  .toList(growable: false),
+                              onChanged: (String? v) => setSt(() {
+                                inheritFrom = v;
+                                if (v == null) inheritMode = 'none';
+                                if (v != null && inheritMode == 'none') {
+                                  inheritMode = 'summary';
+                                }
+                              }),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.lineStrong),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: inheritMode,
-                            isExpanded: true,
-                            style: const TextStyle(fontSize: 12, color: AppColors.ink),
-                            items: const <DropdownMenuItem<String>>[
-                              DropdownMenuItem(value: 'none', child: Text('不继承')),
-                              DropdownMenuItem(value: 'summary', child: Text('仅继承总结')),
-                              DropdownMenuItem(value: 'full', child: Text('继承完整上下文')),
-                            ],
-                            onChanged: (String? v) => setSt(() {
-                              inheritMode = v ?? 'none';
-                              if (inheritMode != 'none' && inheritFrom == null && parents.isNotEmpty) {
-                                inheritFrom = parents.first.id;
-                              }
-                              if (inheritMode == 'none') inheritFrom = null;
-                            }),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.lineStrong),
+                          ),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              value: inheritMode,
+                              isExpanded: true,
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.ink),
+                              items: const <DropdownMenuItem<String>>[
+                                DropdownMenuItem(
+                                    value: 'none', child: Text('不继承')),
+                                DropdownMenuItem(
+                                    value: 'summary', child: Text('仅继承总结')),
+                                DropdownMenuItem(
+                                    value: 'full', child: Text('继承完整上下文')),
+                              ],
+                              onChanged: (String? v) => setSt(() {
+                                inheritMode = v ?? 'none';
+                                if (inheritMode != 'none' &&
+                                    inheritFrom == null &&
+                                    parents.isNotEmpty) {
+                                  inheritFrom = parents.first.id;
+                                }
+                                if (inheritMode == 'none') inheritFrom = null;
+                              }),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  '完整上下文：复制旧子 Agent 的全部对话/工具记忆；仅继承总结：只带旧子 Agent 的压缩总结，上下文更省。',
-                  style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
-                ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    '完整上下文：复制旧子 Agent 的全部对话/工具记忆；仅继承总结：只带旧子 Agent 的压缩总结，上下文更省。',
+                    style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
+                  ),
                 ],
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(error!,
-                        style: const TextStyle(fontSize: 11.5, color: Colors.redAccent)),
+                        style: const TextStyle(
+                            fontSize: 11.5, color: Colors.redAccent)),
                   ),
               ],
             ),
@@ -588,7 +603,9 @@ class _SmallBtn extends StatelessWidget {
         ),
         child: Text(label,
             style: const TextStyle(
-                fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white)),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.white)),
       ),
     );
   }

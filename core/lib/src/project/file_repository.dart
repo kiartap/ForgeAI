@@ -80,7 +80,8 @@ class FileRepository {
     String p = path;
     if (p == '~' || p.startsWith('~/')) {
       final String home = Platform.environment['HOME'] ??
-          Platform.environment['USERPROFILE'] ?? '';
+          Platform.environment['USERPROFILE'] ??
+          '';
       p = p == '~' ? home : '$home${p.substring(1)}';
     }
     p = p.replaceAll('\\', '/');
@@ -123,7 +124,8 @@ class FileRepository {
     String cur = prefix.isEmpty ? '/' : '$prefix/';
     for (final String seg in rest.split('/')) {
       if (seg.isEmpty) continue;
-      final String next = cur == '/' ? '/$seg' : (cur.endsWith('/') ? '$cur$seg' : '$cur/$seg');
+      final String next =
+          cur == '/' ? '/$seg' : (cur.endsWith('/') ? '$cur$seg' : '$cur/$seg');
       final Link link = Link(next);
       bool isLink = false;
       try {
@@ -170,7 +172,8 @@ class FileRepository {
   }
 
   List<FileSystemEntity> list([String rel = '']) {
-    final Directory dir = Directory(resolve(rel.isEmpty ? project.rootPath : rel));
+    final Directory dir =
+        Directory(resolve(rel.isEmpty ? project.rootPath : rel));
     if (!dir.existsSync()) return <FileSystemEntity>[];
     return dir.listSync(followLinks: false);
   }
@@ -225,7 +228,8 @@ class FileRepository {
     final List<String> hits = <String>[];
     final Directory root = Directory(resolve(project.rootPath));
     if (!root.existsSync()) return hits;
-    for (final FileSystemEntity e in root.listSync(recursive: true, followLinks: false)) {
+    for (final FileSystemEntity e
+        in root.listSync(recursive: true, followLinks: false)) {
       if (e is! File) continue;
       final String path = e.path.replaceAll('\\', '/');
       if (path.contains('/.git/')) continue;
@@ -237,7 +241,8 @@ class FileRepository {
       }
       final List<String> lines = content.split('\n');
       for (int i = 0; i < lines.length && hits.length < maxResults; i++) {
-        if (lines[i].contains(needle)) hits.add('$path:${i + 1}: ${lines[i].trim()}');
+        if (lines[i].contains(needle))
+          hits.add('$path:${i + 1}: ${lines[i].trim()}');
       }
       if (hits.length >= maxResults) break;
     }
@@ -251,7 +256,8 @@ class FileRepository {
     if (!ok) throw FileAccessException('批量替换未获确认');
     int count = 0;
     final Directory root = Directory(resolve(project.rootPath));
-    for (final FileSystemEntity e in root.listSync(recursive: true, followLinks: false)) {
+    for (final FileSystemEntity e
+        in root.listSync(recursive: true, followLinks: false)) {
       if (e is! File) continue;
       final String path = e.path.replaceAll('\\', '/');
       if (path.contains('/.git/')) continue;
@@ -269,5 +275,6 @@ class FileRepository {
     return count;
   }
 
-  String _safe(String path) => path.length > 80 ? '${path.substring(0, 80)}…' : path;
+  String _safe(String path) =>
+      path.length > 80 ? '${path.substring(0, 80)}…' : path;
 }

@@ -49,7 +49,8 @@ class _FilePanelState extends State<FilePanel> {
     _wasRemote = _s.isRemote;
     _loadTree();
     if (widget.initialPath != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _open(widget.initialPath!));
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _open(widget.initialPath!));
     }
   }
 
@@ -68,7 +69,8 @@ class _FilePanelState extends State<FilePanel> {
       _expanded.clear();
       _loadTree();
     }
-    if (widget.initialPath != null && widget.initialPath != oldWidget.initialPath) {
+    if (widget.initialPath != null &&
+        widget.initialPath != oldWidget.initialPath) {
       _open(widget.initialPath!);
       widget.onPathConsumed?.call();
     }
@@ -148,7 +150,8 @@ class _FilePanelState extends State<FilePanel> {
 
   /// 展开 path 的所有父目录并定位文件（文件树逐级显示）。
   Future<void> _reveal(String path) async {
-    final List<String> parts = path.split('/').where((String p) => p.isNotEmpty).toList();
+    final List<String> parts =
+        path.split('/').where((String p) => p.isNotEmpty).toList();
     if (parts.length <= 1) return;
     final List<String> dirs = <String>[];
     for (int i = 1; i < parts.length; i++) {
@@ -172,7 +175,8 @@ class _FilePanelState extends State<FilePanel> {
   }
 
   Future<void> _open(String path) async {
-    final String clean = path.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+    final String clean =
+        path.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
     if (clean.isEmpty) return;
     await _reveal(clean);
     try {
@@ -411,7 +415,8 @@ class _FilePanelState extends State<FilePanel> {
                             _editing = true;
                           })),
                 if (_selected != null) _MiniBtn(label: '差异', onTap: _showDiff),
-                if (_selected != null) _MiniBtn(label: '历史', onTap: _showHistory),
+                if (_selected != null)
+                  _MiniBtn(label: '历史', onTap: _showHistory),
                 if (_selected != null) _MiniBtn(label: '撤销', onTap: _undo),
               ]),
               const SizedBox(height: 8),
@@ -521,11 +526,14 @@ class _FilePanelState extends State<FilePanel> {
                 const SizedBox(height: 14),
                 _header('历史版本', const <Widget>[]),
                 const SizedBox(height: 6),
-                ..._history.asMap().entries.map((MapEntry<int, Map<String, dynamic>> e) {
+                ..._history
+                    .asMap()
+                    .entries
+                    .map((MapEntry<int, Map<String, dynamic>> e) {
                   return Container(
                     margin: const EdgeInsets.only(bottom: 5),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 7),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: AppColors.line),

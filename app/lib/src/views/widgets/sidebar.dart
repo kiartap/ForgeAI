@@ -37,7 +37,8 @@ class Sidebar extends StatelessWidget {
             .isEmpty
         ? '新会话'
         : state.turns
-            .firstWhere((ChatTurn t) => t.role == 'user' && t.text.trim().isNotEmpty)
+            .firstWhere(
+                (ChatTurn t) => t.role == 'user' && t.text.trim().isNotEmpty)
             .text
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
@@ -69,7 +70,8 @@ class Sidebar extends StatelessWidget {
                   children: <Widget>[
                     if (!collapsed) const _SectionLabel('工作台'),
                     _navItem('files', Icons.folder_outlined, '文件与代码'),
-                    _navItem('plan', Icons.format_list_bulleted_rounded, '计划与改动',
+                    _navItem(
+                        'plan', Icons.format_list_bulleted_rounded, '计划与改动',
                         badge: state.lastPlan != null
                             ? '${((state.lastPlan!['tasks'] as List?) ?? <dynamic>[]).length}'
                             : null),
@@ -113,7 +115,8 @@ class Sidebar extends StatelessWidget {
               ),
               Container(
                 decoration: const BoxDecoration(
-                  border: Border(top: BorderSide(color: AppColors.line, width: 0.6)),
+                  border: Border(
+                      top: BorderSide(color: AppColors.line, width: 0.6)),
                 ),
                 padding: const EdgeInsets.only(top: 6),
                 child: Column(
@@ -147,9 +150,7 @@ class Sidebar extends StatelessWidget {
                             const SizedBox(width: 7),
                             Expanded(
                               child: Text(
-                                state.isRemote
-                                    ? state.remoteUrl
-                                    : '本地工作区',
+                                state.isRemote ? state.remoteUrl : '本地工作区',
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                     fontSize: 11.5, color: AppColors.ink4),
@@ -217,7 +218,8 @@ class Sidebar extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.lineStrong, width: 0.7),
         boxShadow: const <BoxShadow>[
-          BoxShadow(color: Color(0x0A000000), blurRadius: 3, offset: Offset(0, 1)),
+          BoxShadow(
+              color: Color(0x0A000000), blurRadius: 3, offset: Offset(0, 1)),
         ],
       ),
       child: Row(
@@ -231,7 +233,9 @@ class Sidebar extends StatelessWidget {
             const Text(
               '新会话',
               style: TextStyle(
-                  fontSize: 13.5, fontWeight: FontWeight.w500, color: AppColors.ink),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.ink),
             ),
           ],
         ],
@@ -295,7 +299,8 @@ class Sidebar extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
           hoverColor: AppColors.bgHover,
           onTap: () => onOpenDock(tab),
-          child: SizedBox(width: collapsed ? 36 : double.infinity, child: inner),
+          child:
+              SizedBox(width: collapsed ? 36 : double.infinity, child: inner),
         ),
       ),
     );
@@ -322,7 +327,8 @@ class Sidebar extends StatelessWidget {
           ),
           child: Row(
             children: <Widget>[
-              Icon(icon, size: 15, color: active ? AppColors.ink : AppColors.ink3),
+              Icon(icon,
+                  size: 15, color: active ? AppColors.ink : AppColors.ink3),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -337,7 +343,8 @@ class Sidebar extends StatelessWidget {
               ),
               if (trailing != null)
                 Text(trailing,
-                    style: const TextStyle(fontSize: 11, color: AppColors.ink4)),
+                    style:
+                        const TextStyle(fontSize: 11, color: AppColors.ink4)),
             ],
           ),
         ),
@@ -394,7 +401,9 @@ class _SectionLabel extends StatelessWidget {
         child: Text(
           text,
           style: const TextStyle(
-              fontSize: 11.5, color: AppColors.ink4, fontWeight: FontWeight.w500),
+              fontSize: 11.5,
+              color: AppColors.ink4,
+              fontWeight: FontWeight.w500),
         ),
       ),
     );

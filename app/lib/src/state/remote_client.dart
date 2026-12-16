@@ -96,8 +96,7 @@ class RemoteClient {
     final Map<String, dynamic> r =
         await postJson('/api/login', <String, dynamic>{'token': token});
     if (r['ok'] != true || !hasSession) {
-      throw RemoteException(
-          (r['message'] ?? r['error'] ?? '登录失败').toString(),
+      throw RemoteException((r['message'] ?? r['error'] ?? '登录失败').toString(),
           status: (r['status'] as int?) ?? 401);
     }
   }
@@ -118,8 +117,8 @@ class RemoteClient {
   }
 
   Future<String> readFile(String path) async {
-    final Map<String, dynamic> r = await getJson('/api/files/read',
-        query: <String, String>{'path': path});
+    final Map<String, dynamic> r =
+        await getJson('/api/files/read', query: <String, String>{'path': path});
     if (r['ok'] != true) {
       throw RemoteException((r['message'] ?? r['error'] ?? '读取文件失败').toString(),
           status: r['status'] as int? ?? 0);
@@ -139,8 +138,8 @@ class RemoteClient {
       postJson('/api/confirm-file', <String, dynamic>{'confirm_token': token});
 
   Future<void> createFile(String path, [String content = '']) async {
-    final Map<String, dynamic> r = await postJson(
-        '/api/files/create', <String, dynamic>{'path': path, 'content': content});
+    final Map<String, dynamic> r = await postJson('/api/files/create',
+        <String, dynamic>{'path': path, 'content': content});
     if (r['ok'] != true) {
       throw RemoteException((r['message'] ?? r['error'] ?? '创建失败').toString(),
           status: r['status'] as int? ?? 0);
@@ -160,8 +159,8 @@ class RemoteClient {
       postJson('/api/files/undo', <String, dynamic>{'path': path});
 
   Future<List<Map<String, dynamic>>> diff(String before, String after) async {
-    final Map<String, dynamic> r =
-        await postJson('/api/files/diff', <String, dynamic>{'before': before, 'after': after});
+    final Map<String, dynamic> r = await postJson(
+        '/api/files/diff', <String, dynamic>{'before': before, 'after': after});
     return ((r['diff'] as List?) ?? <dynamic>[])
         .whereType<Map>()
         .map((Map e) => Map<String, dynamic>.from(e))
@@ -197,8 +196,8 @@ class RemoteClient {
       postJson('/api/agents', <String, dynamic>{'action': 'update', ...spec});
 
   Future<void> assignAgent(String role, String agentId) async {
-    final Map<String, dynamic> r = await postJson('/api/agents',
-        <String, dynamic>{'role': role, 'agent_id': agentId});
+    final Map<String, dynamic> r = await postJson(
+        '/api/agents', <String, dynamic>{'role': role, 'agent_id': agentId});
     if (r['ok'] != true) {
       throw RemoteException((r['message'] ?? r['error'] ?? '分配失败').toString(),
           status: r['status'] as int? ?? 0);
@@ -228,12 +227,11 @@ class RemoteClient {
   Future<Map<String, dynamic>> pluginAction(String action, String id) =>
       postJson('/api/plugins/$action', <String, dynamic>{'id': id});
 
-  Future<Map<String, dynamic>> installPlugin(String manifestJson) =>
-      postJson('/api/plugins/install',
-          <String, dynamic>{'manifest_json': manifestJson});
+  Future<Map<String, dynamic>> installPlugin(String manifestJson) => postJson(
+      '/api/plugins/install', <String, dynamic>{'manifest_json': manifestJson});
 
-  Future<Map<String, dynamic>> pluginLoad(String id, String entry) =>
-      postJson('/api/plugins/load', <String, dynamic>{'id': id, 'entry': entry});
+  Future<Map<String, dynamic>> pluginLoad(String id, String entry) => postJson(
+      '/api/plugins/load', <String, dynamic>{'id': id, 'entry': entry});
 
   Future<Map<String, dynamic>> pluginPermission(
           String id, List<String> grant) =>

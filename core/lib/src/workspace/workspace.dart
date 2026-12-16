@@ -23,7 +23,8 @@ class Workspace {
   final Logger logger;
 
   /// 危险操作确认回调：由宿主（Web/UI）注入。返回 true 表示用户已确认。
-  final Future<bool> Function(String path, String op, String detail)? requestConfirm;
+  final Future<bool> Function(String path, String op, String detail)?
+      requestConfirm;
 
   Workspace({
     required this.project,
@@ -32,7 +33,8 @@ class Workspace {
     this.requestConfirm,
   })  : repo = FileRepository(project: project, policy: policy, logger: logger),
         versions = VersionStore(
-            repo: FileRepository(project: project, policy: policy, logger: logger),
+            repo: FileRepository(
+                project: project, policy: policy, logger: logger),
             logger: logger),
         diff = DiffEngine();
 
@@ -40,7 +42,11 @@ class Workspace {
   Map<String, dynamic> createFile(String path, String content) {
     repo.create(path, content: content);
     logger.info('workspace', 'created $path');
-    return <String, dynamic>{'path': path, 'created': true, 'bytes': content.length};
+    return <String, dynamic>{
+      'path': path,
+      'created': true,
+      'bytes': content.length
+    };
   }
 
   /// 写文件：修改前快照；若覆盖已有文件需确认；返回差异。
@@ -54,7 +60,8 @@ class Workspace {
     final bool exists = File(abs).existsSync();
     final String before = exists ? repo.read(path) : '';
     if (exists && !confirmed) {
-      final Future<bool> Function(String, String, String)? confirm = requestConfirm;
+      final Future<bool> Function(String, String, String)? confirm =
+          requestConfirm;
       final bool ok = confirm == null
           ? false
           : await confirm(path, 'overwrite', '覆盖已有文件: $path');
@@ -72,7 +79,8 @@ class Workspace {
       'before': before,
       'after': content,
       'diff': changes
-          .map((DiffLine d) => <String, dynamic>{'type': d.type, 'text': d.text})
+          .map(
+              (DiffLine d) => <String, dynamic>{'type': d.type, 'text': d.text})
           .toList(),
     };
   }
@@ -85,7 +93,8 @@ class Workspace {
       throw FileAccessException('文件不存在: $path');
     }
     if (!confirmed) {
-      final Future<bool> Function(String, String, String)? confirm = requestConfirm;
+      final Future<bool> Function(String, String, String)? confirm =
+          requestConfirm;
       final bool ok = confirm == null
           ? false
           : await confirm(path, 'delete', '删除文件: $path');

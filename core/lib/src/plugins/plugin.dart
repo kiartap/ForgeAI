@@ -4,7 +4,16 @@
 import 'manifest.dart';
 import '../security/permission_policy.dart';
 
-enum PluginPhase { installed, validated, authorized, initialized, running, disabled, unloaded, crashed }
+enum PluginPhase {
+  installed,
+  validated,
+  authorized,
+  initialized,
+  running,
+  disabled,
+  unloaded,
+  crashed
+}
 
 class PluginState {
   final PluginManifest manifest;

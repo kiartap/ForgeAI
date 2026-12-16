@@ -18,11 +18,13 @@ class MarkdownView extends StatelessWidget {
   Widget build(BuildContext context) {
     final List<_Block> blocks = _parse(text);
     if (blocks.isEmpty) {
-      return SelectableText('…', style: TextStyle(fontSize: fontSize, color: color));
+      return SelectableText('…',
+          style: TextStyle(fontSize: fontSize, color: color));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: blocks.map((_Block b) => _buildBlock(b)).toList(growable: false),
+      children:
+          blocks.map((_Block b) => _buildBlock(b)).toList(growable: false),
     );
   }
 
@@ -53,13 +55,25 @@ class MarkdownView extends StatelessWidget {
     }
     if (b.blank) return const SizedBox(height: 6);
     final List<InlineSpan> spans = _inline(b.text,
-        baseSize: b.heading ? fontSize + (b.level == 1 ? 3 : b.level == 2 ? 1.5 : 0.5) : fontSize,
+        baseSize: b.heading
+            ? fontSize +
+                (b.level == 1
+                    ? 3
+                    : b.level == 2
+                        ? 1.5
+                        : 0.5)
+            : fontSize,
         baseColor: color,
         bold: b.heading || b.numbered == null && b.bullet ? false : b.heading);
     Widget line = SelectableText.rich(TextSpan(
       style: TextStyle(
         fontSize: b.heading
-            ? fontSize + (b.level == 1 ? 3 : b.level == 2 ? 1.5 : 0.5)
+            ? fontSize +
+                (b.level == 1
+                    ? 3
+                    : b.level == 2
+                        ? 1.5
+                        : 0.5)
             : fontSize,
         height: 1.62,
         color: color,
@@ -81,7 +95,8 @@ class MarkdownView extends StatelessWidget {
                   fontSize: fontSize,
                   height: 1.62,
                   color: AppColors.ink3,
-                  fontWeight: b.numbered != null ? FontWeight.w600 : FontWeight.w700,
+                  fontWeight:
+                      b.numbered != null ? FontWeight.w600 : FontWeight.w700,
                 ),
               ),
             ),
@@ -103,6 +118,7 @@ class MarkdownView extends StatelessWidget {
         para.clear();
       }
     }
+
     bool inCode = false;
     final StringBuffer code = StringBuffer();
     bool firstCodeLine = true;
@@ -110,7 +126,8 @@ class MarkdownView extends StatelessWidget {
       final String t = raw.trimRight();
       if (t.trimLeft().startsWith('```')) {
         if (inCode) {
-          out.add(_Block(code: code.toString().replaceFirst(RegExp(r'\n$'), '')));
+          out.add(
+              _Block(code: code.toString().replaceFirst(RegExp(r'\n$'), '')));
           code.clear();
           inCode = false;
           firstCodeLine = true;
@@ -137,7 +154,8 @@ class MarkdownView extends StatelessWidget {
       final RegExpMatch? h = RegExp(r'^(#{1,4})\s+(.*)$').firstMatch(trim);
       if (h != null) {
         flushPara();
-        out.add(_Block(text: h.group(2)!, heading: true, level: h.group(1)!.length));
+        out.add(_Block(
+            text: h.group(2)!, heading: true, level: h.group(1)!.length));
         continue;
       }
       final RegExpMatch? bullet = RegExp(r'^[-*•]\s+(.*)$').firstMatch(trim);
@@ -146,10 +164,12 @@ class MarkdownView extends StatelessWidget {
         out.add(_Block(text: bullet.group(1)!, bullet: true));
         continue;
       }
-      final RegExpMatch? num = RegExp(r'^(\d{1,3})[.、)]\s+(.*)$').firstMatch(trim);
+      final RegExpMatch? num =
+          RegExp(r'^(\d{1,3})[.、)]\s+(.*)$').firstMatch(trim);
       if (num != null) {
         flushPara();
-        out.add(_Block(text: num.group(2)!, numbered: int.parse(num.group(1)!)));
+        out.add(
+            _Block(text: num.group(2)!, numbered: int.parse(num.group(1)!)));
         continue;
       }
       if (para.isNotEmpty) para.write('\n');

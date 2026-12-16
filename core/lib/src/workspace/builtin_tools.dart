@@ -49,9 +49,8 @@ void registerBuiltinTools(
     handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
       require(Permission.read);
       final String rel = (args['path'] as String?) ?? '';
-      final List<Map<String, dynamic>> items = workspace.repo
-          .list(rel)
-          .map((FileSystemEntity e) {
+      final List<Map<String, dynamic>> items =
+          workspace.repo.list(rel).map((FileSystemEntity e) {
         final String name = e.path.replaceAll('\\', '/').split('/').last;
         return <String, dynamic>{
           'name': name,
@@ -94,7 +93,10 @@ void registerBuiltinTools(
       'type': 'object',
       'properties': <String, dynamic>{
         'query': <String, dynamic>{'type': 'string', 'description': '要搜索的文本'},
-        'max_results': <String, dynamic>{'type': 'integer', 'description': '最多返回条数'},
+        'max_results': <String, dynamic>{
+          'type': 'integer',
+          'description': '最多返回条数'
+        },
       },
       'required': <String>['query'],
     },
@@ -111,12 +113,20 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'fs.create',
-    description: '在项目内新建文件并写入完整内容。文件已存在时会失败，请改用 fs.write。',
+    description: '在项目内新建文件并写入完整内容。文件已存在时会失败，请改用 fs.write。'
+        '必须同时传 path（项目内相对路径）与 content；只传 content 会直接报错。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
-        'path': <String, dynamic>{'type': 'string'},
-        'content': <String, dynamic>{'type': 'string'},
+        'path': <String, dynamic>{
+          'type': 'string',
+          'description': '项目内相对路径，必填，例如 lib/main.dart',
+          'example': 'lib/main.dart',
+        },
+        'content': <String, dynamic>{
+          'type': 'string',
+          'description': '文件完整内容，必填',
+        },
       },
       'required': <String>['path', 'content'],
     },
@@ -129,12 +139,20 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'fs.write',
-    description: '写入或覆盖项目内的文件（修改前自动生成版本快照，可撤销）。',
+    description: '写入或覆盖项目内的文件（修改前自动生成版本快照，可撤销）。'
+        '必须同时传 path（项目内相对路径）与 content；只传 content 会直接报错。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
-        'path': <String, dynamic>{'type': 'string'},
-        'content': <String, dynamic>{'type': 'string', 'description': '完整文件内容'},
+        'path': <String, dynamic>{
+          'type': 'string',
+          'description': '项目内相对路径，必填，例如 lib/main.dart',
+          'example': 'lib/main.dart',
+        },
+        'content': <String, dynamic>{
+          'type': 'string',
+          'description': '完整文件内容，必填',
+        },
       },
       'required': <String>['path', 'content'],
     },
@@ -202,7 +220,8 @@ void registerBuiltinTools(
       final int timeoutSec =
           ((args['timeout_seconds'] as num?)?.toInt() ?? 60).clamp(1, 600);
       if (confirmTerminal != null) {
-        final bool ok = await confirmTerminal(command, 'agent terminal command');
+        final bool ok =
+            await confirmTerminal(command, 'agent terminal command');
         if (!ok) throw StateError('terminal command not confirmed');
       }
       return runShellCommand(
@@ -263,8 +282,8 @@ Future<Map<String, dynamic>> runShellCommand(
     } on TimeoutException {
       timedOut = true;
       killProc();
-      exitCode = await proc.exitCode.timeout(const Duration(seconds: 2),
-          onTimeout: () => -1);
+      exitCode = await proc.exitCode
+          .timeout(const Duration(seconds: 2), onTimeout: () => -1);
     }
     await Future.wait<void>(<Future<void>>[outDone, errDone])
         .timeout(const Duration(seconds: 2), onTimeout: () => <void>[]);
@@ -302,8 +321,11 @@ Future<Map<String, dynamic>> runShellCommand(
 
 String _requireString(Map<String, dynamic> args, String key) {
   final Object? v = args[key];
-  if (v == null || v.toString().isEmpty) {
-    throw ArgumentError('缺少参数: $key');
+  if (v == null || v.toString().trim().isEmpty) {
+    final String got =
+        args.keys.isEmpty ? '无参数' : '已收到 ${args.keys.join(', ')}';
+    throw ArgumentError('缺少必填参数 "$key"（$got）。请带上 "$key" 重新调用本工具，'
+        '参数必须是对象，不要只给 content。');
   }
-  return v.toString();
+  return v.toString().trim();
 }

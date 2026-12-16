@@ -12,7 +12,8 @@ class ProjectManager {
 
   ProjectManager({required this.logger});
 
-  Project create({required String id, required String name, required String rootPath}) {
+  Project create(
+      {required String id, required String name, required String rootPath}) {
     final Directory dir = Directory(rootPath);
     if (!dir.existsSync()) dir.createSync(recursive: true);
     final Project p = Project(id: id, name: name, rootPath: rootPath);
@@ -46,8 +47,7 @@ class ProjectManager {
     if (p != null) p.savedAt = DateTime.now();
   }
 
-  Project? get active =>
-      _activeId == null ? null : _projects[_activeId];
+  Project? get active => _activeId == null ? null : _projects[_activeId];
 
   List<Project> get all => _projects.values.toList(growable: false);
 }

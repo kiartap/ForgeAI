@@ -44,8 +44,8 @@ class RpcMessage {
     return RpcMessage._(type: RpcMessageType.result, id: id, result: result);
   }
 
-  factory RpcMessage.errorResponse(
-      Object? id, int code, String message, [Object? data]) {
+  factory RpcMessage.errorResponse(Object? id, int code, String message,
+      [Object? data]) {
     return RpcMessage._(
       type: RpcMessageType.error,
       id: id,

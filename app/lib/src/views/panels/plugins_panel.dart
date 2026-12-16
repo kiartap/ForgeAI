@@ -72,7 +72,8 @@ class _PluginsPanelState extends State<PluginsPanel> {
                                 fontSize: 11, color: AppColors.ink3)),
                       ],
                     ),
-                    if (((p['permissions'] as List?) ?? <dynamic>[]).isNotEmpty) ...<Widget>[
+                    if (((p['permissions'] as List?) ?? <dynamic>[])
+                        .isNotEmpty) ...<Widget>[
                       const SizedBox(height: 5),
                       Text(
                         ((p['permissions'] as List?) ?? <dynamic>[])
@@ -164,7 +165,8 @@ class _PluginsPanelState extends State<PluginsPanel> {
             ElevatedButton(
               onPressed: _install,
               style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 minimumSize: Size.zero,
                 textStyle: const TextStyle(fontSize: 12),
               ),
@@ -215,8 +217,8 @@ class _PluginsPanelState extends State<PluginsPanel> {
                       t.description,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 11, color: AppColors.ink3),
+                      style:
+                          const TextStyle(fontSize: 11, color: AppColors.ink3),
                     ),
                   ),
                   const SizedBox(width: 6),

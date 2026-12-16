@@ -82,14 +82,16 @@ class ChatMessage {
       'content': content,
     };
     if (toolCalls != null && toolCalls!.isNotEmpty) {
-      m['tool_calls'] = toolCalls!.map((ToolCall t) => <String, dynamic>{
-            'id': t.id,
-            'type': 'function',
-            'function': <String, dynamic>{
-              'name': t.name,
-              'arguments': jsonEncode(t.arguments),
-            },
-          }).toList();
+      m['tool_calls'] = toolCalls!
+          .map((ToolCall t) => <String, dynamic>{
+                'id': t.id,
+                'type': 'function',
+                'function': <String, dynamic>{
+                  'name': t.name,
+                  'arguments': jsonEncode(t.arguments),
+                },
+              })
+          .toList();
     }
     if (toolCallId != null) m['tool_call_id'] = toolCallId;
     return m;
@@ -165,12 +167,38 @@ String _extractReasoning(Map<dynamic, dynamic> msg) {
   if (r is List) {
     final StringBuffer sb = StringBuffer();
     for (final Object? part in r) {
-      if (part is Map && part['text'] != null) sb.write(part['text']);
+      if (part is Map && part['text'] != null)
+        sb.write(part['text']);
       else if (part is String) sb.write(part);
     }
     return sb.toString();
   }
   return r.toString();
+}
+
+/// 流式分片里的思考增量（兼容 reasoning_content / reasoning / 数组分段）。
+String _deltaReasoning(Map<dynamic, dynamic> delta) {
+  final Object? r = delta['reasoning_content'] ?? delta['reasoning'];
+  if (r == null) return '';
+  if (r is String) return r;
+  if (r is Map) return (r['text'] ?? r['content'] ?? '').toString();
+  if (r is List) {
+    final StringBuffer sb = StringBuffer();
+    for (final Object? part in r) {
+      if (part is Map && part['text'] != null)
+        sb.write(part['text']);
+      else if (part is String) sb.write(part);
+    }
+    return sb.toString();
+  }
+  return r.toString();
+}
+
+/// 流式 tool_calls 的分段累积器。
+class _ToolCallDraft {
+  String id = '';
+  String name = '';
+  final StringBuffer arguments = StringBuffer();
 }
 
 class StreamChunk {
@@ -216,14 +244,17 @@ List<String> extractReasoningEfforts(Object? node) {
             for (final Object? e in val) {
               if (e is String && e.trim().isNotEmpty) out.add(e.trim());
               if (e is Map) {
-                final Object? id = e['id'] ?? e['value'] ?? e['name'] ?? e['level'];
+                final Object? id =
+                    e['id'] ?? e['value'] ?? e['name'] ?? e['level'];
                 if (id != null && id.toString().trim().isNotEmpty) {
                   out.add(id.toString().trim());
                 }
               }
             }
           } else if (val is String && val.trim().isNotEmpty) {
-            out.addAll(val.split(RegExp(r'[,，\s]+')).where((String s) => s.isNotEmpty));
+            out.addAll(val
+                .split(RegExp(r'[,，\s]+'))
+                .where((String s) => s.isNotEmpty));
           }
         }
         walk(val, ks);
@@ -260,8 +291,7 @@ class ModelClient {
     return key;
   }
 
-  Map<String, String> _headers(ModelConfig cfg, String key) =>
-      <String, String>{
+  Map<String, String> _headers(ModelConfig cfg, String key) => <String, String>{
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $key',
       };
@@ -307,8 +337,7 @@ class ModelClient {
       final HttpClientRequest req =
           await client.getUrl(_endpoint(cfg, '/models')).timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final HttpClientResponse res =
-          await req.close().timeout(cfg.timeout);
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       final String body =
           await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
@@ -317,7 +346,8 @@ class ModelClient {
       }
       final Map<String, dynamic> json =
           jsonDecode(body) as Map<String, dynamic>;
-      final List<dynamic> data = (json['data'] as List<dynamic>?) ?? <dynamic>[];
+      final List<dynamic> data =
+          (json['data'] as List<dynamic>?) ?? <dynamic>[];
       return data
           .map((dynamic e) =>
               (e is Map && e['id'] is String) ? e['id'] as String : '')
@@ -351,8 +381,7 @@ class ModelClient {
       final HttpClientRequest req =
           await client.getUrl(_endpoint(cfg, '/models')).timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final HttpClientResponse res =
-          await req.close().timeout(cfg.timeout);
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       final String body =
           await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
@@ -361,15 +390,20 @@ class ModelClient {
       }
       final Map<String, dynamic> json =
           jsonDecode(body) as Map<String, dynamic>;
-      final List<dynamic> data = (json['data'] as List<dynamic>?) ?? <dynamic>[];
-      return data.whereType<Map>().map((Map raw) {
-        final String id = (raw['id'] ?? raw['model'] ?? '').toString();
-        return RemoteModelInfo(
-          id: id,
-          reasoningEfforts: extractReasoningEfforts(raw),
-          raw: Map<String, dynamic>.from(raw),
-        );
-      }).where((RemoteModelInfo m) => m.id.isNotEmpty).toList();
+      final List<dynamic> data =
+          (json['data'] as List<dynamic>?) ?? <dynamic>[];
+      return data
+          .whereType<Map>()
+          .map((Map raw) {
+            final String id = (raw['id'] ?? raw['model'] ?? '').toString();
+            return RemoteModelInfo(
+              id: id,
+              reasoningEfforts: extractReasoningEfforts(raw),
+              raw: Map<String, dynamic>.from(raw),
+            );
+          })
+          .where((RemoteModelInfo m) => m.id.isNotEmpty)
+          .toList();
     } finally {
       cancel?.removeOnCancel(onCancel);
       client.close();
@@ -392,7 +426,8 @@ class ModelClient {
       if (prompt.isNotEmpty) ChatMessage('user', prompt),
     ];
     if (onDelta != null) {
-      return _completeStreaming(cfg, messages, cancel: cancel, onDelta: onDelta);
+      return _completeStreaming(cfg, messages,
+          cancel: cancel, onDelta: onDelta);
     }
     return _withRetry<String>(cfg, cancel, () async {
       return _completeOnce(cfg, messages, cancel: cancel);
@@ -450,6 +485,232 @@ class ModelClient {
     });
   }
 
+  /// 带工具定义的流式补全：思考与正文逐块回调，tool_calls 增量按 index 拼接
+  /// 后统一返回。界面因此能在子 Agent 执行过程中看到逐字思考与输出。
+  ///
+  /// 已回调过增量后不再重试，避免重复文本。
+  Future<CompletionResult> completeWithToolsStreaming(
+    ModelConfig cfg,
+    String prompt, {
+    List<ChatMessage>? history,
+    String? systemPrompt,
+    List<Map<String, dynamic>>? tools,
+    CancelToken? cancel,
+    void Function(String delta)? onContent,
+    void Function(String delta)? onReasoning,
+  }) async {
+    final List<ChatMessage> messages = <ChatMessage>[
+      if (systemPrompt != null && systemPrompt.isNotEmpty)
+        ChatMessage('system', systemPrompt),
+      ...?history,
+      if (prompt.isNotEmpty) ChatMessage('user', prompt),
+    ];
+    int attempt = 0;
+    Object? lastError;
+    bool emitted = false;
+    while (attempt <= cfg.maxRetries) {
+      cancel?.throwIfCancelled();
+      try {
+        return await _streamToolsOnce(
+          cfg,
+          messages,
+          tools,
+          cancel: cancel,
+          onContent: (String d) {
+            emitted = true;
+            onContent?.call(d);
+          },
+          onReasoning: (String d) {
+            emitted = true;
+            onReasoning?.call(d);
+          },
+        );
+      } catch (e) {
+        lastError = e;
+        if (emitted || cancel?.isCancelled == true || !_retryable(e)) {
+          if (cancel?.isCancelled ?? false)
+            throw ModelCallException.cancelled();
+          if (e is ModelCallException) rethrow;
+          throw ModelCallException('流式请求失败: $e');
+        }
+        attempt += 1;
+        if (attempt > cfg.maxRetries) break;
+        logger.warn('model',
+            'stream tools failed (attempt $attempt/${cfg.maxRetries}): ${Logger.redact(e.toString())}');
+      }
+    }
+    throw ModelCallException('补全失败（重试 ${cfg.maxRetries} 次）: $lastError');
+  }
+
+  Future<CompletionResult> _streamToolsOnce(
+    ModelConfig cfg,
+    List<ChatMessage> messages,
+    List<Map<String, dynamic>>? tools, {
+    CancelToken? cancel,
+    required void Function(String delta) onContent,
+    required void Function(String delta) onReasoning,
+  }) async {
+    cancel?.throwIfCancelled();
+    final String key = await _apiKey(cfg);
+    final HttpClient client = _client(cfg);
+    HttpClientRequest? req;
+    void onCancel() {
+      try {
+        req?.abort(ModelCallException.cancelled());
+      } catch (_) {}
+      client.close(force: true);
+    }
+
+    cancel?.onCancel(onCancel);
+    try {
+      req = await client
+          .postUrl(_endpoint(cfg, '/chat/completions'))
+          .timeout(cfg.timeout);
+      _headers(cfg, key).forEach(req.headers.set);
+      final Map<String, dynamic> payload = <String, dynamic>{
+        'model': cfg.modelId,
+        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
+        'temperature': cfg.temperature,
+        'max_tokens': cfg.maxTokens,
+        'stream': true,
+      };
+      _applyThinkingOptions(payload, cfg);
+      if (tools != null && tools.isNotEmpty) payload['tools'] = tools;
+      req.add(utf8.encode(jsonEncode(payload)));
+      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
+      if (res.statusCode != 200) {
+        final String body =
+            await utf8.decoder.bind(res).join().timeout(cfg.timeout);
+        throw ModelCallException(
+            'HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+            statusCode: res.statusCode);
+      }
+      // 少数网关/反代不理会 stream:true，直接回整包 JSON：此时按非流式解析，
+      // 一次性回调全文，避免整轮变空。
+      final String mime = res.headers.contentType?.mimeType ?? '';
+      if (!mime.contains('event-stream')) {
+        final String body =
+            await utf8.decoder.bind(res).join().timeout(cfg.timeout);
+        final Map<String, dynamic> json =
+            jsonDecode(body) as Map<String, dynamic>;
+        final List<dynamic> choices =
+            (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+        if (choices.isEmpty) throw ModelCallException('响应无 choices');
+        final Object? firstChoice = choices.first;
+        final Map<dynamic, dynamic> msg =
+            (firstChoice is Map && firstChoice['message'] is Map)
+                ? firstChoice['message'] as Map
+                : <dynamic, dynamic>{};
+        final String text = (msg['content']?.toString()) ?? '';
+        final String reason = _extractReasoning(msg);
+        if (reason.isNotEmpty) onReasoning(reason);
+        if (text.isNotEmpty) onContent(text);
+        final List<ToolCall> calls = <ToolCall>[];
+        final Object? rawCalls = msg['tool_calls'];
+        if (rawCalls is List) {
+          for (final Object? c in rawCalls) {
+            if (c is Map) calls.add(ToolCall.fromJson(c));
+          }
+        }
+        return CompletionResult(text, calls, reasoning: reason);
+      }
+      final StringBuffer content = StringBuffer();
+      final StringBuffer reasoning = StringBuffer();
+      final Map<int, _ToolCallDraft> drafts = <int, _ToolCallDraft>{};
+      final Stream<String> lines = utf8.decoder
+          .bind(res)
+          .transform(const LineSplitter())
+          .timeout(cfg.timeout);
+      await for (final String line in lines) {
+        cancel?.throwIfCancelled();
+        if (!line.startsWith('data:')) continue;
+        final String data = line.substring(5).trim();
+        if (data == '[DONE]') break;
+        Map<String, dynamic> json;
+        try {
+          json = jsonDecode(data) as Map<String, dynamic>;
+        } catch (_) {
+          continue;
+        }
+        final List<dynamic> choices =
+            (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+        if (choices.isEmpty) continue;
+        final Object? first = choices.first;
+        if (first is! Map) continue;
+        final Object? rawDelta = first['delta'] ?? first['message'];
+        if (rawDelta is! Map) continue;
+        final String reasonDelta = _deltaReasoning(rawDelta);
+        if (reasonDelta.isNotEmpty) {
+          reasoning.write(reasonDelta);
+          onReasoning(reasonDelta);
+        }
+        final Object? piece = rawDelta['content'];
+        if (piece != null) {
+          final String text = piece is String ? piece : piece.toString();
+          if (text.isNotEmpty) {
+            content.write(text);
+            onContent(text);
+          }
+        }
+        final Object? rawCalls = rawDelta['tool_calls'];
+        if (rawCalls is List) {
+          for (final Object? item in rawCalls) {
+            if (item is! Map) continue;
+            final int index = (item['index'] as num?)?.toInt() ?? drafts.length;
+            final _ToolCallDraft draft =
+                drafts.putIfAbsent(index, () => _ToolCallDraft());
+            final String? id = item['id']?.toString();
+            if (id != null && id.isNotEmpty) draft.id = id;
+            final Object? fn = item['function'];
+            if (fn is Map) {
+              final String? name = fn['name']?.toString();
+              if (name != null && name.isNotEmpty) draft.name = name;
+              final Object? args = fn['arguments'];
+              if (args is String) draft.arguments.write(args);
+            } else if (item['name'] != null) {
+              draft.name = item['name'].toString();
+              final Object? args = item['arguments'];
+              if (args is String) draft.arguments.write(args);
+            }
+          }
+        }
+      }
+      final List<ToolCall> calls = <ToolCall>[];
+      final List<int> order = drafts.keys.toList()..sort();
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      for (int n = 0; n < order.length; n++) {
+        final _ToolCallDraft d = drafts[order[n]]!;
+        if (d.name.isEmpty) continue;
+        Map<String, dynamic> args = <String, dynamic>{};
+        final String raw = d.arguments.toString().trim();
+        if (raw.isNotEmpty) {
+          try {
+            final Object? decoded = jsonDecode(raw);
+            if (decoded is Map) args = Map<String, dynamic>.from(decoded);
+          } catch (_) {
+            // 参数不是合法 JSON 时留给工具层报错，保住正文与思考内容。
+          }
+        }
+        calls.add(ToolCall(
+          d.id.isEmpty ? 'call_${nowMs}_$n' : d.id,
+          d.name,
+          args,
+        ));
+      }
+      return CompletionResult(content.toString(), calls,
+          reasoning: reasoning.toString());
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+      if (e is ModelCallException) rethrow;
+      if (e is SocketException) throw ModelCallException('网络不可达: ${e.message}');
+      if (e is TimeoutException) throw ModelCallException('流式请求超时');
+      throw ModelCallException('流式请求失败: $e');
+    } finally {
+      cancel?.removeOnCancel(onCancel);
+      client.close();
+    }
+  }
+
   Future<CompletionResult> _completeWithToolsOnce(
     ModelConfig cfg,
     List<ChatMessage> messages,
@@ -487,15 +748,19 @@ class ModelClient {
       final String body =
           await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
-        throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+        throw ModelCallException(
+            'HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
       }
-      final Map<String, dynamic> json = jsonDecode(body) as Map<String, dynamic>;
-      final List<dynamic> choices = (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+      final Map<String, dynamic> json =
+          jsonDecode(body) as Map<String, dynamic>;
+      final List<dynamic> choices =
+          (json['choices'] as List<dynamic>?) ?? <dynamic>[];
       if (choices.isEmpty) throw ModelCallException('响应无 choices');
       final Map<String, dynamic> first = choices.first as Map<String, dynamic>;
-      final Map<dynamic, dynamic> msg =
-          (first['message'] is Map) ? first['message'] as Map : <dynamic, dynamic>{};
+      final Map<dynamic, dynamic> msg = (first['message'] is Map)
+          ? first['message'] as Map
+          : <dynamic, dynamic>{};
       final String text = (msg['content']?.toString()) ?? '';
       final String reasoning = _extractReasoning(msg);
       final List<ToolCall> calls = <ToolCall>[];
@@ -551,11 +816,14 @@ class ModelClient {
       final String body =
           await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
-        throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+        throw ModelCallException(
+            'HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
       }
-      final Map<String, dynamic> json = jsonDecode(body) as Map<String, dynamic>;
-      final List<dynamic> choices = (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+      final Map<String, dynamic> json =
+          jsonDecode(body) as Map<String, dynamic>;
+      final List<dynamic> choices =
+          (json['choices'] as List<dynamic>?) ?? <dynamic>[];
       if (choices.isEmpty) throw ModelCallException('响应无 choices');
       final Map<String, dynamic> first = choices.first as Map<String, dynamic>;
       final Object? content = (first['message'] as Map?)?['content'];
@@ -642,7 +910,8 @@ class ModelClient {
       if (res.statusCode != 200) {
         final String body =
             await utf8.decoder.bind(res).join().timeout(cfg.timeout);
-        throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
+        throw ModelCallException(
+            'HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
       }
       final Stream<String> lines = utf8.decoder
@@ -655,7 +924,8 @@ class ModelClient {
         final String data = line.substring(5).trim();
         if (data == '[DONE]') break;
         try {
-          final Map<String, dynamic> json = jsonDecode(data) as Map<String, dynamic>;
+          final Map<String, dynamic> json =
+              jsonDecode(data) as Map<String, dynamic>;
           final List<dynamic> choices =
               (json['choices'] as List<dynamic>?) ?? <dynamic>[];
           if (choices.isEmpty) continue;
@@ -698,7 +968,8 @@ class ModelClient {
       if (!controller.isClosed) controller.add(StreamChunk(delta, done));
     }
 
-    _streamInto(cfg, messages, cancel: cancel, onDelta: (String d) => emit(d, false))
+    _streamInto(cfg, messages,
+            cancel: cancel, onDelta: (String d) => emit(d, false))
         .then((_) => emit('', true))
         .catchError((Object e) {
       if (!controller.isClosed) controller.addError(e);

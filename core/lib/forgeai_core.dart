@@ -70,6 +70,7 @@ export 'src/workspace/builtin_tools.dart';
 
 // Runtime (cancellation / execution control)
 export 'src/runtime/cancellation.dart';
+export 'src/runtime/activity_merge.dart';
 
 // Tools & logging
 export 'src/tools/logger.dart';

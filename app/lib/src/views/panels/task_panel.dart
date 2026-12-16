@@ -128,8 +128,8 @@ class _StatePill extends StatelessWidget {
       ),
       child: Text(
         status,
-        style: TextStyle(
-            fontSize: 10.5, fontWeight: FontWeight.w600, color: fg),
+        style:
+            TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: fg),
       ),
     );
   }
@@ -160,7 +160,9 @@ class _ActionIcon extends StatelessWidget {
           child: Icon(
             icon,
             size: 16,
-            color: enabled ? AppColors.ink3 : AppColors.ink4.withValues(alpha: 0.4),
+            color: enabled
+                ? AppColors.ink3
+                : AppColors.ink4.withValues(alpha: 0.4),
           ),
         ),
       ),

@@ -10,8 +10,7 @@ import 'dart:io';
 import 'package:forgeai_core/forgeai_core.dart';
 import 'package:test/test.dart';
 
-String get _repoRoot =>
-    Directory.current.parent.path;
+String get _repoRoot => Directory.current.parent.path;
 
 Future<bool> _waitFor(bool Function() predicate,
     {Duration timeout = const Duration(seconds: 20)}) async {
@@ -62,7 +61,9 @@ void main() {
         description: '做点事',
         inputSchema: <String, dynamic>{
           'type': 'object',
-          'properties': <String, dynamic>{'x': <String, dynamic>{'type': 'string'}},
+          'properties': <String, dynamic>{
+            'x': <String, dynamic>{'type': 'string'}
+          },
         },
       );
       expect(reg.count, 1);
@@ -72,13 +73,15 @@ void main() {
       expect(reg.resolveName('do_thing'), 'do.thing');
       expect(reg.resolveName('do.thing'), 'do.thing');
 
-      final r = await reg.invoke(const ToolCall('c1', 'do.thing', <String, dynamic>{}));
+      final r = await reg
+          .invoke(const ToolCall('c1', 'do.thing', <String, dynamic>{}));
       expect(r.ok, isTrue);
       expect((r.value as Map)['echoed'], 'do.thing');
 
       expect(reg.unregister('plug', 'do.thing'), 1);
       expect(reg.count, 0);
-      final missing = await reg.invoke(const ToolCall('c2', 'do.thing', <String, dynamic>{}));
+      final missing = await reg
+          .invoke(const ToolCall('c2', 'do.thing', <String, dynamic>{}));
       expect(missing.ok, isFalse);
     });
 
@@ -146,7 +149,8 @@ void main() {
         );
       });
 
-      final models = ModelManager(secrets: SecretStoreRef(InMemorySecretStore(machineSeed: 'k')));
+      final models = ModelManager(
+          secrets: SecretStoreRef(InMemorySecretStore(machineSeed: 'k')));
       await models.configure(
         id: 'mock',
         baseUrl: 'http://${server.address.host}:${server.port}',
@@ -176,14 +180,16 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
 
       // 准备一个带内容的文件供 fs.peek 读取。
-      File('${dir.path}/sample.txt').writeAsStringSync('line one\nline two\nline three');
+      File('${dir.path}/sample.txt')
+          .writeAsStringSync('line one\nline two\nline three');
 
       final logger = Logger();
       final policy = PermissionPolicy(confirm: (path, op) => true)
         ..grant(Permission.read)
         ..grant(Permission.write);
       final project = Project(id: 'p', name: 'P', rootPath: dir.path);
-      final workspace = Workspace(project: project, policy: policy, logger: logger);
+      final workspace =
+          Workspace(project: project, policy: policy, logger: logger);
       final models = ModelManager();
       final mgr = _mgrWithManifest();
 
@@ -303,9 +309,11 @@ void main() {
         description: '统计 one two three 的词数',
         role: 'code',
       ));
-      expect(agentResult.ok, isTrue, reason: 'Agent 工具回路失败: ${agentResult.error}');
+      expect(agentResult.ok, isTrue,
+          reason: 'Agent 工具回路失败: ${agentResult.error}');
       expect(agentResult.output['model_output'], contains('3 个词'));
-      final toolTrace = (agentResult.output['tool_output'] as Map)['tools_used'] as List;
+      final toolTrace =
+          (agentResult.output['tool_output'] as Map)['tools_used'] as List;
       expect(toolTrace.isNotEmpty, isTrue);
       expect((toolTrace.first as Map)['name'], 'text.stats');
       expect(callNo, 2, reason: '应有两轮模型调用（工具调用 + 回灌总结）');

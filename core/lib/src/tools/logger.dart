@@ -21,7 +21,8 @@ class LogEntry {
       };
 
   @override
-  String toString() => '[${time.toIso8601String()}] ${level.name.toUpperCase()} $scope: $message';
+  String toString() =>
+      '[${time.toIso8601String()}] ${level.name.toUpperCase()} $scope: $message';
 }
 
 /// 日志器。写入前统一经过 [redact] 脱敏。
@@ -33,10 +34,14 @@ class Logger {
 
   List<LogEntry> get entries => List<LogEntry>.unmodifiable(_entries);
 
-  void debug(String scope, String message) => _log(LogLevel.debug, scope, message);
-  void info(String scope, String message) => _log(LogLevel.info, scope, message);
-  void warn(String scope, String message) => _log(LogLevel.warn, scope, message);
-  void error(String scope, String message) => _log(LogLevel.error, scope, message);
+  void debug(String scope, String message) =>
+      _log(LogLevel.debug, scope, message);
+  void info(String scope, String message) =>
+      _log(LogLevel.info, scope, message);
+  void warn(String scope, String message) =>
+      _log(LogLevel.warn, scope, message);
+  void error(String scope, String message) =>
+      _log(LogLevel.error, scope, message);
 
   void _log(LogLevel level, String scope, String message) {
     final String safe = redact(message);
@@ -49,8 +54,8 @@ class Logger {
   static String redact(String input) {
     String out = input;
     // 先处理 Bearer <value>，避免被通用 kv 规则只吞掉 "Bearer" 留下值。
-    final RegExp bearer = RegExp(r'bearer\s+[A-Za-z0-9._-]+',
-        caseSensitive: false);
+    final RegExp bearer =
+        RegExp(r'bearer\s+[A-Za-z0-9._-]+', caseSensitive: false);
     out = out.replaceAll(bearer, 'Bearer ***REDACTED***');
     final RegExp kv = RegExp(
       r'(api[_-]?key|access[_-]?token|token|secret|authorization|cookie|password)\s*[:=]\s*(\S+)',

@@ -341,6 +341,31 @@
     transition: transform .14s cubic-bezier(.22,1,.36,1), box-shadow .14s ease; }
   .mp-track.dragging .mp-thumb { transform: scale(1.1); box-shadow: 0 6px 18px rgba(0,0,0,.26); }
   .mp-track.animate .mp-fill, .mp-track.animate .mp-thumb { transition: width .22s cubic-bezier(.22,1,.36,1), left .22s cubic-bezier(.22,1,.36,1); }
+  /* 最高档：夜空流星（只在拉满时出现，刻意克制） */
+  .mp-meteor { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 999px; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .3s ease; }
+  .mp-track.maxed .mp-meteor { opacity: 1; }
+  .mp-meteor i { position: absolute; height: 1.4px; border-radius: 2px; width: 26px; opacity: 0;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.92)); animation: meteorFly 3s linear infinite; }
+  .mp-meteor i::after { content: ''; position: absolute; right: -1px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%;
+    background: #fff; box-shadow: 0 0 7px 2px rgba(255,255,255,.7); }
+  .mp-meteor i:nth-child(1) { top: 26%; left: -34px; animation-delay: 0s; }
+  .mp-meteor i:nth-child(2) { top: 58%; left: -34px; width: 20px; animation-delay: 1.05s; }
+  .mp-meteor i:nth-child(3) { top: 38%; left: -34px; width: 32px; animation-delay: 1.05s; }
+  .mp-meteor i:nth-child(4) { top: 72%; left: -34px; width: 22px; animation-delay: 1.55s; }
+  .mp-meteor i:nth-child(5) { top: 46%; left: -34px; width: 28px; animation-delay: 2.35s; }
+  .mp-meteor b { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; opacity: .18; animation: starTwinkle 4.5s ease-in-out infinite; }
+  @keyframes meteorFly {
+    0% { opacity: 0; transform: translateX(0) rotate(16deg); }
+    10% { opacity: .95; }
+    65% { opacity: .5; }
+    100% { opacity: 0; transform: translateX(360px) rotate(16deg); }
+  }
+  @keyframes starTwinkle { 0%, 100% { opacity: .12; } 50% { opacity: .55; } }
+  .mp-track.maxed .mp-thumb { box-shadow: 0 0 0 3px rgba(255,255,255,.55), 0 0 20px rgba(255,255,255,.8), 0 2px 9px rgba(0,0,0,.16); }
+  @media (prefers-reduced-motion: reduce) { .mp-meteor { display: none; } }
+  /* 子 Agent 正在逐字输出：行尾光标 */
+  .act-row.streaming pre::after { content: '▍'; margin-left: 1px; color: var(--label-secondary); animation: caretBlink 1s steps(1, end) infinite; }
+  @keyframes caretBlink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
   .eff-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .eff-chip { height: 26px; padding: 0 11px; border-radius: 999px; border: .5px solid var(--border-l2); background: transparent;
     color: var(--label-secondary); font-size: 11.5px; cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
@@ -905,9 +930,12 @@ function renderChat() {
       ? '<div class="file-chips">' + m.changes.map((c) =>
           '<span class="file-chip" data-open-file="' + esc(c.path) + '">' + icon('file', 12) + esc(c.path) + ' <b>+' + esc(c.diff || 0) + ' 行</b></span>').join('') + '</div>'
       : '';
+    const acts = Array.isArray(m.activities) && m.activities.length
+      ? renderActsHtml(m.activities, false) : '';
     return '<div class="msg ai">' +
       '<div class="msg-ai-head"><span class="brand-mark">' + MARK + '</span><span>ForgeAI</span></div>' +
       '<div class="msg-ai-body md ' + (err ? 'error' : '') + '">' + renderMarkdown(m.content || '') + chips + '</div>' +
+      acts +
     '</div>';
   }).join('');
   if (state.activeJobId) inner.insertAdjacentHTML('beforeend', renderLiveJob());
@@ -915,6 +943,39 @@ function renderChat() {
   placeComposer();
   renderPlanCount();
   scrollChat();
+}
+// 子 Agent 活动列表：运行时 open，历史消息里收起但可展开。
+function renderActsHtml(acts, open) {
+  const groups = {};
+  for (const a of acts) {
+    const key = a.agent_id || a.task_id || 'forgeai';
+    (groups[key] = groups[key] || []).push(a);
+  }
+  let html = '<details class="acts"' + (open ? ' open' : '') + '><summary>子 Agent 执行详情（思考 / 工具 / 命令，' + acts.length + ' 条）</summary>';
+  for (const key of Object.keys(groups)) {
+    html += '<div class="act-agent"><div class="act-agent-title">' + icon('bot', 13) + esc(key) + '</div>';
+    const list = groups[key].slice(-80);
+    for (const a of list) {
+      const kind = a.kind || 'log';
+      const streaming = a.streaming ? ' streaming' : '';
+      if (kind === 'thinking') {
+        html += '<div class="act-row"><span class="tag">思考</span>' + esc(a.text || '') + '</div>';
+      } else if (kind === 'reasoning') {
+        html += '<div class="act-row reasoning' + streaming + '"><span class="tag">思考过程</span><pre>' + esc(a.text || '') + '</pre></div>';
+      } else if (kind === 'message') {
+        html += '<div class="act-row' + streaming + '"><span class="tag">输出</span><pre>' + esc(a.text || '') + '</pre></div>';
+      } else if (kind === 'tool_call') {
+        html += '<div class="act-row tool_call"><span class="tag">调用指令</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.args || '{}') + '</pre></div>';
+      } else if (kind === 'tool_result') {
+        html += '<div class="act-row tool_result ' + (a.ok === false ? 'err' : '') + '"><span class="tag">' + (a.ok === false ? '执行失败' : '执行结果') + '</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.text || '') + '</pre></div>';
+      } else if (kind === 'log') {
+        html += '<div class="act-row"><span class="tag">日志</span>' + esc(a.text || '') + '</div>';
+      }
+    }
+    html += '</div>';
+  }
+  html += '</details>';
+  return html;
 }
 function renderLiveJob() {
   const job = state.job;
@@ -930,34 +991,7 @@ function renderLiveJob() {
     }).join('');
   }
   const acts = job && Array.isArray(job.activities) ? job.activities : [];
-  if (acts.length) {
-    const groups = {};
-    for (const a of acts) {
-      const key = a.agent_id || a.task_id || 'forgeai';
-      (groups[key] = groups[key] || []).push(a);
-    }
-    html += '<details class="acts" open><summary>子 Agent 执行详情（思考 / 工具 / 命令，' + acts.length + ' 条）</summary>';
-    for (const key of Object.keys(groups)) {
-      html += '<div class="act-agent"><div class="act-agent-title">' + icon('bot', 13) + esc(key) + '</div>';
-      const list = groups[key].slice(-60);
-      for (const a of list) {
-        const kind = a.kind || 'log';
-        if (kind === 'thinking') {
-          html += '<div class="act-row"><span class="tag">思考</span>' + esc(a.text || '') + '</div>';
-        } else if (kind === 'reasoning') {
-          html += '<div class="act-row reasoning"><span class="tag">思考过程</span><pre>' + esc(a.text || '') + '</pre></div>';
-        } else if (kind === 'message') {
-          html += '<div class="act-row"><span class="tag">输出</span><pre>' + esc(a.text || '') + '</pre></div>';
-        } else if (kind === 'tool_call') {
-          html += '<div class="act-row tool_call"><span class="tag">调用指令</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.args || '{}') + '</pre></div>';
-        } else if (kind === 'tool_result') {
-          html += '<div class="act-row tool_result ' + (a.ok === false ? 'err' : '') + '"><span class="tag">' + (a.ok === false ? '执行失败' : '执行结果') + '</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.text || '') + '</pre></div>';
-        }
-      }
-      html += '</div>';
-    }
-    html += '</details>';
-  }
+  if (acts.length) html += renderActsHtml(acts, true);
   html += '</div>';
   return html;
 }
@@ -1056,7 +1090,7 @@ function startPollJob() {
         }
       }
     } catch (_) {}
-    if (!done && state.activeJobId && state.activeJobId !== 'pending') state.jobTimer = setTimeout(tick, 1200);
+    if (!done && state.activeJobId && state.activeJobId !== 'pending') state.jobTimer = setTimeout(tick, 800);
   };
   state.jobTimer = setTimeout(tick, 700);
 }
@@ -1715,6 +1749,9 @@ function paintMpTrack(efforts, idx) {
   const fill = $('mpFill'), thumb = $('mpThumb');
   if (fill) fill.style.width = x + 'px';
   if (thumb) thumb.style.left = (x - 17) + 'px';
+  const meteor = $('mpMeteor');
+  if (meteor) meteor.style.width = x + 'px';
+  track.classList.toggle('maxed', pct > 0.995);
   track.querySelectorAll('.mp-tick').forEach((t) => {
     t.classList.toggle('lit', (Number(t.dataset.i) / n) <= pct + 1e-6);
   });
@@ -1734,7 +1771,7 @@ function renderModelPopover() {
     '<select class="mp-model" id="mpModelSelect">' + available.map((id) =>
       '<option value="' + esc(id) + '"' + (id === m.model_id ? ' selected' : '') + '>' + esc(id) + '</option>').join('') + '</select>' +
     (efforts.length > 1
-      ? '<div class="mp-track animate" id="mpTrack"><div class="mp-fill" id="mpFill"></div>' + ticks + '<div class="mp-thumb" id="mpThumb"></div></div>'
+      ? '<div class="mp-track animate" id="mpTrack"><div class="mp-fill" id="mpFill"></div>' + ticks + '<div class="mp-meteor" id="mpMeteor"><b style="left:18%;top:22%"></b><b style="left:52%;top:70%;animation-delay:1.4s"></b><b style="left:76%;top:38%;animation-delay:2.6s"></b><i></i><i></i><i></i><i></i><i></i></div><div class="mp-thumb" id="mpThumb"></div></div>'
       : '<div class="mp-hint">该模型只有单一档位：' + esc(efforts[0] || '未声明') + '。可在设置 → 模型里补充档位。</div>') +
     '<div class="mp-models" id="mpModelList">' + available.slice(0, 8).map((id) =>
       '<button class="mp-model-item ' + (id === m.model_id ? 'active' : '') + '" data-model="' + esc(id) + '">' + esc(id) + '</button>').join('') + '</div>';

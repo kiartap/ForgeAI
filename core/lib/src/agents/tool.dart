@@ -28,8 +28,7 @@ class ToolResult {
 
   const ToolResult._({required this.ok, this.value, this.error});
 
-  factory ToolResult.ok(Object? value) =>
-      ToolResult._(ok: true, value: value);
+  factory ToolResult.ok(Object? value) => ToolResult._(ok: true, value: value);
   factory ToolResult.fail(String error) =>
       ToolResult._(ok: false, error: error);
 }

@@ -70,8 +70,9 @@ class PromptHookRegistry {
 
   List<Map<String, dynamic>> tracesToJson({int limit = 50}) {
     if (limit <= 0) return const <Map<String, dynamic>>[];
-    final List<Map<String, dynamic>> all =
-        _traces.map((Map<String, dynamic> t) => Map<String, dynamic>.from(t)).toList();
+    final List<Map<String, dynamic>> all = _traces
+        .map((Map<String, dynamic> t) => Map<String, dynamic>.from(t))
+        .toList();
     if (all.length <= limit) return all.reversed.toList(growable: false);
     return all.sublist(all.length - limit).reversed.toList(growable: false);
   }
@@ -180,13 +181,13 @@ class PromptHookRegistry {
       }
       final String before = out;
       try {
-        final Object? result = await callPlugin!(hook.pluginId, 'prompt.transform',
-            <String, dynamic>{
-              'stage': stage,
-              'hook': hook.name,
-              'prompt': out,
-              'context': context,
-            });
+        final Object? result = await callPlugin!(
+            hook.pluginId, 'prompt.transform', <String, dynamic>{
+          'stage': stage,
+          'hook': hook.name,
+          'prompt': out,
+          'context': context,
+        });
         out = _merge(out, result);
         String? err;
         if (result is Map && result['error'] != null) {
@@ -202,11 +203,13 @@ class PromptHookRegistry {
           if (err != null && err.isNotEmpty) 'error': err,
         });
         if (err != null && err.isNotEmpty) {
-          logger?.warn('prompt', 'hook ${hook.pluginId}/${hook.name} error: $err');
+          logger?.warn(
+              'prompt', 'hook ${hook.pluginId}/${hook.name} error: $err');
         }
       } catch (e) {
         final String msg = Logger.redact(e.toString());
-        logger?.warn('prompt', 'hook ${hook.pluginId}/${hook.name} failed: $msg');
+        logger?.warn(
+            'prompt', 'hook ${hook.pluginId}/${hook.name} failed: $msg');
         _recordTrace(<String, dynamic>{
           ...base,
           'action': 'error',
@@ -242,7 +245,9 @@ class PromptHookRegistry {
     }
     if (result is Map) {
       final Object? err = result['error'];
-      if (err != null && err.toString().isNotEmpty && result['prompt'] == null) {
+      if (err != null &&
+          err.toString().isNotEmpty &&
+          result['prompt'] == null) {
         return original;
       }
       final Object? full = result['prompt'];

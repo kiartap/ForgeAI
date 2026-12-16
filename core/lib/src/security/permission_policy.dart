@@ -107,9 +107,11 @@ class PermissionPolicy {
     final bool risky = (tool.risky as bool?) ?? false;
     if (risky) {
       final String path = (args['path'] as String?) ?? '';
-      final String op = (args['op'] as String?) ?? (tool.name as String? ?? 'op');
+      final String op =
+          (args['op'] as String?) ?? (tool.name as String? ?? 'op');
       final bool ok = confirm?.call(path, op) ?? false;
-      if (!ok) return PolicyCheckResult.deny('risky operation not confirmed: $op');
+      if (!ok)
+        return PolicyCheckResult.deny('risky operation not confirmed: $op');
     }
     return PolicyCheckResult.allow();
   }

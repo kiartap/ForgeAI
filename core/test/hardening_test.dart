@@ -153,7 +153,8 @@ void main() {
           throwsA(isA<FileAccessException>()));
       expect(() => repo.write('secret_link.txt', 'pwned', confirmed: true),
           throwsA(isA<FileAccessException>()));
-      expect(File('${outside.path}/secret.txt').readAsStringSync(), 'top-secret');
+      expect(
+          File('${outside.path}/secret.txt').readAsStringSync(), 'top-secret');
       // 目录列举本身不跟随链接，不泄露内容
       expect(repo.search('top-secret'), isEmpty);
     });
@@ -167,7 +168,8 @@ void main() {
 
     Future<HttpServer> startServer(
         Future<void> Function(HttpRequest req, int attempt) handler) async {
-      final HttpServer s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final HttpServer s =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       s.listen((HttpRequest req) async {
         attempts += 1;
         await handler(req, attempts);
@@ -259,8 +261,8 @@ void main() {
           'hi',
           cancel: token,
         ),
-        throwsA(isA<ModelCallException>()
-            .having((ModelCallException e) => e.cancelled, 'cancelled', isTrue)),
+        throwsA(isA<ModelCallException>().having(
+            (ModelCallException e) => e.cancelled, 'cancelled', isTrue)),
       );
       release.complete();
     });
@@ -272,20 +274,29 @@ void main() {
             jsonDecode(body) as Map<String, dynamic>;
         expect(payload['stream'], isTrue);
         req.response.statusCode = 200;
-        req.response.headers.contentType =
-            ContentType('text', 'event-stream');
-        req.response.add(utf8.encode(
-            'data: ${jsonEncode(<String, dynamic>{'choices': <dynamic>[<String, dynamic>{'delta': <String, dynamic>{'content': '你好'}}]})}\n\n'));
-        req.response.add(utf8.encode(
-            'data: ${jsonEncode(<String, dynamic>{'choices': <dynamic>[<String, dynamic>{'delta': <String, dynamic>{'content': '世界'}}]})}\n\n'));
+        req.response.headers.contentType = ContentType('text', 'event-stream');
+        req.response.add(utf8.encode('data: ${jsonEncode(<String, dynamic>{
+              'choices': <dynamic>[
+                <String, dynamic>{
+                  'delta': <String, dynamic>{'content': '你好'}
+                }
+              ]
+            })}\n\n'));
+        req.response.add(utf8.encode('data: ${jsonEncode(<String, dynamic>{
+              'choices': <dynamic>[
+                <String, dynamic>{
+                  'delta': <String, dynamic>{'content': '世界'}
+                }
+              ]
+            })}\n\n'));
         req.response.add(utf8.encode('data: [DONE]\n\n'));
         await req.response.close();
       });
       await secrets.setEncrypted('model/default/key', 'sk-x');
       cfgFor(server);
       final List<String> deltas = <String>[];
-      final String full = await models.complete('default', 'hi',
-          onDelta: deltas.add);
+      final String full =
+          await models.complete('default', 'hi', onDelta: deltas.add);
       expect(full, '你好世界');
       expect(deltas, <String>['你好', '世界']);
     });
@@ -315,32 +326,34 @@ void main() {
     });
 
     test('fs.create / fs.read / fs.search / fs.write / terminal.run', () async {
-      final ToolInvocationResult created = await registry.invoke(
-          const ToolCall('1', 'fs.create',
-              <String, dynamic>{'path': 'a.txt', 'content': 'hello forge'}));
+      final ToolInvocationResult created = await registry.invoke(const ToolCall(
+          '1',
+          'fs.create',
+          <String, dynamic>{'path': 'a.txt', 'content': 'hello forge'}));
       expect(created.ok, isTrue);
       expect(File('${dir.path}/a.txt').readAsStringSync(), 'hello forge');
 
-      final ToolInvocationResult read = await registry
-          .invoke(const ToolCall('2', 'fs.read', <String, dynamic>{'path': 'a.txt'}));
+      final ToolInvocationResult read = await registry.invoke(
+          const ToolCall('2', 'fs.read', <String, dynamic>{'path': 'a.txt'}));
       expect(read.ok, isTrue);
       expect((read.value as Map)['content'], 'hello forge');
 
-      final ToolInvocationResult search = await registry.invoke(
-          const ToolCall('3', 'fs.search', <String, dynamic>{'query': 'forge'}));
+      final ToolInvocationResult search = await registry.invoke(const ToolCall(
+          '3', 'fs.search', <String, dynamic>{'query': 'forge'}));
       expect((search.value as Map)['hits'], hasLength(1));
 
-      final ToolInvocationResult write = await registry.invoke(
-          const ToolCall('4', 'fs.write',
-              <String, dynamic>{'path': 'a.txt', 'content': 'hello world'}));
+      final ToolInvocationResult write = await registry.invoke(const ToolCall(
+          '4',
+          'fs.write',
+          <String, dynamic>{'path': 'a.txt', 'content': 'hello world'}));
       expect(write.ok, isTrue);
       expect(File('${dir.path}/a.txt').readAsStringSync(), 'hello world');
 
-      final ToolInvocationResult run = await registry.invoke(
-          const ToolCall('5', 'terminal.run', <String, dynamic>{
-            'command': 'echo hi-terminal',
-            'timeout_seconds': 10,
-          }));
+      final ToolInvocationResult run = await registry
+          .invoke(const ToolCall('5', 'terminal.run', <String, dynamic>{
+        'command': 'echo hi-terminal',
+        'timeout_seconds': 10,
+      }));
       expect(run.ok, isTrue);
       expect((run.value as Map)['exit_code'], 0);
       expect((run.value as Map)['stdout'].toString(), contains('hi-terminal'));
@@ -353,12 +366,12 @@ void main() {
         workspace: ws,
         policy: PermissionPolicy()..grant(Permission.read),
       );
-      final ToolInvocationResult r = await limited.invoke(const ToolCall(
-          'x', 'fs.write', <String, dynamic>{'path': 'b.txt', 'content': 'no'}));
+      final ToolInvocationResult r = await limited.invoke(const ToolCall('x',
+          'fs.write', <String, dynamic>{'path': 'b.txt', 'content': 'no'}));
       expect(r.ok, isFalse);
       expect(File('${dir.path}/b.txt').existsSync(), isFalse);
-      final ToolInvocationResult t = await limited.invoke(
-          const ToolCall('y', 'terminal.run', <String, dynamic>{'command': 'echo no'}));
+      final ToolInvocationResult t = await limited.invoke(const ToolCall(
+          'y', 'terminal.run', <String, dynamic>{'command': 'echo no'}));
       expect(t.ok, isFalse);
     });
 
@@ -367,7 +380,8 @@ void main() {
       await secrets.setEncrypted('model/default/key', 'sk-x');
       final MessageBus bus = MessageBus();
       int calls = 0;
-      final HttpServer server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final HttpServer server =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((HttpRequest req) async {
         await utf8.decoder.bind(req).join();
         calls += 1;

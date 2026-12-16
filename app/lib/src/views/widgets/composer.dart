@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../../state/app_state.dart';
@@ -588,13 +591,33 @@ class _PillSlider extends StatefulWidget {
   State<_PillSlider> createState() => _PillSliderState();
 }
 
-class _PillSliderState extends State<_PillSlider> {
+class _PillSliderState extends State<_PillSlider>
+    with SingleTickerProviderStateMixin {
   static const double _trackH = 30;
   static const double _thumb = 34;
   static const double _pad = 15;
 
   double? _drag; // 拖动中的连续位置（0..1）
   bool _active = false;
+  late final AnimationController _meteor = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2800),
+  );
+
+  @override
+  void dispose() {
+    _meteor.dispose();
+    super.dispose();
+  }
+
+  /// 只在滑到最高档时跑流星动画，其它档位不占 CPU。
+  void _syncMeteor(bool maxed) {
+    if (maxed && !_meteor.isAnimating) {
+      _meteor.repeat();
+    } else if (!maxed && _meteor.isAnimating) {
+      _meteor.stop();
+    }
+  }
 
   int get _last => (widget.stops.length - 1).clamp(0, 1 << 20);
   double get _rest => _last == 0 ? 0 : (widget.index.clamp(0, _last) / _last);
@@ -622,6 +645,8 @@ class _PillSliderState extends State<_PillSlider> {
   @override
   Widget build(BuildContext context) {
     final bool animate = _drag == null;
+    final bool maxed = _last > 0 && _pct >= 0.995;
+    _syncMeteor(maxed);
     return SizedBox(
       height: _trackH + 14,
       child: LayoutBuilder(
@@ -660,7 +685,7 @@ class _PillSliderState extends State<_PillSlider> {
                     ),
                   ),
                 ),
-                // 填充
+                // 填充（最高档时夜空中划过流星）
                 Positioned(
                   left: 0,
                   width: cx.clamp(_pad * 0.6, w),
@@ -674,6 +699,19 @@ class _PillSliderState extends State<_PillSlider> {
                       color: AppColors.ink,
                       borderRadius: BorderRadius.circular(999),
                     ),
+                    child: maxed
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: AnimatedBuilder(
+                              animation: _meteor,
+                              builder: (BuildContext context, Widget? _) =>
+                                  CustomPaint(
+                                painter: _MeteorPainter(_meteor.value),
+                                size: Size.infinite,
+                              ),
+                            ),
+                          )
+                        : null,
                   ),
                 ),
                 // 档位圆点
@@ -709,6 +747,12 @@ class _PillSliderState extends State<_PillSlider> {
                         color: Colors.white,
                         shape: BoxShape.circle,
                         boxShadow: <BoxShadow>[
+                          if (maxed)
+                            BoxShadow(
+                              color: Colors.white.withValues(alpha: 0.9),
+                              blurRadius: 14,
+                              spreadRadius: 1,
+                            ),
                           BoxShadow(
                             color: Colors.black
                                 .withValues(alpha: _active ? 0.26 : 0.16),
@@ -727,4 +771,63 @@ class _PillSliderState extends State<_PillSlider> {
       ),
     );
   }
+}
+
+/// 最高档的夜空：几道斜向流星 + 稀疏星点，克制不抢戏。
+class _MeteorPainter extends CustomPainter {
+  _MeteorPainter(this.t);
+  final double t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final math.Random rnd = math.Random(7);
+    // 星点：位置固定，亮度随动画缓慢呼吸。
+    for (int i = 0; i < 7; i++) {
+      final double x = rnd.nextDouble() * size.width;
+      final double y = 3 + rnd.nextDouble() * (size.height - 6);
+      final double tw = 0.5 + 0.5 * math.sin((t * 2 + i * 0.37) * math.pi * 2);
+      canvas.drawCircle(
+        Offset(x, y),
+        0.9,
+        Paint()..color = Colors.white.withValues(alpha: 0.10 + 0.20 * tw),
+      );
+    }
+    // 流星：三段错峰，斜向拖尾 + 亮头。
+    for (int i = 0; i < 3; i++) {
+      final double phase = i * 0.31;
+      final double p = (t + phase) % 1.0;
+      final double travel = size.width + 70;
+      final Offset head =
+          Offset(-40 + p * travel, size.height * (0.18 + 0.20 * i));
+      final double len = 20 + 10.0 * i;
+      const double angle = 0.32;
+      final Offset tail =
+          head - Offset(math.cos(angle) * len, math.sin(angle) * len);
+      final double fade = math.sin(math.pi * p).clamp(0.0, 1.0);
+      final Paint tailPaint = Paint()
+        ..strokeWidth = 1.5
+        ..strokeCap = StrokeCap.round
+        ..shader = ui.Gradient.linear(
+          tail,
+          head,
+          <Color>[
+            Colors.white.withValues(alpha: 0),
+            Colors.white.withValues(alpha: 0.85 * fade),
+          ],
+          <double>[0, 1],
+        );
+      canvas.drawLine(tail, head, tailPaint);
+      canvas.drawCircle(
+        head,
+        2.1,
+        Paint()
+          ..color = Colors.white.withValues(alpha: 0.9 * fade)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.4),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MeteorPainter old) => old.t != t;
 }

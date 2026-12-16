@@ -104,7 +104,8 @@ class PluginHost {
     HostCapability('tool.register', null, '向主控 Agent 注册一个可被调用的插件工具'),
     HostCapability('tool.unregister', null, '注销本插件注册的工具'),
     HostCapability('tool.list', null, '列出当前所有已注册的插件工具'),
-    HostCapability('prompt.register', 'prompt', '注册 AI 提示词钩子（system/user/plan/summary）'),
+    HostCapability(
+        'prompt.register', 'prompt', '注册 AI 提示词钩子（system/user/plan/summary）'),
     HostCapability('prompt.unregister', 'prompt', '注销本插件注册的提示词钩子'),
     HostCapability('prompt.list', null, '列出当前所有提示词钩子'),
   ];
@@ -120,15 +121,18 @@ class PluginHost {
       logger: logger,
     );
 
-    bridge.registerHandler('host.capabilities', null, (_) async => capabilitiesJson());
-    bridge.registerHandler('host.echo', null, (Object? p) async => p ?? <String, dynamic>{});
+    bridge.registerHandler(
+        'host.capabilities', null, (_) async => capabilitiesJson());
+    bridge.registerHandler(
+        'host.echo', null, (Object? p) async => p ?? <String, dynamic>{});
 
     // ---- 文件：读类 ----
     bridge.registerHandler('fs.list', 'filesystem:read', (Object? p) async {
       final Map<String, dynamic> a = _args(p);
       final Workspace ws = _workspace();
       final String rel = (a['path'] as String?) ?? '';
-      final List<Map<String, dynamic>> items = ws.repo.list(rel).map((FileSystemEntity e) {
+      final List<Map<String, dynamic>> items =
+          ws.repo.list(rel).map((FileSystemEntity e) {
         final bool isDir = e is Directory;
         return <String, dynamic>{
           'path': e.path.replaceAll('\\', '/'),
@@ -143,20 +147,31 @@ class PluginHost {
       final Map<String, dynamic> a = _args(p);
       final String path = _requireString(a, 'path');
       final String content = _workspace().repo.read(path);
-      return <String, dynamic>{'path': path, 'content': content, 'bytes': content.length};
+      return <String, dynamic>{
+        'path': path,
+        'content': content,
+        'bytes': content.length
+      };
     });
 
     bridge.registerHandler('fs.search', 'filesystem:read', (Object? p) async {
       final Map<String, dynamic> a = _args(p);
       final String query = _requireString(a, 'query');
       final int max = (a['max_results'] as num?)?.toInt() ?? 200;
-      final List<String> hits = _workspace().repo.search(query, maxResults: max);
-      return <String, dynamic>{'query': query, 'hits': hits, 'count': hits.length};
+      final List<String> hits =
+          _workspace().repo.search(query, maxResults: max);
+      return <String, dynamic>{
+        'query': query,
+        'hits': hits,
+        'count': hits.length
+      };
     });
 
     bridge.registerHandler('fs.history', 'filesystem:read', (Object? p) async {
       final Map<String, dynamic> a = _args(p);
-      return <String, dynamic>{'versions': _workspace().history(_requireString(a, 'path'))};
+      return <String, dynamic>{
+        'versions': _workspace().history(_requireString(a, 'path'))
+      };
     });
 
     bridge.registerHandler('fs.diff', 'filesystem:read', (Object? p) async {
@@ -181,7 +196,8 @@ class PluginHost {
       final String reason = (a['reason'] as String?) ?? 'plugin-edit';
       // 覆盖是否放行交给 Workspace 的 requestConfirm（宿主注入）判断；
       // 未注入确认回调时 Workspace 会拒绝覆盖，安全默认。
-      final Map<String, dynamic> r = await _workspace().writeFile(path, content, reason: reason);
+      final Map<String, dynamic> r =
+          await _workspace().writeFile(path, content, reason: reason);
       return <String, dynamic>{
         'path': r['path'],
         'written': r['written'],
@@ -206,7 +222,11 @@ class PluginHost {
       final Map<String, dynamic> a = _args(p);
       final String path = _requireString(a, 'path');
       final String? restored = _workspace().undo(path);
-      return <String, dynamic>{'path': path, 'restored': restored != null, 'content': restored};
+      return <String, dynamic>{
+        'path': path,
+        'restored': restored != null,
+        'content': restored
+      };
     });
 
     // ---- 模型 ----

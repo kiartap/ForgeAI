@@ -33,7 +33,8 @@ void main() {
       });
       expect(c, <String>['low', 'medium', 'xhigh']);
 
-      expect(extractReasoningEfforts(<String, dynamic>{'id': 'plain'}), isEmpty);
+      expect(
+          extractReasoningEfforts(<String, dynamic>{'id': 'plain'}), isEmpty);
     });
 
     test('本地 mock 上游：返回模型 ID 与档位，未声明的返回空', () async {
@@ -56,7 +57,8 @@ void main() {
       final SecretStore secrets =
           InMemorySecretStore(machineSeed: 'seedseedseedseed');
       await secrets.setEncrypted('k', 'sk-test');
-      final ModelClient client = ModelClient(secrets: secrets, logger: Logger());
+      final ModelClient client =
+          ModelClient(secrets: secrets, logger: Logger());
       final ModelConfig cfg = ModelConfig(
         id: 'mock',
         name: 'mock',

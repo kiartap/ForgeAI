@@ -31,7 +31,8 @@ abstract class Agent {
         'model_config_id': modelConfigId,
       };
 
-  void emitStatus(String taskId, String state, {Map<String, dynamic>? payload}) {
+  void emitStatus(String taskId, String state,
+      {Map<String, dynamic>? payload}) {
     bus.publish(
       id,
       AgentMessage(
@@ -86,9 +87,8 @@ class AgentResult {
       AgentResult(
           ok: true, state: TaskState.done, output: output, trace: trace);
 
-  factory AgentResult.failure(String error, {TaskTrace? trace}) =>
-      AgentResult(
-          ok: false, state: TaskState.failed, error: error, trace: trace);
+  factory AgentResult.failure(String error, {TaskTrace? trace}) => AgentResult(
+      ok: false, state: TaskState.failed, error: error, trace: trace);
 
   factory AgentResult.cancelled({TaskTrace? trace}) => AgentResult(
       ok: false, state: TaskState.cancelled, error: 'cancelled', trace: trace);

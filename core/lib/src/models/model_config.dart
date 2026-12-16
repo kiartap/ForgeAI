@@ -43,7 +43,13 @@ class ModelConfig {
   final List<String> reasoningEfforts;
 
   static const List<String> commonReasoningEfforts = <String>[
-    'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max'
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'ultra',
+    'max'
   ];
 
   const ModelConfig({
@@ -69,8 +75,7 @@ class ModelConfig {
         contextCompressRatio = contextCompressRatio < 0.70
             ? 0.70
             : (contextCompressRatio > 0.80 ? 0.80 : contextCompressRatio),
-        thinkingLevel =
-            thinkingLevel == '' ? 'default' : thinkingLevel,
+        thinkingLevel = thinkingLevel == '' ? 'default' : thinkingLevel,
         thinkingBudget = thinkingBudget < 0 ? 0 : thinkingBudget;
 
   /// 生效的思考档位列表（支持逗号/空格分隔的输入，去空、去重、保序）。
@@ -88,7 +93,8 @@ class ModelConfig {
   /// 实际生效的最长上下文（自动识别或手动指定）。
   int get effectiveContextWindow {
     if (!contextWindowAuto) return contextWindow;
-    return ModelContextCatalog.resolve(modelId, name: name, fallback: contextWindow);
+    return ModelContextCatalog.resolve(modelId,
+        name: name, fallback: contextWindow);
   }
 
   /// 自动压缩触发 token 数 = 最长上下文 × 压缩阈值（70%~80%）。
@@ -133,7 +139,8 @@ class ModelConfig {
       modelId: json['model_id'] as String? ?? '',
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.2,
       maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 8192,
-      timeout: Duration(seconds: (json['timeout_seconds'] as num?)?.toInt() ?? 60),
+      timeout:
+          Duration(seconds: (json['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (json['max_retries'] as num?)?.toInt() ?? 2,
       contextWindow: (json['context_window'] as num?)?.toInt() ??
           ModelContextCatalog.defaultContextWindow,

@@ -18,13 +18,15 @@ class UpdateService {
   static bool get startupCheckDisabled =>
       Platform.environment['FORGEAI_DISABLE_UPDATE_CHECK'] == '1';
 
-  static String get assetName =>
-      Platform.isWindows ? 'forgeai-windows-x64.zip' : 'forgeai-linux-x64.tar.gz';
+  static String get assetName => Platform.isWindows
+      ? 'forgeai-windows-x64.zip'
+      : 'forgeai-linux-x64.tar.gz';
 
   /// 语义化版本比较：a > b 返回 1，相等 0，小于 -1。
   static int compareVersions(String a, String b) {
     List<int> parse(String v) {
-      final String cleaned = v.replaceFirst(RegExp(r'^[vV]'), '').split('-').first;
+      final String cleaned =
+          v.replaceFirst(RegExp(r'^[vV]'), '').split('-').first;
       return cleaned
           .split('.')
           .map((String e) => int.tryParse(e) ?? 0)
@@ -49,14 +51,15 @@ class UpdateService {
     final HttpClient http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     try {
-      final HttpClientRequest req = await http
-          .getUrl(Uri.parse('https://github.com/kiartap/ForgeAI/releases/latest'));
+      final HttpClientRequest req = await http.getUrl(
+          Uri.parse('https://github.com/kiartap/ForgeAI/releases/latest'));
       req.followRedirects = false;
       final HttpClientResponse resp = await req.close();
       await resp.drain<void>();
       final String? location = resp.headers.value('location');
       if (location != null && location.isNotEmpty) {
-        final String seg = location.split('/').where((String s) => s.isNotEmpty).last;
+        final String seg =
+            location.split('/').where((String s) => s.isNotEmpty).last;
         if (seg.isNotEmpty) return seg;
       }
       if (resp.statusCode == 200) return currentVersion;
@@ -81,7 +84,8 @@ class UpdateService {
   static String _assetUrl(String tag) {
     final String? base = Platform.environment['FORGEAI_ASSET_BASE'];
     if (base != null && base.isNotEmpty) {
-      final String b = base.endsWith('/') ? base.substring(0, base.length - 1) : base;
+      final String b =
+          base.endsWith('/') ? base.substring(0, base.length - 1) : base;
       return '$b/$assetName';
     }
     return 'https://github.com/kiartap/ForgeAI/releases/download/$tag/$assetName';
@@ -99,7 +103,8 @@ class UpdateService {
     stage.createSync(recursive: true);
     final String sep = Platform.pathSeparator;
     final File archive = File('${root.path}${sep}$tag${sep}$assetName');
-    if (!archive.parent.existsSync()) archive.parent.createSync(recursive: true);
+    if (!archive.parent.existsSync())
+      archive.parent.createSync(recursive: true);
 
     final HttpClient http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
@@ -139,9 +144,11 @@ class UpdateService {
     if (Platform.isWindows) {
       final String ps = 'Expand-Archive -LiteralPath \'${archive.path}\' '
           '-DestinationPath \'${stage.path}\' -Force';
-      pr = await Process.run('powershell', <String>['-NoProfile', '-Command', ps]);
+      pr = await Process.run(
+          'powershell', <String>['-NoProfile', '-Command', ps]);
     } else {
-      pr = await Process.run('tar', <String>['-xzf', archive.path, '-C', stage.path]);
+      pr = await Process.run(
+          'tar', <String>['-xzf', archive.path, '-C', stage.path]);
     }
     if (pr.exitCode != 0) {
       throw UpdateException('解压失败：${pr.stderr}');
@@ -179,21 +186,24 @@ for ($i = 0; $i -lt 20; $i++) {
 Start-Process -FilePath $Exe
 ''';
       final File script = File(scriptPath)..writeAsStringSync(ps);
-      await Process.start('powershell', <String>[
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        script.path,
-        '-OldPid',
-        '$pid',
-        '-Stage',
-        stage.path,
-        '-Target',
-        installDir,
-        '-Exe',
-        exe,
-      ], mode: ProcessStartMode.detached);
+      await Process.start(
+          'powershell',
+          <String>[
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            script.path,
+            '-OldPid',
+            '$pid',
+            '-Stage',
+            stage.path,
+            '-Target',
+            installDir,
+            '-Exe',
+            exe,
+          ],
+          mode: ProcessStartMode.detached);
     } else {
       final String sh = '''
 #!/bin/sh

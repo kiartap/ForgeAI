@@ -36,16 +36,20 @@ class ModelContextCatalog {
         family: 'Gemini 1.5 / 2.0',
         pattern: r'gemini[-_ ]?(1\.5|2\.0|2-)',
         contextWindow: 1000000),
-    ModelContextEntry(family: 'Gemini', pattern: r'gemini', contextWindow: 1000000),
+    ModelContextEntry(
+        family: 'Gemini', pattern: r'gemini', contextWindow: 1000000),
 
     // Anthropic Claude
-    ModelContextEntry(family: 'Claude 2', pattern: r'claude[-_ ]?2', contextWindow: 100000),
-    ModelContextEntry(family: 'Claude 3/4', pattern: r'claude', contextWindow: 200000),
+    ModelContextEntry(
+        family: 'Claude 2', pattern: r'claude[-_ ]?2', contextWindow: 100000),
+    ModelContextEntry(
+        family: 'Claude 3/4', pattern: r'claude', contextWindow: 200000),
 
     // OpenAI
     ModelContextEntry(
         family: 'GPT-4.1', pattern: r'gpt[-_ ]?4\.1', contextWindow: 1047576),
-    ModelContextEntry(family: 'GPT-5', pattern: r'gpt[-_ ]?5', contextWindow: 400000),
+    ModelContextEntry(
+        family: 'GPT-5', pattern: r'gpt[-_ ]?5', contextWindow: 400000),
     ModelContextEntry(
         family: 'GPT-4o',
         pattern: r'gpt[-_ ]?4o|chatgpt[-_ ]?4o',
@@ -62,13 +66,18 @@ class ModelContextCatalog {
         family: 'GPT-3.5', pattern: r'gpt[-_ ]?3\.5', contextWindow: 16385),
     ModelContextEntry(
         family: 'GPT-4 (legacy)', pattern: r'gpt[-_ ]?4', contextWindow: 8192),
-    ModelContextEntry(family: 'GPT-3', pattern: r'gpt[-_ ]?3', contextWindow: 4096),
+    ModelContextEntry(
+        family: 'GPT-3', pattern: r'gpt[-_ ]?3', contextWindow: 4096),
 
     // DeepSeek
-    ModelContextEntry(family: 'DeepSeek', pattern: r'deepseek', contextWindow: 128000),
+    ModelContextEntry(
+        family: 'DeepSeek', pattern: r'deepseek', contextWindow: 128000),
 
     // 通义千问 Qwen
-    ModelContextEntry(family: 'Qwen Long', pattern: r'qwen[-_ ]?long', contextWindow: 1000000),
+    ModelContextEntry(
+        family: 'Qwen Long',
+        pattern: r'qwen[-_ ]?long',
+        contextWindow: 1000000),
     ModelContextEntry(
         family: 'Qwen Plus/Max/Turbo/Qwen3',
         pattern: r'qwen[-_ ]?(plus|max|turbo)|qwen3',
@@ -76,7 +85,10 @@ class ModelContextCatalog {
     ModelContextEntry(family: 'Qwen', pattern: r'qwen', contextWindow: 32768),
 
     // Moonshot / Kimi
-    ModelContextEntry(family: 'Kimi K2.5', pattern: r'kimi[-_ ]?k2\.5', contextWindow: 256000),
+    ModelContextEntry(
+        family: 'Kimi K2.5',
+        pattern: r'kimi[-_ ]?k2\.5',
+        contextWindow: 256000),
     ModelContextEntry(
         family: 'Moonshot / Kimi',
         pattern: r'moonshot|kimi',
@@ -90,32 +102,51 @@ class ModelContextCatalog {
     ModelContextEntry(family: 'GLM', pattern: r'glm', contextWindow: 128000),
 
     // 字节豆包 Doubao
-    ModelContextEntry(family: 'Doubao Seed', pattern: r'doubao[-_ ]?seed', contextWindow: 256000),
-    ModelContextEntry(family: 'Doubao', pattern: r'doubao', contextWindow: 128000),
+    ModelContextEntry(
+        family: 'Doubao Seed',
+        pattern: r'doubao[-_ ]?seed',
+        contextWindow: 256000),
+    ModelContextEntry(
+        family: 'Doubao', pattern: r'doubao', contextWindow: 128000),
 
     // Meta Llama
-    ModelContextEntry(family: 'Llama 4', pattern: r'llama[-_ ]?4', contextWindow: 1048576),
+    ModelContextEntry(
+        family: 'Llama 4', pattern: r'llama[-_ ]?4', contextWindow: 1048576),
     ModelContextEntry(
         family: 'Llama 3.1/3.2/3.3',
         pattern: r'llama[-_ ]?3\.[123]',
         contextWindow: 128000),
-    ModelContextEntry(family: 'Llama 3', pattern: r'llama[-_ ]?3', contextWindow: 8192),
-    ModelContextEntry(family: 'Llama 2', pattern: r'llama[-_ ]?2', contextWindow: 4096),
+    ModelContextEntry(
+        family: 'Llama 3', pattern: r'llama[-_ ]?3', contextWindow: 8192),
+    ModelContextEntry(
+        family: 'Llama 2', pattern: r'llama[-_ ]?2', contextWindow: 4096),
 
     // Mistral
-    ModelContextEntry(family: 'Codestral', pattern: r'codestral', contextWindow: 256000),
-    ModelContextEntry(family: 'Mistral Large', pattern: r'mistral[-_ ]?large', contextWindow: 128000),
-    ModelContextEntry(family: 'Mistral', pattern: r'mistral', contextWindow: 32768),
+    ModelContextEntry(
+        family: 'Codestral', pattern: r'codestral', contextWindow: 256000),
+    ModelContextEntry(
+        family: 'Mistral Large',
+        pattern: r'mistral[-_ ]?large',
+        contextWindow: 128000),
+    ModelContextEntry(
+        family: 'Mistral', pattern: r'mistral', contextWindow: 32768),
 
     // xAI Grok
-    ModelContextEntry(family: 'Grok 4', pattern: r'grok[-_ ]?4', contextWindow: 256000),
+    ModelContextEntry(
+        family: 'Grok 4', pattern: r'grok[-_ ]?4', contextWindow: 256000),
     ModelContextEntry(family: 'Grok', pattern: r'grok', contextWindow: 131072),
 
     // 其他常见
-    ModelContextEntry(family: 'MiniMax', pattern: r'minimax', contextWindow: 204800),
-    ModelContextEntry(family: 'ERNIE', pattern: r'ernie', contextWindow: 128000),
-    ModelContextEntry(family: 'Yi', pattern: r'(^|[^a-z0-9])yi([-_ ]|$)', contextWindow: 200000),
-    ModelContextEntry(family: 'Command R', pattern: r'command[-_ ]?r', contextWindow: 128000),
+    ModelContextEntry(
+        family: 'MiniMax', pattern: r'minimax', contextWindow: 204800),
+    ModelContextEntry(
+        family: 'ERNIE', pattern: r'ernie', contextWindow: 128000),
+    ModelContextEntry(
+        family: 'Yi',
+        pattern: r'(^|[^a-z0-9])yi([-_ ]|$)',
+        contextWindow: 200000),
+    ModelContextEntry(
+        family: 'Command R', pattern: r'command[-_ ]?r', contextWindow: 128000),
   ];
 
   static ModelContextEntry? _matchEntry(String text) {
@@ -144,7 +175,8 @@ class ModelContextCatalog {
   }
 
   /// 解析模型最长上下文；无法识别时返回 [fallback]（默认 128000）。
-  static int resolve(String modelId, {String? name, int fallback = defaultContextWindow}) {
+  static int resolve(String modelId,
+      {String? name, int fallback = defaultContextWindow}) {
     final String id = modelId.trim().toLowerCase();
     final String displayName = (name ?? '').trim().toLowerCase();
     final String combined = '$id $displayName'.trim();
@@ -163,7 +195,9 @@ class ModelContextCatalog {
 
   /// 是否命中内置表或后缀解析（用于设置界面展示"自动识别"）。
   static bool isKnown(String modelId, {String? name}) {
-    final String combined = '${modelId.trim().toLowerCase()} ${(name ?? '').trim().toLowerCase()}'.trim();
+    final String combined =
+        '${modelId.trim().toLowerCase()} ${(name ?? '').trim().toLowerCase()}'
+            .trim();
     if (combined.isEmpty) return false;
     return _parseSuffix(modelId.trim().toLowerCase()) != null ||
         _matchEntry(combined) != null;

@@ -139,7 +139,8 @@ class AgentToolRegistry {
     Map<String, dynamic>? inputSchema,
     String? requiredPermission,
   }) {
-    if (pluginId.isEmpty) throw ArgumentError.value(pluginId, 'pluginId', '不能为空');
+    if (pluginId.isEmpty)
+      throw ArgumentError.value(pluginId, 'pluginId', '不能为空');
     if (name.isEmpty) throw ArgumentError.value(name, 'name', '不能为空');
     if (description.isEmpty) {
       throw ArgumentError.value(description, 'description', '不能为空');
@@ -153,10 +154,11 @@ class AgentToolRegistry {
       name: name,
       pluginId: pluginId,
       description: description,
-      inputSchema: inputSchema ?? <String, dynamic>{
-        'type': 'object',
-        'properties': <String, dynamic>{},
-      },
+      inputSchema: inputSchema ??
+          <String, dynamic>{
+            'type': 'object',
+            'properties': <String, dynamic>{},
+          },
       requiredPermission: requiredPermission,
     );
     _tools[name] = tool;
@@ -196,7 +198,8 @@ class AgentToolRegistry {
       return 0;
     }
     final List<String> keys = _tools.entries
-        .where((MapEntry<String, RegisteredTool> e) => e.value.pluginId == pluginId)
+        .where((MapEntry<String, RegisteredTool> e) =>
+            e.value.pluginId == pluginId)
         .map((MapEntry<String, RegisteredTool> e) => e.key)
         .toList();
     for (final String k in keys) {
@@ -256,11 +259,17 @@ class AgentToolRegistry {
     if (tool == null) {
       return ToolInvocationResult.fail('未注册的工具: ${call.name}');
     }
+    // 模型经常把 path 写成 file_path / file / filename，或干脆漏掉：
+    // 先做别名归一与结构展开，仍然缺参时给出可直接照抄的重试提示。
+    final Map<String, dynamic> args = _normalizeArguments(tool, call.arguments);
+    final String? missing = _missingRequired(tool, args);
+    if (missing != null) {
+      return ToolInvocationResult.fail(_missingMessage(tool, missing, args));
+    }
     // 本地内置工具：直接在当前进程内执行。
     if (tool.localHandler != null) {
       try {
-        final Object? value =
-            await tool.localHandler!(call.arguments, cancel: cancel);
+        final Object? value = await tool.localHandler!(args, cancel: cancel);
         return ToolInvocationResult.success(value);
       } catch (e) {
         return ToolInvocationResult.fail(e.toString());
@@ -269,7 +278,8 @@ class AgentToolRegistry {
     if (tool.requiredPermission != null &&
         hasPermission != null &&
         !hasPermission!(tool.pluginId, tool.requiredPermission!)) {
-      return ToolInvocationResult.fail('permission denied: ${tool.requiredPermission}');
+      return ToolInvocationResult.fail(
+          'permission denied: ${tool.requiredPermission}');
     }
     if (callTool == null) {
       return ToolInvocationResult.fail('工具调用通道未装配');
@@ -278,7 +288,7 @@ class AgentToolRegistry {
       final Object? result = await callTool!(
         tool.pluginId,
         'tool.invoke',
-        <String, dynamic>{'name': call.name, 'arguments': call.arguments},
+        <String, dynamic>{'name': call.name, 'arguments': args},
       );
       if (result is Map) {
         // 插件 SDK 的 tool.invoke 返回 {ok:bool, result|error}。
@@ -299,6 +309,133 @@ class AgentToolRegistry {
     }
   }
 
+  /// 常见参数别名：模型习惯写 file_path / filename / target，统一映射到 schema 名。
+  static const Map<String, List<String>> _argAliases = <String, List<String>>{
+    'path': <String>[
+      'file_path',
+      'filepath',
+      'filePath',
+      'file',
+      'filename',
+      'file_name',
+      'target',
+      'target_path',
+      'targetPath',
+      'name',
+      'dir',
+      'directory',
+    ],
+    'content': <String>['text', 'body', 'data', 'contents', 'value'],
+    'command': <String>['cmd', 'shell', 'script'],
+    'query': <String>['q', 'keyword', 'keywords', 'pattern'],
+  };
+
+  /// 参数归一：解开「包在外层」的参数，再按别名补齐 schema 声明的必填项。
+  Map<String, dynamic> _normalizeArguments(
+      RegisteredTool tool, Map<String, dynamic> raw) {
+    Map<String, dynamic> out = Map<String, dynamic>.from(raw);
+    // 形如 {"arguments": {...}} 或 {"fs_write": {...}} 的整层包裹。
+    if (out.length == 1) {
+      final String only = out.keys.first;
+      final Object? inner = out[only];
+      if (inner is Map &&
+          (only == 'arguments' ||
+              only == 'args' ||
+              only == 'parameters' ||
+              only == tool.name ||
+              only == RegisteredTool.openAiName(tool.name))) {
+        out = Map<String, dynamic>.from(inner);
+      }
+    }
+    final Object? props = tool.inputSchema['properties'];
+    final Iterable<String> keys =
+        props is Map ? props.keys.map((Object? k) => k.toString()) : out.keys;
+    for (final String key in keys) {
+      if (_filled(out[key])) continue;
+      for (final String alias in _argAliases[key] ?? const <String>[]) {
+        if (_filled(out[alias])) {
+          out[key] = out[alias];
+          break;
+        }
+      }
+      // 模型偶发把 path 写成 {"path": {"file": "..."}} 这种一层嵌套。
+      final Object? v = out[key];
+      if (v is Map && v.length == 1 && v.values.first is String) {
+        out[key] = v.values.first;
+      }
+    }
+    // path 常见脏值：前后空白、`./` 前缀、包了一层反引号或引号。
+    final Object? p = out['path'];
+    if (p is String) {
+      String s = p.trim();
+      if (s.length >= 2 &&
+          ((s.startsWith('`') && s.endsWith('`')) ||
+              (s.startsWith('"') && s.endsWith('"')))) {
+        s = s.substring(1, s.length - 1).trim();
+      }
+      while (s.startsWith('./')) {
+        s = s.substring(2);
+      }
+      out['path'] = s;
+    }
+    return out;
+  }
+
+  static bool _filled(Object? v) =>
+      v != null && !(v is String && v.trim().isEmpty);
+
+  String? _missingRequired(RegisteredTool tool, Map<String, dynamic> args) {
+    final Object? required = tool.inputSchema['required'];
+    if (required is! List) return null;
+    if (tool.localHandler == null) return null;
+    for (final Object? k in required) {
+      final String key = k.toString();
+      if (!_filled(args[key])) return key;
+    }
+    return null;
+  }
+
+  /// 缺参提示：给出工具名、收到的参数键、以及可直接照抄的参数示例。
+  String _missingMessage(
+      RegisteredTool tool, String missing, Map<String, dynamic> args) {
+    final StringBuffer sb = StringBuffer()
+      ..write('缺少必填参数 "$missing"（本次只收到：')
+      ..write(args.keys.isEmpty ? '无参数' : args.keys.join(', '))
+      ..write('）。请重新调用 ${tool.name}，参数需为对象并同时包含 ');
+    final Object? required = tool.inputSchema['required'];
+    final List<String> need = required is List
+        ? required.map((Object? k) => k.toString()).toList()
+        : <String>[missing];
+    sb.write(need.map((String k) => '"$k"').join(' 与 '));
+    sb.write('。示例：${jsonEncode(_exampleArgs(tool, need))}');
+    return sb.toString();
+  }
+
+  Map<String, dynamic> _exampleArgs(RegisteredTool tool, List<String> need) {
+    final Object? props = tool.inputSchema['properties'];
+    final Map<String, dynamic> out = <String, dynamic>{};
+    for (final String k in need) {
+      String sample = '<$k>';
+      if (props is Map && props[k] is Map) {
+        final Map<dynamic, dynamic> p = props[k] as Map;
+        final Object? ex = p['example'] ?? p['examples'];
+        if (ex is String) {
+          sample = ex;
+        } else if (k == 'path') {
+          sample = 'src/example.dart';
+        } else if (k == 'content') {
+          sample = '文件完整内容';
+        } else if (k == 'command') {
+          sample = 'ls -al';
+        } else if (k == 'query') {
+          sample = '关键词';
+        }
+      }
+      out[k] = sample;
+    }
+    return out;
+  }
+
   /// 解析文本协议中的工具调用指令（降级路径）。
   static List<ToolCall> parseTextToolCalls(String text) {
     final List<ToolCall> calls = <ToolCall>[];
@@ -312,9 +449,8 @@ class AgentToolRegistry {
         final String name = (obj['name'] as String?) ?? '';
         if (name.isEmpty) continue;
         final Object? args = obj['arguments'];
-        final Map<String, dynamic> arguments = args is Map
-            ? Map<String, dynamic>.from(args)
-            : <String, dynamic>{};
+        final Map<String, dynamic> arguments =
+            args is Map ? Map<String, dynamic>.from(args) : <String, dynamic>{};
         calls.add(ToolCall('text-${idx++}', name, arguments));
       } catch (_) {
         // 单条解析失败不影响其它指令。

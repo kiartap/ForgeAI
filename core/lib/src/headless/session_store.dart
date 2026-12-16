@@ -13,7 +13,8 @@ class SessionStore {
 
   SessionStore._internal(this.dataDir, this.maxSessions);
 
-  factory SessionStore({String? dataDir, int maxSessions = _defaultMaxSessions}) {
+  factory SessionStore(
+      {String? dataDir, int maxSessions = _defaultMaxSessions}) {
     final SessionStore store = SessionStore._internal(dataDir, maxSessions);
     store.load();
     return store;
@@ -49,8 +50,10 @@ class SessionStore {
         final Map<String, dynamic> session = <String, dynamic>{
           'id': id,
           'title': (m['title'] ?? '新会话').toString(),
-          'created_at': (m['created_at'] ?? DateTime.now().toIso8601String()).toString(),
-          'updated_at': (m['updated_at'] ?? DateTime.now().toIso8601String()).toString(),
+          'created_at':
+              (m['created_at'] ?? DateTime.now().toIso8601String()).toString(),
+          'updated_at':
+              (m['updated_at'] ?? DateTime.now().toIso8601String()).toString(),
           'messages': messages,
         };
         if (m['job'] is Map) {
@@ -181,16 +184,19 @@ class SessionStore {
       ...?extra,
     };
     messages.add(msg);
-    if (role == 'user' && (session['title'] == '新会话' || session['title'] == null)) {
+    if (role == 'user' &&
+        (session['title'] == '新会话' || session['title'] == null)) {
       final String clean = content.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (clean.isNotEmpty) {
-        session['title'] = clean.length > 36 ? '${clean.substring(0, 36)}…' : clean;
+        session['title'] =
+            clean.length > 36 ? '${clean.substring(0, 36)}…' : clean;
       }
     }
     _touch(session);
   }
 
-  void setJob(String sessionId, String jobId, {Map<String, dynamic>? snapshot}) {
+  void setJob(String sessionId, String jobId,
+      {Map<String, dynamic>? snapshot}) {
     final Map<String, dynamic>? session = get(sessionId);
     if (session == null) return;
     session['job_id'] = jobId;

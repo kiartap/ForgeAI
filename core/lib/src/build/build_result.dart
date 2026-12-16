@@ -21,7 +21,8 @@ class BuildResult {
     required this.mode,
   });
 
-  factory BuildResult.fromTerminal(TerminalResult r, {
+  factory BuildResult.fromTerminal(
+    TerminalResult r, {
     required String mode,
     required Duration elapsed,
   }) {
