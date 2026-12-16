@@ -80,7 +80,16 @@ Future<void> main(List<String> args) async {
     secrets: diskSecrets,
     onModelsChanged: () => models.saveToFile(modelsFile),
   );
-  server.webRoot = opt.webRoot;
+  // 网页资源目录：未显式指定时，优先使用可执行文件同级的 console.html
+  // （便于发布单文件二进制），否则回退到常见仓库路径。
+  String? webRoot = opt.webRoot;
+  if (webRoot == null) {
+    final Directory exeDir = File(Platform.resolvedExecutable).parent;
+    if (File('${exeDir.path}${Platform.pathSeparator}console.html').existsSync()) {
+      webRoot = exeDir.path;
+    }
+  }
+  server.webRoot = webRoot;
 
   final File pidFile = File('${dataDir.path}${Platform.pathSeparator}forgeai.pid');
 

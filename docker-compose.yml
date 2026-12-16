@@ -1,0 +1,18 @@
+# ForgeAI Docker 部署模板（安装脚本会在安装目录生成同名文件并配合 .env 使用）
+# 数据持久化：./data（密钥/模型/Token 密文/机器种子）与 ./workspace（项目文件），更新镜像不会丢失。
+services:
+  forgeai:
+    image: ghcr.io/kiartap/forgeai:latest
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: forgeai
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:${FORGEAI_PORT:-8787}:8787"
+    environment:
+      FORGEAI_ACCESS_TOKEN: ${FORGEAI_TOKEN:?FORGEAI_TOKEN 未设置，请先运行安装脚本}
+      FORGEAI_DATA_DIR: /data
+    volumes:
+      - ./data:/data
+      - ./workspace:/workspace

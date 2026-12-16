@@ -2,6 +2,27 @@
 
 无头模式不依赖桌面环境，启动后运行核心服务、任务系统与网页工作台，通过浏览器访问。网页控制台为浅色三栏工作台：左侧栏（导航/工作区）、中间会话区（对话 + 输入区 + 状态）、右侧 Dock（文件 / 计划 / 改动 / 插件 / 模型 / Agent）。
 
+## 一键安装 / 更新（Linux 与 Windows）
+
+推荐使用仓库 `scripts/` 下的单文件脚本，无需手动准备 Dart/Docker 环境：
+
+```bash
+# Linux：运行后选择 Docker 模式或原生直装
+bash scripts/install.sh
+
+# Windows：PowerShell 薄壳（内嵌实现位于 install.sh；同目录缺失时会自动从仓库下载）
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+常用参数：`--mode docker|native`、`--port <端口>`、`--token <Token>`、`--home <安装目录>`、`--public`（强制按公网地址展示）、`--no-upnp`、`--yes`（跳过确认）。
+
+- **Docker 模式**：自动安装/启动 Docker 与 Compose，生成 `docker-compose.yml`，拉取 `ghcr.io/kiartap/forgeai:latest`（失败时克隆源码本地构建），挂载 `./data` 与 `./workspace`。
+- **原生直装**：下载 Release 预编译无头服务（`forgeai-headless-linux-x64.tar.gz` / `forgeai-headless-windows-x64.zip`）到 `<安装目录>/versions/`，写入 `start.sh`（Windows 为 `start.ps1`/`start.cmd`、`stop.ps1`）并后台启动；发布资源不可用时回退为源码运行（安装 git + Dart SDK）。
+- **地址与 Token**：安装时生成随机 Token（保存于 `<安装目录>/.env`，权限 600，重复安装/更新复用）；启动后检测公网 IP 与端口可达性（本机公网 IP / UPnP / 公网探测），有公网则输出公网地址，否则输出内网地址；终端展示并写入 `<安装目录>/访问信息.txt`。
+- **数据持久化**：`<安装目录>/data`（机器种子、密钥、Token 密文、models.json）与 `<安装目录>/workspace`（项目文件）独立于程序版本，更新不丢失。
+- **更新**：运行 `scripts/update.sh`（Windows：`scripts\update.ps1`）。Docker 模式拉取/构建新镜像并重建容器；原生模式下载新版本原子切换并健康检查，失败自动回滚；支持 `--check`、`--force`。
+- **环境变量**：`FORGEAI_HOME`（安装目录）、`FORGEAI_REPO`（默认 `kiartap/ForgeAI`）、`FORGEAI_ASSET_BASE`（发布资源镜像前缀）、`FORGEAI_RELEASE_TAG`（指定版本号）。
+
 ## 启动
 
 ```bash

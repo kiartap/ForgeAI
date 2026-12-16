@@ -31,10 +31,56 @@ ForgeAI/
 │       └── views/         # 侧栏 / 顶栏 / 会话 / 输入区 / Dock 面板 / 任务 / 状态栏
 ├── headless/              # 无头模式可执行入口（Dart VM）
 ├── plugins/example-plugin/# 最小 Dart 原生插件示例
-├── scripts/               # 一键安装脚本（显示命令与权限）
+├── scripts/               # 一键安装/更新脚本（Linux + Windows 单文件；显示命令与权限）
 ├── docs/                  # 架构 / 安全 / 插件 / 无头说明
 └── .github/workflows/     # 打 tag 构建 Windows + Linux 并发布
 ```
+
+## 一键安装（Windows / Linux）
+
+只需下载一个安装脚本（`scripts/install.sh`，内嵌 Windows PowerShell 实现；`scripts/install.ps1` 是 Windows 薄壳入口，缺少 `install.sh` 时会自动下载）。运行后选择安装模式，脚本会自动补全环境、生成 Token、启动服务，并按公网可达性给出访问地址。
+
+**Linux：**
+
+```bash
+bash scripts/install.sh
+# 或指定模式 / 端口 / Token（非交互）
+bash scripts/install.sh --mode docker --port 8787 --yes
+```
+
+**Windows（PowerShell）：**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+# 或指定模式（WSL / Git Bash 中也可直接 bash scripts/install.sh）
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -mode native -yes
+```
+
+**安装模式（运行后菜单选择）：**
+
+1. **Docker 模式（推荐）**：未安装 Docker 时自动安装 Docker Engine（Linux 官方脚本 get.docker.com）/ Docker Desktop（Windows winget），补全 Compose 插件，生成 `docker-compose.yml` 并拉取 `ghcr.io/kiartap/forgeai:latest`（镜像不可用时自动克隆源码本地构建）。数据挂载在 `~/ForgeAI/data` 与 `~/ForgeAI/workspace`，重建容器不丢失。
+2. **原生直装（无需 Docker）**：下载 Release 中的预编译无头服务 `forgeai-headless-{linux-x64,windows-x64}` 到 `~/ForgeAI/versions/`，生成启动脚本并后台启动；若发布资源不可用，自动回退为源码运行（补全 git，下载 Dart SDK 到 `~/ForgeAI/tools`，`dart pub get` 后启动）。
+
+**安装完成后脚本会：**
+
+- 自动生成访问 Token（随机 48 位十六进制，权限 600 保存于 `~/ForgeAI/.env`，重复安装/更新自动复用）；
+- 自动检测公网可达性：本机具备公网 IP、UPnP 映射成功或公网探测可达时给出 `http://<公网IP>:<端口>`；否则给出 `http://<内网IP>:<端口>`（同时提示公网 IP 与放行方法）；
+- 在终端醒目展示访问地址与 Token，并保存到 `~/ForgeAI/访问信息.txt`（权限 600）；
+- 安装前展示将执行的命令与所需权限（Linux 的 sudo / Windows 的 winget、防火墙规则），确认后才执行，`--yes` 可跳过确认。
+
+**更新（保留数据，独立脚本）：** `scripts/update.sh`（内嵌 Windows 实现，薄壳入口 `scripts/update.ps1`）
+
+```bash
+bash scripts/update.sh            # 检查并更新到最新版本
+bash scripts/update.sh --check    # 只检查版本，不做修改
+bash scripts/update.sh --force    # 强制重装当前最新版本
+```
+
+- Docker 模式：`docker compose pull`（失败则同步源码并重新 `compose build`）→ `compose up -d`，`./data` 与 `./workspace` 保持不变；
+- 原生模式：下载新版本 → 原子切换 `current` 软链 → 重启并做健康检查，失败自动回滚旧版本；`data/`、`workspace/`、`.env`（Token）均保留；
+- 源码回退模式：`git` 拉取最新代码并更新依赖后重启。
+
+安装目录可通过 `--home` 或环境变量 `FORGEAI_HOME` 指定（默认 `~/ForgeAI`）。数据目录固定为 `<安装目录>/data`（密钥/模型配置/Token 密文/机器种子），项目文件在 `<安装目录>/workspace`。
 
 ## 核心特性
 

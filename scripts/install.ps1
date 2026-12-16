@@ -1,48 +1,34 @@
-# ForgeAI 原生环境一键安装脚本（Windows）
-# 强制要求：显示将安装的内容、执行的命令和需要的权限，绝不静默安装。
+# ForgeAI 一键安装脚本（Windows 入口薄壳）
+# 真正的 Windows 实现内嵌在 scripts/install.sh 中（跨平台单文件）：
+#   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+# 若同目录缺少 install.sh，会自动从 GitHub 仓库下载一份到临时目录再执行。
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch {}
 
-Write-Host "=========================================="
-Write-Host " ForgeAI 原生编译环境安装脚本 (Windows)"
-Write-Host "=========================================="
-Write-Host
-Write-Host "即将安装/检查以下工具："
-Write-Host "  - git          版本控制"
-Write-Host "  - Dart SDK     ForgeAI 核心库与无头服务"
-Write-Host "  - Flutter      Windows 桌面 UI"
-Write-Host
-Write-Host "需要的权限："
-Write-Host "  - winget 可能需要管理员权限"
-Write-Host
-Write-Host "将执行的命令："
-Write-Host "  winget install --id Git.Git"
-Write-Host "  winget install --id Google.DartSDK"
-Write-Host "  winget install --id Google.Flutter"
-Write-Host
-
-$answer = Read-Host "是否继续？输入 yes 确认"
-if ($answer -ne "yes") {
-  Write-Host "已取消，未做任何更改。"
-  exit 0
+$markerStart = '#__FORGEAI_PS_START__'
+$markerEnd = '#__FORGEAI_PS_END__'
+$repo = 'kiartap/ForgeAI'
+if ($env:FORGEAI_REPO) { $repo = $env:FORGEAI_REPO }
+$selfDir = $PSScriptRoot
+if (-not $selfDir) { $selfDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+$shPath = Join-Path $selfDir 'install.sh'
+if (-not (Test-Path $shPath)) {
+  $shPath = Join-Path $env:TEMP 'forgeai-install.sh'
+  Write-Host '[信息] 同目录未找到 install.sh，正在从 GitHub 下载...'
+  $wc = New-Object System.Net.WebClient
+  try { $wc.DownloadFile('https://raw.githubusercontent.com/' + $repo + '/main/scripts/install.sh', $shPath) } finally { $wc.Dispose() }
 }
-
-function Install-Tool($id) {
-  if (Get-Command $id -ErrorAction SilentlyContinue) {
-    Write-Host "[OK] $id 已安装"
-    return
-  }
-  Write-Host "[INSTALL] 安装 $id（可能需要管理员权限）"
-  winget install --id $id
-}
-
-# git 的可执行名与 winget id 不同，单独处理
-if (Get-Command git -ErrorAction SilentlyContinue) {
-  Write-Host "[OK] git 已安装"
-} else {
-  Write-Host "[INSTALL] 安装 Git.Git（可能需要管理员权限）"
-  winget install --id Git.Git
-}
-
-Write-Host
-Write-Host "完成后运行："
-Write-Host "  cd core; dart pub get; dart test"
-Write-Host "  cd app; flutter pub get; flutter run -d windows"
+$text = [System.IO.File]::ReadAllText($shPath, [System.Text.Encoding]::UTF8)
+$mStart = [regex]::Match($text, ('(?m)^' + [regex]::Escape($markerStart) + '\s*$'))
+$mEnd = [regex]::Match($text, ('(?m)^' + [regex]::Escape($markerEnd) + '\s*$'))
+if (-not $mStart.Success -or -not $mEnd.Success -or $mEnd.Index -le $mStart.Index) { Write-Host '[错误] install.sh 中缺少 Windows 实现段，请重新下载最新脚本。' -ForegroundColor Red; exit 1 }
+$payload = $text.Substring($mStart.Index + $mStart.Length, $mEnd.Index - $mStart.Index - $mStart.Length)
+$tmp = Join-Path $env:TEMP ('forgeai-install-' + [guid]::NewGuid().ToString('N') + '.ps1')
+[System.IO.File]::WriteAllText($tmp, $payload, (New-Object System.Text.UTF8Encoding($true)))
+$argList = @()
+foreach ($a in $args) { $argList += [string]$a }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmp @argList
+$code = $LASTEXITCODE
+Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+exit $code
