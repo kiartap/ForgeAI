@@ -216,10 +216,10 @@ update_docker() {
 update_native() {
   local start_sh="$FORGEAI_HOME/start.sh"
   [ -x "$start_sh" ] || die "缺少 $start_sh，请重新运行 install.sh。"
-  step "停止当前服务…"
-  "$start_sh" stop >/dev/null 2>&1 || true
 
   if [ "$RUNTIME" = "source" ]; then
+    step "停止当前服务…"
+    "$start_sh" stop >/dev/null 2>&1 || true
     step "源码模式更新：拉取最新源码并更新依赖…"
     ensure_git
     local src="${SRC_DIR:-$FORGEAI_HOME/src}"
@@ -269,6 +269,9 @@ update_native() {
   [ -f "$tmp/forgeai-headless" ] || { rm -rf "$tmp"; die "更新包中缺少 forgeai-headless，旧版本未改动。"; }
   chmod +x "$tmp/forgeai-headless"
   rm -rf "$dest"; mv "$tmp" "$dest"
+
+  step "停止当前服务…"
+  "$start_sh" stop >/dev/null 2>&1 || true
 
   local prev_link="" prev_ver="$VERSION"
   if [ -L "$FORGEAI_HOME/current" ]; then prev_link="$(readlink "$FORGEAI_HOME/current" || true)"; fi
@@ -575,10 +578,10 @@ function Copy-DirContent([string]$fromDir, [string]$toDir) {
 function Update-NativeWin {
   $startPs1 = Join-Path $script:HomeDir 'start.ps1'
   if (-not (Test-Path $startPs1)) { Die '缺少 start.ps1，请重新运行 install.ps1。' }
-  Write-Step '停止当前服务...'
-  try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startPs1 stop *> $null } catch {}
 
   if ($Runtime -eq 'source') {
+    Write-Step '停止当前服务...'
+    try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startPs1 stop *> $null } catch {}
     Write-Step '源码模式更新：拉取最新源码并更新依赖...'
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
       if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -652,6 +655,9 @@ function Update-NativeWin {
   }
   if (Test-Path $verDir) { Remove-Item -Recurse -Force $verDir }
   Move-Item -Path $tmpDir -Destination $verDir
+
+  Write-Step '停止当前服务...'
+  try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startPs1 stop *> $null } catch {}
 
   $cur = Join-Path $script:HomeDir 'current'
   $prev = Join-Path $script:HomeDir 'previous'

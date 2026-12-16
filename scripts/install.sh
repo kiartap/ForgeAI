@@ -294,6 +294,18 @@ port_free() {
   fi
 }
 
+# 判断端口是否由本安装目录的 ForgeAI Docker 容器占用（重装时保留原端口）
+docker_port_self() {
+  local p="$1" out=""
+  have docker || return 1
+  out="$(docker ps --filter 'name=^/forgeai$' --format '{{.Ports}}' 2>/dev/null || true)"
+  [ -n "$out" ] || out="$($SUDO docker ps --filter 'name=^/forgeai$' --format '{{.Ports}}' 2>/dev/null || true)"
+  case "$out" in
+    *":${p}->"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 http_code() {
   curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1" 2>/dev/null || true
 }
@@ -328,9 +340,13 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; th
   die "无效端口：$PORT"
 fi
 if [ "$SELF_RUNNING" != "1" ] && ! port_free "$PORT"; then
-  warn "端口 $PORT 已被其他程序占用，自动寻找可用端口…"
-  while ! port_free "$PORT" && [ "$PORT" -lt 65000 ]; do PORT=$((PORT + 1)); done
-  ok "改用端口：$PORT"
+  if [ "${OLD_ENV[FORGEAI_MODE]:-}" = "docker" ] && docker_port_self "$PORT"; then
+    SELF_RUNNING=1
+  else
+    warn "端口 $PORT 已被其他程序占用，自动寻找可用端口…"
+    while ! port_free "$PORT" && [ "$PORT" -lt 65000 ]; do PORT=$((PORT + 1)); done
+    ok "改用端口：$PORT"
+  fi
 fi
 
 # Token：参数优先，否则复用已有，否则随机生成
@@ -541,6 +557,11 @@ install_docker_mode() {
     echo "FORGEAI_WORKSPACE='$WORKSPACE_DIR'"
   } >> "$ENV_FILE"
 
+  if [ "${OLD_ENV[FORGEAI_MODE]:-}" = "native" ] && [ -x "$FORGEAI_HOME/start.sh" ]; then
+    step "停止旧的本地服务…"
+    "$FORGEAI_HOME/start.sh" stop >/dev/null 2>&1 || true
+  fi
+
   step "启动容器（首次会拉取镜像或本地构建，可能需要几分钟）…"
   local pulled=0
   # 必须在安装目录执行，确保 docker compose 读取同目录的 .env（FORGEAI_TOKEN 等）
@@ -719,6 +740,10 @@ install_native_mode() {
   if [ -x "$FORGEAI_HOME/start.sh" ] && [ -f "$FORGEAI_HOME/.env" ]; then
     step "停止正在运行的旧服务…"
     "$FORGEAI_HOME/start.sh" stop >/dev/null 2>&1 || true
+  fi
+  if [ "${OLD_ENV[FORGEAI_MODE]:-}" = "docker" ] && have docker; then
+    step "停止旧的 Docker 容器…"
+    (docker rm -f forgeai >/dev/null 2>&1 || $SUDO docker rm -f forgeai >/dev/null 2>&1 || true)
   fi
 
   local tag asset="$FORGEAI_HOME/forgeai-headless-download.tar.gz"
@@ -1022,9 +1047,19 @@ elseif ($script:OldEnv.ContainsKey('FORGEAI_PORT')) { $Port = [int]$script:OldEn
 else { $Port = 8787 }
 if ($Port -lt 1 -or $Port -gt 65535) { Die ("无效端口：" + $Port) }
 if (-not $Running -and -not (Test-PortFree $Port)) {
-  Write-WarnMsg ("端口 " + $Port + " 已被其他程序占用，自动寻找可用端口...")
-  while (-not (Test-PortFree $Port) -and $Port -lt 65000) { $Port++ }
-  Write-Ok ("改用端口：" + $Port)
+  $ownDockerPort = $false
+  if ($script:OldEnv.ContainsKey('FORGEAI_MODE') -and $script:OldEnv['FORGEAI_MODE'] -eq 'docker') {
+    try {
+      $portsText = (& docker ps --filter 'name=^/forgeai$' --format '{{.Ports}}' 2>$null) -join ' '
+      if ($portsText -match (':' + $Port + '->')) { $ownDockerPort = $true }
+    } catch {}
+  }
+  if ($ownDockerPort) { $Running = $true }
+  else {
+    Write-WarnMsg ("端口 " + $Port + " 已被其他程序占用，自动寻找可用端口...")
+    while (-not (Test-PortFree $Port) -and $Port -lt 65000) { $Port++ }
+    Write-Ok ("改用端口：" + $Port)
+  }
 }
 
 if ($TokenArg) { $Token = $TokenArg }
@@ -1491,6 +1526,11 @@ function Install-DockerModeWin {
   Write-ComposeFile
   Write-BaseEnv 'docker'
 
+  if ($script:OldEnv.ContainsKey('FORGEAI_MODE') -and $script:OldEnv['FORGEAI_MODE'] -eq 'native') {
+    $oldStart = Join-Path $script:HomeDir 'start.ps1'
+    if (Test-Path $oldStart) { try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $oldStart stop *> $null } catch {} }
+  }
+
   Write-Step '启动容器（首次会拉取镜像或本地构建，可能需要几分钟）...'
   Push-Location $script:HomeDir
   $pulled = $false
@@ -1612,6 +1652,9 @@ function Install-NativeModeWin {
   if ((Test-Path $startPs1) -and (Test-Path $script:EnvFile)) {
     Write-Step '停止正在运行的旧服务...'
     try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startPs1 stop *> $null } catch {}
+  }
+  if ($script:OldEnv.ContainsKey('FORGEAI_MODE') -and $script:OldEnv['FORGEAI_MODE'] -eq 'docker') {
+    try { & docker rm -f forgeai *> $null } catch {}
   }
   $tag = Get-LatestTag
   if (-not $tag) { $tag = 'latest' }
