@@ -11,6 +11,7 @@ import '../models/model_manager.dart';
 import '../terminal/terminal_shell.dart';
 import '../tools/logger.dart';
 import '../workspace/workspace.dart';
+import 'agent_tool_registry.dart';
 import 'plugin.dart';
 import 'plugin_bridge.dart';
 
@@ -65,6 +66,9 @@ class PluginHost {
   /// 危险操作（覆盖 / 删除 / 批量替换）的确认回调。
   final Future<bool> Function(String path, String op)? confirm;
 
+  /// 插件工具注册中心：插件通过 tool.register 把工具登记到这里供 Agent 调用。
+  final AgentToolRegistry? toolRegistry;
+
   PluginHost({
     required this.manager,
     required this.models,
@@ -72,6 +76,7 @@ class PluginHost {
     required this.workspaceFor,
     this.onNotification,
     this.confirm,
+    this.toolRegistry,
   });
 
   /// 宿主能力目录（供插件发现与外部查询）。
@@ -91,6 +96,9 @@ class PluginHost {
     HostCapability('model.complete', 'model', '调用已配置的 OpenAI 兼容模型补全'),
     HostCapability('terminal.run', 'terminal', '在项目目录执行命令（需确认）'),
     HostCapability('notify.emit', 'notification', '向宿主推送一条通知'),
+    HostCapability('tool.register', null, '向主控 Agent 注册一个可被调用的插件工具'),
+    HostCapability('tool.unregister', null, '注销本插件注册的工具'),
+    HostCapability('tool.list', null, '列出当前所有已注册的插件工具'),
   ];
 
   List<Map<String, dynamic>> capabilitiesJson() =>
@@ -245,6 +253,55 @@ class PluginHost {
         at: DateTime.now(),
       ));
       return <String, dynamic>{'emitted': true};
+    });
+
+    // ---- 插件工具注册（供主控 Agent 通过 function calling 调用） ----
+    bridge.registerHandler('tool.register', null, (Object? p) async {
+      final Map<String, dynamic> a = _args(p);
+      if (toolRegistry == null) {
+        throw PluginRpcException(-32005, '工具注册中心未装配');
+      }
+      final String name = _requireString(a, 'name');
+      final String description = _requireString(a, 'description');
+      final Map<String, dynamic> schema = a['input_schema'] is Map
+          ? Map<String, dynamic>.from(a['input_schema'] as Map)
+          : <String, dynamic>{
+              'type': 'object',
+              'properties': <String, dynamic>{},
+            };
+      final String? permission = a['permission'] as String?;
+      try {
+        final RegisteredTool tool = toolRegistry!.register(
+          pluginId: pluginId,
+          name: name,
+          description: description,
+          inputSchema: schema,
+          requiredPermission: permission,
+        );
+        return <String, dynamic>{'registered': true, 'tool': tool.toJson()};
+      } on StateError catch (e) {
+        throw PluginRpcException(-32003, e.message);
+      } on ArgumentError catch (e) {
+        throw PluginRpcException(-32602, e.message);
+      }
+    });
+
+    bridge.registerHandler('tool.unregister', null, (Object? p) async {
+      final Map<String, dynamic> a = _args(p);
+      if (toolRegistry == null) {
+        throw PluginRpcException(-32005, '工具注册中心未装配');
+      }
+      final int removed = toolRegistry!.unregister(
+        pluginId,
+        a['name'] as String?,
+      );
+      return <String, dynamic>{'unregistered': removed};
+    });
+
+    bridge.registerHandler('tool.list', null, (Object? p) async {
+      final List<Map<String, dynamic>> tools =
+          toolRegistry?.toJsonList() ?? <Map<String, dynamic>>[];
+      return <String, dynamic>{'tools': tools, 'count': tools.length};
     });
 
     return bridge;

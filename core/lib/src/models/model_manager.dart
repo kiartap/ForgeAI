@@ -64,6 +64,25 @@ class ModelManager {
     return client.complete(cfg, prompt, systemPrompt: systemPrompt);
   }
 
+  /// 带工具定义的补全（function calling），使用指定配置。
+  Future<CompletionResult> completeWithTools(
+    String configId,
+    String prompt, {
+    String? systemPrompt,
+    List<ChatMessage>? history,
+    List<Map<String, dynamic>>? tools,
+  }) {
+    final ModelConfig? cfg = _configs[configId];
+    if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
+    return client.completeWithTools(
+      cfg,
+      prompt,
+      systemPrompt: systemPrompt,
+      history: history,
+      tools: tools,
+    );
+  }
+
   Stream<StreamChunk> stream(String configId, String prompt, {String? systemPrompt}) {
     final ModelConfig? cfg = _configs[configId];
     if (cfg == null) throw ModelCallException('未找到模型配置: $configId');

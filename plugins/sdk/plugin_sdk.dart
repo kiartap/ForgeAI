@@ -44,6 +44,12 @@ class ForgePlugin {
   StreamSubscription<String>? _sub;
   bool _inputClosed = false;
 
+  /// 已注册的插件工具处理器：工具名 -> 执行函数。
+  final Map<String, Future<Object?> Function(Map<String, dynamic> args)>
+      _toolHandlers =
+      <String, Future<Object?> Function(Map<String, dynamic> args)>{};
+  bool _toolDispatcherInstalled = false;
+
   ForgePlugin({
     required this.pluginId,
     this.apiVersion = 1,
@@ -55,6 +61,59 @@ class ForgePlugin {
   /// 注册一个供宿主调用的方法。
   void on(String method, Future<Object?> Function(Object? params) handler) =>
       _handlers[method] = handler;
+
+  /// 向主控 Agent 注册一个工具，并本地登记其执行器。
+  ///
+  /// [handler] 在模型（通过宿主）调用该工具时执行，[args] 为 JSON 参数对象。
+  /// 返回的对象会作为工具结果回灌给模型。注册在插件 run() 的 body 中调用即可。
+  Future<void> registerTool({
+    required String name,
+    required String description,
+    Map<String, dynamic>? inputSchema,
+    String? permission,
+    required Future<Object?> Function(Map<String, dynamic> args) handler,
+  }) async {
+    // 首次注册时安装唯一的 tool.invoke 分发器。
+    if (!_toolDispatcherInstalled) {
+      _toolDispatcherInstalled = true;
+      on('tool.invoke', (Object? params) async {
+        final Map<String, dynamic> p = params is Map
+            ? Map<String, dynamic>.from(params)
+            : <String, dynamic>{};
+        final String toolName = (p['name'] as String?) ?? '';
+        final Map<String, dynamic> args = p['arguments'] is Map
+            ? Map<String, dynamic>.from(p['arguments'] as Map)
+            : <String, dynamic>{};
+        final Future<Object?> Function(Map<String, dynamic> args)? h =
+            _toolHandlers[toolName];
+        if (h == null) {
+          return <String, dynamic>{
+            'error': <String, dynamic>{'code': -32601, 'message': 'unknown tool: $toolName'},
+          };
+        }
+        try {
+          final Object? result = await h(args);
+          return <String, dynamic>{'ok': true, 'result': result};
+        } catch (e) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': <String, dynamic>{'code': -32000, 'message': e.toString()},
+          };
+        }
+      });
+    }
+    _toolHandlers[name] = handler;
+    final Map<String, dynamic> payload = <String, dynamic>{
+      'name': name,
+      'description': description,
+      'input_schema': inputSchema ?? <String, dynamic>{
+        'type': 'object',
+        'properties': <String, dynamic>{},
+      },
+    };
+    if (permission != null) payload['permission'] = permission;
+    await call('tool.register', payload);
+  }
 
   /// 握手并进入消息循环；[body] 可执行初始化调用，返回后保持监听直到宿主关闭 stdin。
   Future<void> run([Future<void> Function(ForgePlugin plugin)? body]) async {

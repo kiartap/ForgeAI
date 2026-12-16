@@ -27,6 +27,7 @@ export 'src/models/model_client.dart';
 export 'src/models/model_manager.dart';
 
 // Plugins
+export 'src/plugins/agent_tool_registry.dart';
 export 'src/plugins/manifest.dart';
 export 'src/plugins/plugin.dart';
 export 'src/plugins/plugin_bridge.dart';

@@ -30,7 +30,7 @@ plugins/sdk/plugin_sdk.dart   # 插件侧 SDK（无第三方依赖）
 
 ## 宿主暴露的能力
 
-`GET /api/plugins/capabilities` 返回完整目录（当前 15 项）：
+`GET /api/plugins/capabilities` 返回完整目录（当前 18 项）：
 
 | 方法 | 权限 | 说明 |
 |------|------|------|
@@ -41,8 +41,35 @@ plugins/sdk/plugin_sdk.dart   # 插件侧 SDK（无第三方依赖）
 | `model.complete` | `model` | 调用已配置的 OpenAI 兼容模型补全 |
 | `terminal.run` | `terminal` | 在项目目录执行命令（需确认） |
 | `notify.emit` | `notification` | 向宿主推送通知 |
+| `tool.register` / `tool.unregister` / `tool.list` | 无 | 向主控 Agent 注册 / 注销 / 列出可被模型调用的工具 |
 
 文件类能力复用 `Workspace`：路径沙箱、修改前快照、差异与撤销全部生效，插件无法越权访问项目外路径。
+
+## 注册可被模型调用的工具（Agent function calling）
+
+插件不仅能自己调用宿主能力，还能**向主控 Agent 注册工具**，让模型像调用内置工具一样调用插件功能——这是最接近「插件扩展 Agent 能力」的形态。
+
+链路：插件 `tool.register` 登记工具名 / 描述 / JSON Schema → 注册表按权限放行 → SubAgent 调用模型时把这些工具作为 OpenAI `tools` 定义提交 → 模型返回 `tool_calls` → 宿主按工具名路由回注册它的插件进程执行 → 结果作为 `role=tool` 消息回灌模型 → 模型输出最终答复（多轮，默认上限 5 轮）。模型不支持 function calling 时，自动降级为文本协议（`<<<TOOL:{...}>>>`）。
+
+```dart
+await plugin.run((p) async {
+  await p.registerTool(
+    name: 'text.stats',
+    description: '统计文本的行数/词数/字符数',
+    inputSchema: {
+      'type': 'object',
+      'properties': {'text': {'type': 'string'}},
+      'required': ['text'],
+    },
+    handler: (args) async {
+      final text = (args['text'] as String?) ?? '';
+      return {'words': text.split(RegExp(r'\s+')).length};
+    },
+  );
+});
+```
+
+工具若需宿主能力（如读写文件），在 `registerTool` 时声明 `permission`，并在 handler 内 `p.call('fs.read', ...)`；权限未声明或未授予时工具无法登记 / 调用（`AgentToolRegistry` 统一校验）。示例插件 `plugins/example-plugin/main.dart` 注册了 `text.stats`（纯本地）与 `fs.peek`（调用宿主文件能力）两个工具。
 
 ## 用 SDK 写插件
 
@@ -75,6 +102,9 @@ SDK 只依赖 `dart:io` / `dart:convert`，插件目录无需 `pubspec.yaml` 即
 | `POST /api/plugins/permission` | 用户授权（body: `id`, `grant[]`） |
 | `POST /api/plugins/disable` / `unload` | 禁用 / 终止并卸载 |
 | `GET /api/plugins/notifications` | 插件通知记录 |
+| `GET /api/tools` | 已注册的插件工具列表 |
+| `POST /api/tools/call` | 直接调用某工具（body: `name`, `arguments?`），便于调试 |
+| `POST /api/tools/unregister` | 注销工具（body: `plugin_id`, `name?`） |
 
 ## 生命周期与隔离
 
@@ -84,7 +114,10 @@ SDK 只依赖 `dart:io` / `dart:convert`，插件目录无需 `pubspec.yaml` 即
 
 ## 端到端验证
 
-`core/test/plugin_e2e_test.dart` 会真实启动示例插件进程，验证：RPC 创建文件真实落盘、通知推送、宿主反向调用、未声明权限被拒绝（`core test` 全绿）。
+- `core/test/plugin_e2e_test.dart`：真实启动插件进程，验证 RPC 创建文件真实落盘、通知推送、宿主反向调用、未声明权限被拒绝。
+- `core/test/agent_tool_test.dart`：注册表注册/路由/权限、本地 mock OpenAI 端点解析 `tool_calls`、真实插件进程注册工具后 SubAgent 完整工具回路（工具执行 + 结果回灌，两轮模型调用）；全部 `core test` 全绿。
+
+编译产物实测：编译 headless 可执行文件 → 启动服务 → HTTP 走登录/装插件/load/工具列表/直接调用工具；再配置本地 mock 模型提交需求，消息总线确认模型发起 `tool_calls`、插件工具真实执行（`text.stats` 返回行数/词数/字符数）并回灌模型得到最终答复。
 
 ## 首版范围
 

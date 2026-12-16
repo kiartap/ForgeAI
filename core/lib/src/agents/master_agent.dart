@@ -9,6 +9,7 @@ import 'agent.dart';
 import 'sub_agent.dart';
 import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
+import '../plugins/agent_tool_registry.dart';
 import '../rpc/message_schema.dart';
 import '../tasks/task.dart';
 import '../tasks/task_queue.dart';
@@ -55,6 +56,17 @@ class MasterAgent extends Agent {
   /// 用户覆盖的角色→子 Agent 分配（role -> subAgentId）。
   final Map<String, String> roleAssignments = <String, String>{};
 
+  /// 插件工具注册中心：装配后自动注入给所有子 Agent，使其能调用插件工具。
+  AgentToolRegistry? toolRegistry;
+
+  /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
+  void attachToolRegistry(AgentToolRegistry registry) {
+    toolRegistry = registry;
+    for (final SubAgent a in _subAgents.values) {
+      a.toolRegistry ??= registry;
+    }
+  }
+
   MasterAgent({
     required String id,
     required MessageBus bus,
@@ -70,7 +82,10 @@ class MasterAgent extends Agent {
           bus: bus,
         );
 
-  void registerSubAgent(SubAgent agent) => _subAgents[agent.id] = agent;
+  void registerSubAgent(SubAgent agent) {
+    if (toolRegistry != null) agent.toolRegistry ??= toolRegistry;
+    _subAgents[agent.id] = agent;
+  }
 
   List<SubAgent> get subAgents => _subAgents.values.toList(growable: false);
 
@@ -201,6 +216,9 @@ class MasterAgent extends Agent {
       final Task? task = queue.next();
       if (task == null) break;
       final SubAgent? agent = _pick(task.role);
+      if (agent != null && toolRegistry != null) {
+        agent.toolRegistry ??= toolRegistry;
+      }
       if (agent == null) {
         task.fail('没有可用的子 Agent 处理角色: ${task.role}');
         results[task.id] = AgentResult.failure('no sub agent for ${task.role}');

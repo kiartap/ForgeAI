@@ -17,8 +17,10 @@ import '../build/build_environment.dart';
 import '../build/build_result.dart';
 import '../build/docker_environment.dart';
 import '../build/native_environment.dart';
+import '../models/model_client.dart';
 import '../models/model_config.dart';
 import '../models/model_manager.dart';
+import '../plugins/agent_tool_registry.dart';
 import '../plugins/plugin.dart';
 import '../plugins/plugin_host.dart';
 import '../plugins/plugin_runner.dart';
@@ -57,6 +59,9 @@ class WebServer {
   /// 插件加载器（真正运行 Dart 插件入口）。
   late final PluginRunner pluginRunner;
 
+  /// 插件工具注册中心：插件登记工具，主控 Agent 通过 function calling 调用。
+  late final AgentToolRegistry toolRegistry;
+
   /// 插件主动通知的最近记录（供 UI 拉取）。
   final List<Map<String, dynamic>> _pluginNotifications =
       <Map<String, dynamic>>[];
@@ -89,6 +94,24 @@ class WebServer {
     this.master,
     PermissionPolicy? filePolicy,
   }) : pluginManager = pluginManager ?? PluginManager() {
+    // 工具注册中心：callTool 延迟引用 pluginRunner（构造时尚未赋值，运行时才调用）。
+    toolRegistry = AgentToolRegistry(
+      callTool: (String pluginId, String method, Object? params) async {
+        final RpcMessage resp =
+            await pluginRunner.call(pluginId, method, params);
+        if (resp.type == RpcMessageType.error) {
+          return <String, dynamic>{
+            'error': resp.error ?? <String, dynamic>{'message': 'tool call failed'},
+          };
+        }
+        // 直接回传插件的原始返回；SDK 的 {ok,result}/{ok,error} 包装由
+        // AgentToolRegistry.invoke 统一解析，避免此处重复解包。
+        return resp.result;
+      },
+      hasPermission: (String pluginId, String permission) =>
+          this.pluginManager.hasPermission(pluginId, permission),
+    );
+
     pluginHost = PluginHost(
       manager: this.pluginManager,
       models: models,
@@ -101,6 +124,7 @@ class WebServer {
         }
         logger.info('plugin:${n.pluginId}', 'notify ${n.method}');
       },
+      toolRegistry: toolRegistry,
     );
     pluginRunner = PluginRunner(
       manager: this.pluginManager,
@@ -108,6 +132,8 @@ class WebServer {
       pluginRoot: Platform.environment['FORGEAI_PLUGIN_ROOT'],
       host: pluginHost,
     );
+    // 把工具注册中心注入主控 Agent 及其所有子 Agent。
+    master?.attachToolRegistry(toolRegistry);
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
@@ -284,6 +310,36 @@ class WebServer {
           'ok': s != null,
           'granted': s?.grantedPermissions.toList() ?? <String>[],
         });
+      } else if (path == '/api/tools' && method == 'GET') {
+        // 已注册的插件工具（供 UI 展示与调试）。
+        _json(res, <String, dynamic>{
+          'tools': toolRegistry.toJsonList(),
+          'count': toolRegistry.count,
+        });
+      } else if (path == '/api/tools/call' && method == 'POST') {
+        // 直接调用某个插件工具：body { name, arguments? }。
+        final Map<String, dynamic> data = await _readBody(req);
+        final String name = data['name'] as String? ?? '';
+        final Map<String, dynamic> args = data['arguments'] is Map
+            ? Map<String, dynamic>.from(data['arguments'] as Map)
+            : <String, dynamic>{};
+        if (name.isEmpty || toolRegistry.get(name) == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'tool_not_found', 'name': name});
+        } else {
+          final ToolInvocationResult r =
+              await toolRegistry.invoke(ToolCall('api', name, args));
+          _json(res, <String, dynamic>{
+            'ok': r.ok,
+            'result': r.value,
+            'error': r.error,
+          });
+        }
+      } else if (path == '/api/tools/unregister' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final String pluginId = data['plugin_id'] as String? ?? '';
+        final int removed = toolRegistry.unregister(pluginId, data['name'] as String?);
+        _json(res, <String, dynamic>{'ok': true, 'removed': removed});
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
           'messages': bus.history
