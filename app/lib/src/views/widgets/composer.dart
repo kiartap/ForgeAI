@@ -99,9 +99,9 @@ class _ComposerState extends State<Composer> {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         hintText: '描述你想要构建的内容, / 调用指令, @ 文件或对话',
-                        hintStyle: TextStyle(color: AppColors.ink4, fontSize: 14),
-                        contentPadding:
-                            EdgeInsets.fromLTRB(14, 2, 14, 4),
+                        hintStyle:
+                            TextStyle(color: AppColors.ink4, fontSize: 14),
+                        contentPadding: EdgeInsets.fromLTRB(14, 2, 14, 4),
                       ),
                       onSubmitted: (_) {
                         if (!busy) widget.onSubmit();
@@ -121,8 +121,7 @@ class _ComposerState extends State<Composer> {
                             icon: Icons.format_list_bulleted_rounded,
                             label: '计划',
                             active: widget.planMode,
-                            onTap: () =>
-                                widget.onTogglePlan(!widget.planMode),
+                            onTap: () => widget.onTogglePlan(!widget.planMode),
                           ),
                           const Spacer(),
                           Flexible(
@@ -134,9 +133,8 @@ class _ComposerState extends State<Composer> {
                           const SizedBox(width: 8),
                           _SendButton(
                             busy: busy,
-                            onTap: busy
-                                ? widget.state.cancelAll
-                                : widget.onSubmit,
+                            onTap:
+                                busy ? widget.state.cancelAll : widget.onSubmit,
                           ),
                         ],
                       ),
@@ -156,8 +154,8 @@ class _ComposerState extends State<Composer> {
                     InkWell(
                       onTap: widget.state.cancelAll,
                       child: const Text('停止',
-                          style: TextStyle(
-                              fontSize: 11.5, color: AppColors.ink2)),
+                          style:
+                              TextStyle(fontSize: 11.5, color: AppColors.ink2)),
                     ),
                   ],
                 )
@@ -189,7 +187,6 @@ class _ModelEffortButton extends StatefulWidget {
 class _ModelEffortButtonState extends State<_ModelEffortButton>
     with SingleTickerProviderStateMixin {
   final GlobalKey _key = GlobalKey();
-  final TextEditingController _custom = TextEditingController();
   OverlayEntry? _entry;
   late final AnimationController _anim;
   bool _busy = false;
@@ -231,7 +228,6 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
   @override
   void dispose() {
     _anim.dispose();
-    _custom.dispose();
     _close(immediate: true);
     super.dispose();
   }
@@ -245,11 +241,11 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
     if (box == null) return;
     final Offset pos = box.localToGlobal(Offset.zero);
     final Size screen = MediaQuery.of(context).size;
-    final double left =
-        (pos.dx + box.size.width - _menuW).clamp(8.0, screen.width - _menuW - 8);
+    final double left = (pos.dx + box.size.width - _menuW)
+        .clamp(8.0, screen.width - _menuW - 8);
     // 弹层整体浮在发送框卡片上方，而不是压在档位行上。
     final double bottom =
-        (screen.height - pos.dy + 8 + 52).clamp(8.0, screen.height);
+        (screen.height - pos.dy + 8 + 96).clamp(8.0, screen.height);
     _entry = OverlayEntry(
       builder: (BuildContext ctx) => Stack(
         children: <Widget>[
@@ -273,12 +269,12 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
                     CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic),
                   ),
                   child: Container(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                          color: AppColors.lineStrong, width: 0.8),
+                      border:
+                          Border.all(color: AppColors.lineStrong, width: 0.8),
                       boxShadow: const <BoxShadow>[
                         BoxShadow(
                             color: Color(0x1F000000),
@@ -404,114 +400,23 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 6),
             child: Text(
-              '上游 /models 未声明思考档位，可在下方手工添加（如 low / high / xhigh）。',
-              style: TextStyle(
-                  fontSize: 11.5, color: AppColors.ink4, height: 1.6),
+              '上游 /models 未声明思考档位，可在设置 → 模型里勾选通用档位（low / high / xhigh 等）。',
+              style:
+                  TextStyle(fontSize: 11.5, color: AppColors.ink4, height: 1.6),
             ),
           )
         else ...<Widget>[
-          SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 5,
-              activeTrackColor: AppColors.ink,
-              inactiveTrackColor: AppColors.lineStrong,
-              thumbColor: Colors.white,
-              overlayShape:
-                  const RoundSliderOverlayShape(overlayRadius: 14),
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 3,
-              ),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 4),
+            child: _PillSlider(
+              stops: efforts,
+              index: idx.toDouble(),
+              onDragEnd: (int i) => _save(thinkingLevel: efforts[i]),
             ),
-            child: Slider(
-              value: idx.toDouble(),
-              min: 0,
-              max: (efforts.length - 1).toDouble(),
-              divisions: efforts.length > 1 ? efforts.length - 1 : null,
-              onChanged: efforts.length > 1
-                  ? (double v) => _save(
-                        thinkingLevel: efforts[
-                            v.round().clamp(0, efforts.length - 1)],
-                      )
-                  : null,
-            ),
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: efforts.map((String e) {
-              final bool on = e == cur;
-              return GestureDetector(
-                onTap: () => _save(thinkingLevel: e),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: on ? AppColors.bgActive : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    e,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: on ? FontWeight.w600 : FontWeight.w400,
-                      color: on ? AppColors.ink : AppColors.ink4,
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
           ),
         ],
-        const SizedBox(height: 12),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: SizedBox(
-                height: 32,
-                child: TextField(
-                  controller: _custom,
-                  style: const TextStyle(fontSize: 12),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    hintText: '自定义档位，如 xhigh',
-                    hintStyle: const TextStyle(
-                        fontSize: 12, color: AppColors.ink4),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(
-                          color: AppColors.lineStrong, width: 0.8),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(
-                          color: AppColors.lineStrong, width: 0.8),
-                    ),
-                  ),
-                  onSubmitted: (String _) => _addCustom(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            TextButton(
-              onPressed: _addCustom,
-              child: const Text('添加', style: TextStyle(fontSize: 12)),
-            ),
-          ],
-        ),
       ],
     );
-  }
-
-  void _addCustom() {
-    final String v = _custom.text.trim();
-    if (v.isEmpty) return;
-    final List<String> next = <String>[..._efforts];
-    if (!next.contains(v)) next.add(v);
-    _custom.clear();
-    _save(thinkingLevel: v, efforts: next);
   }
 
   @override
@@ -529,8 +434,7 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              const Icon(Icons.memory_rounded,
-                  size: 14, color: AppColors.ink2),
+              const Icon(Icons.memory_rounded, size: 14, color: AppColors.ink2),
               const SizedBox(width: 5),
               Flexible(
                 child: Text(
@@ -663,6 +567,163 @@ class _SendButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Codex 风格思考强度胶囊滑杆：整条胶囊填充 + 档位圆点 + 大号白色滑块，
+/// 拖动时跟手，松手吸附到最近档位并回弹。
+class _PillSlider extends StatefulWidget {
+  final List<String> stops;
+  final double index;
+  final ValueChanged<int> onDragEnd;
+  const _PillSlider({
+    required this.stops,
+    required this.index,
+    required this.onDragEnd,
+  });
+
+  @override
+  State<_PillSlider> createState() => _PillSliderState();
+}
+
+class _PillSliderState extends State<_PillSlider> {
+  static const double _trackH = 30;
+  static const double _thumb = 34;
+  static const double _pad = 15;
+
+  double? _drag; // 拖动中的连续位置（0..1）
+  bool _active = false;
+
+  int get _last => (widget.stops.length - 1).clamp(0, 1 << 20);
+  double get _rest => _last == 0 ? 0 : (widget.index.clamp(0, _last) / _last);
+  double get _pct => _drag ?? _rest;
+
+  void _update(double dx, double width) {
+    final double usable = (width - _pad * 2).clamp(1, double.infinity);
+    final double p = ((dx - _pad) / usable).clamp(0.0, 1.0);
+    setState(() => _drag = p);
+  }
+
+  void _settle() {
+    if (_drag == null) return;
+    final int i = (_drag! * _last).round().clamp(0, _last);
+    setState(() {
+      _drag = null;
+      _active = false;
+    });
+    final int cur = widget.index.clamp(0, _last).toInt();
+    if (widget.stops[i] != widget.stops[cur]) {
+      widget.onDragEnd(i);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool animate = _drag == null;
+    return SizedBox(
+      height: _trackH + 14,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints c) {
+          final double w = c.maxWidth;
+          final double usable = (w - _pad * 2).clamp(1, double.infinity);
+          final double cx = _pad + _pct * usable;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (TapDownDetails d) {
+              setState(() => _active = true);
+              _update(d.localPosition.dx, w);
+            },
+            onTapUp: (TapUpDetails _) => _settle(),
+            onHorizontalDragStart: (DragStartDetails d) {
+              setState(() => _active = true);
+              _update(d.localPosition.dx, w);
+            },
+            onHorizontalDragUpdate: (DragUpdateDetails d) =>
+                _update(d.localPosition.dx, w),
+            onHorizontalDragEnd: (DragEndDetails _) => _settle(),
+            onHorizontalDragCancel: _settle,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: <Widget>[
+                // 轨道
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  height: _trackH,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECECEE),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                // 填充
+                Positioned(
+                  left: 0,
+                  width: cx.clamp(_pad * 0.6, w),
+                  height: _trackH,
+                  child: AnimatedContainer(
+                    duration: animate
+                        ? const Duration(milliseconds: 220)
+                        : Duration.zero,
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      color: AppColors.ink,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                // 档位圆点
+                for (int i = 0; i <= _last; i++)
+                  Positioned(
+                    left: _pad + (_last == 0 ? 0 : i / _last) * usable - 2.5,
+                    child: Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: (_last == 0 ? 0 : i / _last) <= _pct + 1e-6
+                            ? Colors.white.withValues(alpha: 0.75)
+                            : const Color(0xFFB9BAC0),
+                      ),
+                    ),
+                  ),
+                // 滑块
+                AnimatedPositioned(
+                  duration: animate
+                      ? const Duration(milliseconds: 220)
+                      : Duration.zero,
+                  curve: Curves.easeOutCubic,
+                  left: (cx - _thumb / 2).clamp(0.0, w - _thumb),
+                  child: AnimatedScale(
+                    duration: const Duration(milliseconds: 140),
+                    curve: Curves.easeOut,
+                    scale: _active ? 1.1 : 1,
+                    child: Container(
+                      width: _thumb,
+                      height: _thumb,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: Colors.black
+                                .withValues(alpha: _active ? 0.26 : 0.16),
+                            blurRadius: _active ? 16 : 9,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

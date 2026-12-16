@@ -20,8 +20,12 @@ class _ModelsPanelState extends State<ModelsPanel> {
   bool _autoContext = true;
   double _compressRatio = 0.75;
   String _thinkingLevel = 'default';
-  final TextEditingController _thinkingLevelCtrl = TextEditingController();
-  final TextEditingController _efforts = TextEditingController();
+
+  /// 已启用的思考档位（顺序按 [kEffortSeeds] 的升级顺序），不再让用户自由输入。
+  final Set<String> _selectedEfforts = <String>{};
+
+  /// 可选档位：内置升级序 ∪ 上游声明，永远只给有限几个。
+  List<String> _candidates = <String>[...kEffortSeeds];
   final TextEditingController _thinkingBudget =
       TextEditingController(text: '0');
   String _msg = '';
@@ -39,9 +43,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
       _autoContext = cfg.contextWindowAuto;
       _compressRatio = cfg.contextCompressRatio;
       _thinkingLevel = cfg.thinkingLevel;
-      _thinkingLevelCtrl.text =
-          cfg.thinkingLevel == 'default' ? '' : cfg.thinkingLevel;
-      _efforts.text = cfg.reasoningEfforts.join(',');
+      _selectedEfforts.addAll(cfg.reasoningEfforts);
+      _candidates = _merge(cfg.reasoningEfforts);
       _thinkingBudget.text = '${cfg.thinkingBudget}';
     }
   }
@@ -52,8 +55,6 @@ class _ModelsPanelState extends State<ModelsPanel> {
     _modelId.dispose();
     _key.dispose();
     _ctx.dispose();
-    _thinkingLevelCtrl.dispose();
-    _efforts.dispose();
     _thinkingBudget.dispose();
     super.dispose();
   }
@@ -71,18 +72,20 @@ class _ModelsPanelState extends State<ModelsPanel> {
     );
   }
 
-  List<String> get _effortList => _efforts.text
-      .split(RegExp(r'[,，\s]+'))
-      .map((String e) => e.trim())
-      .where((String e) => e.isNotEmpty)
-      .toSet()
-      .toList();
-
-  String get _levelForSave {
-    final String t = _thinkingLevelCtrl.text.trim();
-    if (t.isNotEmpty) return t;
-    return _thinkingLevel.isEmpty ? 'default' : _thinkingLevel;
+  static List<String> _merge(List<String> extra) {
+    final List<String> out = <String>[...kEffortSeeds];
+    for (final String e in extra) {
+      final String v = e.trim();
+      if (v.isNotEmpty && !out.contains(v)) out.add(v);
+    }
+    return out;
   }
+
+  List<String> get _effortList =>
+      _candidates.where(_selectedEfforts.contains).toList(growable: false);
+
+  String get _levelForSave =>
+      _thinkingLevel.isEmpty ? 'default' : _thinkingLevel;
 
   Future<void> _discover() async {
     setState(() {
@@ -101,9 +104,10 @@ class _ModelsPanelState extends State<ModelsPanel> {
       if (r.error != null) {
         _msg = r.error!;
       } else {
-        if (r.efforts.isNotEmpty) _efforts.text = r.efforts.join(',');
+        _candidates = _merge(r.efforts);
+        if (_selectedEfforts.isEmpty) _selectedEfforts.addAll(r.efforts);
         _msg = '上游 ${r.models.length} 个模型：${r.models.join(' / ')}'
-            '${r.efforts.isEmpty ? ' · 未声明思考档位，可手工填写' : ' · 档位：${r.efforts.join(' / ')}'}';
+            '${r.efforts.isEmpty ? ' · 未声明思考档位，已列出通用档位供选择' : ' · 档位：${r.efforts.join(' / ')}'}';
       }
     });
   }
@@ -132,7 +136,7 @@ class _ModelsPanelState extends State<ModelsPanel> {
         final int effective = _effectivePreview(modelId);
         setState(() => _msg =
             '已保存（最长上下文约 ${core.ModelContextCatalog.formatTokens(effective)}，'
-            '达到 ${(_compressRatio * 100).round()}% 自动压缩）');
+                '达到 ${(_compressRatio * 100).round()}% 自动压缩）');
       }
     } catch (e) {
       if (mounted) setState(() => _msg = '保存失败：$e');
@@ -283,8 +287,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
                             value: _autoContext,
                             materialTapTargetSize:
                                 MaterialTapTargetSize.shrinkWrap,
-                            onChanged: (bool? v) => setState(
-                                () => _autoContext = v ?? true),
+                            onChanged: (bool? v) =>
+                                setState(() => _autoContext = v ?? true),
                           ),
                         ),
                         const SizedBox(width: 4),
@@ -346,8 +350,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
                                   DropdownMenuItem(
                                       value: 0.80, child: Text('80% 阈值')),
                                 ],
-                                onChanged: (double? v) => setState(
-                                    () => _compressRatio = v ?? 0.75),
+                                onChanged: (double? v) =>
+                                    setState(() => _compressRatio = v ?? 0.75),
                               ),
                             ),
                           ),
@@ -363,23 +367,59 @@ class _ModelsPanelState extends State<ModelsPanel> {
                 ),
               ),
               const SizedBox(height: 10),
-              const Text('思考强度档位（从上游 /models 自动获取，多个用逗号分隔）',
-                  style: TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.ink2)),
-              const SizedBox(height: 5),
-              TextField(
-                controller: _efforts,
-                decoration: const InputDecoration(
-                  hintText: '如 low,high 或 minimal,low,medium,high,xhigh',
-                ),
+              Row(
+                children: <Widget>[
+                  const Text('思考强度档位',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink2)),
+                  const SizedBox(width: 6),
+                  Text('由上游 /models 提供，缺失时用通用档位',
+                      style: TextStyle(fontSize: 10.5, color: AppColors.ink4)),
+                ],
               ),
               const SizedBox(height: 6),
-              TextField(
-                controller: _thinkingLevelCtrl,
-                decoration: const InputDecoration(
-                  labelText: '当前档位',
-                  hintText: '留空=模型默认，可填 xhigh / ultra',
-                ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _candidates.map((String e) {
+                  final bool on = _selectedEfforts.contains(e);
+                  return _EffortChip(
+                    label: e,
+                    selected: on,
+                    onTap: () => setState(() {
+                      if (on) {
+                        _selectedEfforts.remove(e);
+                      } else {
+                        _selectedEfforts.add(e);
+                      }
+                    }),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              const Text('当前档位',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.ink2)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  _EffortChip(
+                    label: '默认',
+                    selected: _levelForSave == 'default',
+                    onTap: () => setState(() => _thinkingLevel = 'default'),
+                  ),
+                  ..._effortList.map((String e) => _EffortChip(
+                        label: e,
+                        selected: _levelForSave == e,
+                        onTap: () => setState(() => _thinkingLevel = e),
+                      )),
+                ],
               ),
               const SizedBox(height: 8),
               const Text(
@@ -439,8 +479,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
                     width: double.infinity,
                     child: Text(
                       _msg,
-                      style:
-                          const TextStyle(fontSize: 11.5, color: AppColors.ink3),
+                      style: const TextStyle(
+                          fontSize: 11.5, color: AppColors.ink3),
                     ),
                   ),
                 ),
@@ -448,6 +488,54 @@ class _ModelsPanelState extends State<ModelsPanel> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 通用思考档位升级序：上游没声明时用它，避免用户手打各种奇怪名字。
+const List<String> kEffortSeeds = <String>[
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+];
+
+class _EffortChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _EffortChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.ink : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+              color: selected ? AppColors.ink : AppColors.lineStrong,
+              width: 0.8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            color: selected ? Colors.white : AppColors.ink3,
+          ),
+        ),
+      ),
     );
   }
 }
