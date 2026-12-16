@@ -6,7 +6,8 @@ WORKDIR /src
 COPY core ./core
 COPY headless ./headless
 
-RUN cd core && dart pub get \
+RUN mkdir -p /out \
+ && cd core && dart pub get \
  && cd ../headless && dart pub get \
  && dart compile exe bin/serve.dart -o /out/forgeai-headless
 
