@@ -36,6 +36,7 @@ export 'src/plugins/plugin_runner.dart';
 
 // Security
 export 'src/security/permission_policy.dart';
+export 'src/security/aead.dart';
 export 'src/security/secret_store.dart';
 export 'src/security/disk_secret_store.dart';
 
@@ -63,6 +64,10 @@ export 'src/terminal/terminal_shell.dart';
 // Workspace (coding tools backed by file repo + versions + diff)
 export 'src/workspace/workspace.dart';
 export 'src/workspace/code_tool.dart';
+export 'src/workspace/builtin_tools.dart';
+
+// Runtime (cancellation / execution control)
+export 'src/runtime/cancellation.dart';
 
 // Tools & logging
 export 'src/tools/logger.dart';

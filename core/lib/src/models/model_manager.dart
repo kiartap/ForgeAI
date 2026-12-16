@@ -1,7 +1,13 @@
 /// 模型管理器：注册多套配置，主控 Agent 与不同子 Agent 可分别选用。
+/// 支持配置持久化（不含明文 Key，Key 只以引用存入 SecretStore）。
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 
 import 'model_client.dart';
 import 'model_config.dart';
+import '../runtime/cancellation.dart';
 import '../security/secret_store.dart';
 import '../tools/logger.dart';
 
@@ -12,9 +18,17 @@ class ModelManager {
   ModelClient get modelClient => client;
 
   ModelManager({ModelClient? client, SecretStoreRef? secrets})
-      : client = client ?? ModelClient(secrets: secrets?.store ?? _defaultSecrets(), logger: _defaultLogger());
+      : client = client ??
+            ModelClient(
+                secrets: secrets?.store ?? _defaultSecrets(),
+                logger: _defaultLogger());
 
-  static SecretStore _defaultSecrets() => InMemorySecretStore(machineSeed: 'forgeai');
+  static SecretStore _defaultSecrets() {
+    final Random rnd = Random.secure();
+    final String seed = List<String>.generate(
+        4, (_) => rnd.nextInt(1 << 32).toRadixString(16)).join();
+    return InMemorySecretStore(machineSeed: seed);
+  }
 
   static Logger _defaultLogger() => Logger();
 
@@ -57,11 +71,15 @@ class ModelManager {
 
   List<ModelConfig> get all => _configs.values.toList(growable: false);
 
-  /// 直接补全（使用指定配置）。
-  Future<String> complete(String configId, String prompt, {String? systemPrompt}) {
+  /// 直接补全（使用指定配置）。[onDelta] 非空时走流式并逐块回调。
+  Future<String> complete(String configId, String prompt,
+      {String? systemPrompt,
+      CancelToken? cancel,
+      void Function(String delta)? onDelta}) {
     final ModelConfig? cfg = _configs[configId];
     if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
-    return client.complete(cfg, prompt, systemPrompt: systemPrompt);
+    return client.complete(cfg, prompt,
+        systemPrompt: systemPrompt, cancel: cancel, onDelta: onDelta);
   }
 
   /// 带工具定义的补全（function calling），使用指定配置。
@@ -71,6 +89,7 @@ class ModelManager {
     String? systemPrompt,
     List<ChatMessage>? history,
     List<Map<String, dynamic>>? tools,
+    CancelToken? cancel,
   }) {
     final ModelConfig? cfg = _configs[configId];
     if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
@@ -80,13 +99,56 @@ class ModelManager {
       systemPrompt: systemPrompt,
       history: history,
       tools: tools,
+      cancel: cancel,
     );
   }
 
-  Stream<StreamChunk> stream(String configId, String prompt, {String? systemPrompt}) {
+  Stream<StreamChunk> stream(String configId, String prompt,
+      {String? systemPrompt, CancelToken? cancel}) {
     final ModelConfig? cfg = _configs[configId];
     if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
-    return client.stream(cfg, prompt, systemPrompt: systemPrompt);
+    return client.stream(cfg, prompt,
+        systemPrompt: systemPrompt, cancel: cancel);
+  }
+
+  /// 序列化配置（只含 apiKeyRef，不含任何明文密钥）。
+  String toJsonString() =>
+      jsonEncode(all.map((ModelConfig c) => c.toJson()).toList());
+
+  /// 从 JSON 恢复配置（覆盖当前内存中的配置集合）。
+  void loadFromJsonString(String raw) {
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      _configs.clear();
+      for (final Object? e in decoded) {
+        if (e is Map) {
+          final ModelConfig cfg =
+              ModelConfig.fromJson(Map<String, dynamic>.from(e));
+          if (cfg.id.isNotEmpty) _configs[cfg.id] = cfg;
+        }
+      }
+    } catch (_) {
+      // 配置损坏时忽略，保持现有配置。
+    }
+  }
+
+  /// 从文件加载配置（不存在或损坏时静默跳过）。
+  void loadFromFile(File file) {
+    if (!file.existsSync()) return;
+    try {
+      loadFromJsonString(file.readAsStringSync());
+    } catch (_) {}
+  }
+
+  /// 保存配置到文件（原子写入，不含密钥）。
+  void saveToFile(File file) {
+    try {
+      if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
+      final File tmp = File('${file.path}.tmp');
+      tmp.writeAsStringSync(toJsonString());
+      tmp.renameSync(file.path);
+    } catch (_) {}
   }
 }
 

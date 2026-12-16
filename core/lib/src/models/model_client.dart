@@ -1,21 +1,35 @@
 /// OpenAI 兼容接口客户端。
 ///
-/// 支持：连接测试、流式输出、模型列表（服务支持时）、超时、重试、错误提示。
+/// 支持：连接测试、流式输出、模型列表（服务支持时）、超时、重试、取消、错误提示。
 /// 默认只向用户配置的 Base URL 发送请求，不自动上传用户代码。
 /// 使用 dart:io HttpClient，不绑定第三方网络库。
+///
+/// 稳定性约定：
+///  - 连接、响应头、响应体读取都受 `timeout` 约束；
+///  - 只重试可恢复错误（网络、超时、HTTP 408/429/5xx）；4xx 业务错误立即失败；
+///  - 传入 [CancelToken] 后可随时中止进行中的请求（任务取消）。
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'model_config.dart';
+import '../runtime/cancellation.dart';
 import '../security/secret_store.dart';
 import '../tools/logger.dart';
 
 class ModelCallException implements Exception {
   final String message;
   final int? statusCode;
-  ModelCallException(this.message, {this.statusCode});
+
+  /// 是否为用户主动取消。
+  final bool cancelled;
+
+  ModelCallException(this.message, {this.statusCode, this.cancelled = false});
+
+  factory ModelCallException.cancelled() =>
+      ModelCallException('请求已取消', cancelled: true);
+
   @override
   String toString() => 'ModelCallException: $message';
 }
@@ -143,6 +157,18 @@ class ModelClient {
     return c;
   }
 
+  bool _retryable(Object e) {
+    if (e is ModelCallException) {
+      if (e.cancelled) return false;
+      final int? code = e.statusCode;
+      if (code == null) return true; // 网络不可达 / 超时 / 解析前失败
+      return code == 408 || code == 429 || code >= 500;
+    }
+    if (e is SocketException || e is TimeoutException) return true;
+    if (e is HttpException) return true;
+    return false;
+  }
+
   /// 连接测试：请求 /models，成功即视为可用。
   Future<bool> testConnection(ModelConfig cfg) async {
     try {
@@ -154,15 +180,21 @@ class ModelClient {
   }
 
   /// 获取模型列表。服务不支持时抛出 ModelCallException(404)。
-  Future<List<String>> fetchModels(ModelConfig cfg) async {
+  Future<List<String>> fetchModels(ModelConfig cfg,
+      {CancelToken? cancel}) async {
+    cancel?.throwIfCancelled();
     final String key = await _apiKey(cfg);
     final HttpClient client = _client(cfg);
+    void onCancel() => client.close(force: true);
+    cancel?.onCancel(onCancel);
     try {
       final HttpClientRequest req =
           await client.getUrl(_endpoint(cfg, '/models')).timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final HttpClientResponse res = await req.close().timeout(cfg.timeout);
-      final String body = await utf8.decoder.bind(res).join();
+      final HttpClientResponse res =
+          await req.close().timeout(cfg.timeout);
+      final String body =
+          await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
         throw ModelCallException('GET /models 失败: HTTP ${res.statusCode}',
             statusCode: res.statusCode);
@@ -171,41 +203,73 @@ class ModelClient {
           jsonDecode(body) as Map<String, dynamic>;
       final List<dynamic> data = (json['data'] as List<dynamic>?) ?? <dynamic>[];
       return data
-          .map((dynamic e) => (e is Map && e['id'] is String) ? e['id'] as String : '')
+          .map((dynamic e) =>
+              (e is Map && e['id'] is String) ? e['id'] as String : '')
           .where((String s) => s.isNotEmpty)
           .toList();
     } on SocketException catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       throw ModelCallException('网络不可达: ${e.message}');
     } on TimeoutException {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       throw ModelCallException('连接超时');
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+      if (e is ModelCallException) rethrow;
+      throw ModelCallException('请求失败: $e');
     } finally {
+      cancel?.removeOnCancel(onCancel);
       client.close();
     }
   }
 
-  /// 单次补全（非流式），带重试。
+  /// 单次补全（默认非流式），带重试与取消。
+  ///
+  /// 传入 [onDelta] 时改用流式接口，逐块回调增量文本（用于实时展示）。
   Future<String> complete(ModelConfig cfg, String prompt,
-      {List<ChatMessage>? history, String? systemPrompt}) async {
+      {List<ChatMessage>? history,
+      String? systemPrompt,
+      CancelToken? cancel,
+      void Function(String delta)? onDelta}) async {
     final List<ChatMessage> messages = <ChatMessage>[
       if (systemPrompt != null && systemPrompt.isNotEmpty)
         ChatMessage('system', systemPrompt),
       ...?history,
       ChatMessage('user', prompt),
     ];
+    if (onDelta != null) {
+      return _completeStreaming(cfg, messages, cancel: cancel, onDelta: onDelta);
+    }
+    return _withRetry<String>(cfg, cancel, () async {
+      return _completeOnce(cfg, messages, cancel: cancel);
+    });
+  }
+
+  Future<T> _withRetry<T>(
+    ModelConfig cfg,
+    CancelToken? cancel,
+    Future<T> Function() action,
+  ) async {
     int attempt = 0;
     Object? lastError;
     while (attempt <= cfg.maxRetries) {
+      cancel?.throwIfCancelled();
       try {
-        return await _completeOnce(cfg, messages);
+        return await action();
       } catch (e) {
         lastError = e;
+        if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+        if (!_retryable(e)) {
+          if (e is ModelCallException) rethrow;
+          throw ModelCallException('请求失败: $e');
+        }
         attempt += 1;
         if (attempt > cfg.maxRetries) break;
         logger.warn('model',
             'request failed (attempt $attempt/${cfg.maxRetries}): ${Logger.redact(e.toString())}');
       }
     }
-    throw ModelCallException('补全失败（重试 ${cfg.maxRetries} 次）: ${lastError}');
+    throw ModelCallException('补全失败（重试 ${cfg.maxRetries} 次）: $lastError');
   }
 
   /// 带工具定义的补全（OpenAI function calling）。
@@ -218,6 +282,7 @@ class ModelClient {
     List<ChatMessage>? history,
     String? systemPrompt,
     List<Map<String, dynamic>>? tools,
+    CancelToken? cancel,
   }) async {
     final List<ChatMessage> messages = <ChatMessage>[
       if (systemPrompt != null && systemPrompt.isNotEmpty)
@@ -225,31 +290,31 @@ class ModelClient {
       ...?history,
       ChatMessage('user', prompt),
     ];
-    int attempt = 0;
-    Object? lastError;
-    while (attempt <= cfg.maxRetries) {
-      try {
-        return await _completeWithToolsOnce(cfg, messages, tools);
-      } catch (e) {
-        lastError = e;
-        attempt += 1;
-        if (attempt > cfg.maxRetries) break;
-        logger.warn('model',
-            'tools request failed (attempt $attempt/${cfg.maxRetries}): ${Logger.redact(e.toString())}');
-      }
-    }
-    throw ModelCallException('带工具补全失败（重试 ${cfg.maxRetries} 次）: $lastError');
+    return _withRetry<CompletionResult>(cfg, cancel, () async {
+      return _completeWithToolsOnce(cfg, messages, tools, cancel: cancel);
+    });
   }
 
   Future<CompletionResult> _completeWithToolsOnce(
     ModelConfig cfg,
     List<ChatMessage> messages,
-    List<Map<String, dynamic>>? tools,
-  ) async {
+    List<Map<String, dynamic>>? tools, {
+    CancelToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
     final String key = await _apiKey(cfg);
     final HttpClient client = _client(cfg);
+    HttpClientRequest? req;
+    void onCancel() {
+      try {
+        req?.abort(ModelCallException.cancelled());
+      } catch (_) {}
+      client.close(force: true);
+    }
+
+    cancel?.onCancel(onCancel);
     try {
-      final HttpClientRequest req = await client
+      req = await client
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
@@ -263,7 +328,8 @@ class ModelClient {
       if (tools != null && tools.isNotEmpty) payload['tools'] = tools;
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
-      final String body = await utf8.decoder.bind(res).join();
+      final String body =
+          await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
         throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
@@ -283,21 +349,34 @@ class ModelClient {
         }
       }
       return CompletionResult(text, calls);
-    } on SocketException catch (e) {
-      throw ModelCallException('网络不可达: ${e.message}');
-    } on TimeoutException {
-      throw ModelCallException('请求超时');
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+      if (e is ModelCallException) rethrow;
+      if (e is SocketException) throw ModelCallException('网络不可达: ${e.message}');
+      if (e is TimeoutException) throw ModelCallException('请求超时');
+      throw ModelCallException('请求失败: $e');
     } finally {
+      cancel?.removeOnCancel(onCancel);
       client.close();
     }
   }
 
-  Future<String> _completeOnce(
-      ModelConfig cfg, List<ChatMessage> messages) async {
+  Future<String> _completeOnce(ModelConfig cfg, List<ChatMessage> messages,
+      {CancelToken? cancel}) async {
+    cancel?.throwIfCancelled();
     final String key = await _apiKey(cfg);
     final HttpClient client = _client(cfg);
+    HttpClientRequest? req;
+    void onCancel() {
+      try {
+        req?.abort(ModelCallException.cancelled());
+      } catch (_) {}
+      client.close(force: true);
+    }
+
+    cancel?.onCancel(onCancel);
     try {
-      final HttpClientRequest req = await client
+      req = await client
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
@@ -311,7 +390,8 @@ class ModelClient {
       // HttpClient 只接受 ASCII 字符串；非 ASCII（如中文 prompt）必须写 UTF-8 字节。
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
-      final String body = await utf8.decoder.bind(res).join();
+      final String body =
+          await utf8.decoder.bind(res).join().timeout(cfg.timeout);
       if (res.statusCode != 200) {
         throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
@@ -322,28 +402,73 @@ class ModelClient {
       final Map<String, dynamic> first = choices.first as Map<String, dynamic>;
       final Object? content = (first['message'] as Map?)?['content'];
       return content?.toString() ?? '';
-    } on SocketException catch (e) {
-      throw ModelCallException('网络不可达: ${e.message}');
-    } on TimeoutException {
-      throw ModelCallException('请求超时');
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+      if (e is ModelCallException) rethrow;
+      if (e is SocketException) throw ModelCallException('网络不可达: ${e.message}');
+      if (e is TimeoutException) throw ModelCallException('请求超时');
+      throw ModelCallException('请求失败: $e');
     } finally {
+      cancel?.removeOnCancel(onCancel);
       client.close();
     }
   }
 
-  /// 流式输出。逐块返回 delta，结束时 done=true。
-  Stream<StreamChunk> stream(ModelConfig cfg, String prompt,
-      {List<ChatMessage>? history, String? systemPrompt}) async* {
-    final List<ChatMessage> messages = <ChatMessage>[
-      if (systemPrompt != null && systemPrompt.isNotEmpty)
-        ChatMessage('system', systemPrompt),
-      ...?history,
-      ChatMessage('user', prompt),
-    ];
+  /// 流式补全（内部用）：逐块回调增量文本，返回完整文本。失败按重试策略重试，
+  /// 已输出过增量后不再重试（避免重复文本）。
+  Future<String> _completeStreaming(
+    ModelConfig cfg,
+    List<ChatMessage> messages, {
+    CancelToken? cancel,
+    required void Function(String delta) onDelta,
+  }) async {
+    int attempt = 0;
+    Object? lastError;
+    bool emitted = false;
+    while (attempt <= cfg.maxRetries) {
+      cancel?.throwIfCancelled();
+      final StringBuffer full = StringBuffer();
+      try {
+        await _streamInto(cfg, messages, cancel: cancel, onDelta: (String d) {
+          emitted = true;
+          full.write(d);
+          onDelta(d);
+        });
+        return full.toString();
+      } catch (e) {
+        lastError = e;
+        if (emitted || cancel?.isCancelled == true || !_retryable(e)) {
+          if (e is ModelCallException) rethrow;
+          throw ModelCallException('流式补全失败: $e');
+        }
+        attempt += 1;
+        if (attempt > cfg.maxRetries) break;
+        logger.warn('model',
+            'stream failed (attempt $attempt/${cfg.maxRetries}): ${Logger.redact(e.toString())}');
+      }
+    }
+    throw ModelCallException('流式补全失败（重试 ${cfg.maxRetries} 次）: $lastError');
+  }
+
+  Future<void> _streamInto(
+    ModelConfig cfg,
+    List<ChatMessage> messages, {
+    CancelToken? cancel,
+    required void Function(String delta) onDelta,
+  }) async {
     final String key = await _apiKey(cfg);
     final HttpClient client = _client(cfg);
+    HttpClientRequest? req;
+    void onCancel() {
+      try {
+        req?.abort(ModelCallException.cancelled());
+      } catch (_) {}
+      client.close(force: true);
+    }
+
+    cancel?.onCancel(onCancel);
     try {
-      final HttpClientRequest req = await client
+      req = await client
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
@@ -356,39 +481,72 @@ class ModelClient {
       })));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       if (res.statusCode != 200) {
-        final String body = await utf8.decoder.bind(res).join();
+        final String body =
+            await utf8.decoder.bind(res).join().timeout(cfg.timeout);
         throw ModelCallException('HTTP ${res.statusCode}: ${_safeSnippet(body)}',
             statusCode: res.statusCode);
       }
-      final Stream<String> lines =
-          utf8.decoder.bind(res).transform(LineSplitter());
+      final Stream<String> lines = utf8.decoder
+          .bind(res)
+          .transform(const LineSplitter())
+          .timeout(cfg.timeout);
       await for (final String line in lines) {
+        cancel?.throwIfCancelled();
         if (!line.startsWith('data:')) continue;
         final String data = line.substring(5).trim();
-        if (data == '[DONE]') {
-          yield const StreamChunk('', true);
-          break;
-        }
+        if (data == '[DONE]') break;
         try {
           final Map<String, dynamic> json = jsonDecode(data) as Map<String, dynamic>;
-          final List<dynamic> choices = (json['choices'] as List<dynamic>?) ?? <dynamic>[];
+          final List<dynamic> choices =
+              (json['choices'] as List<dynamic>?) ?? <dynamic>[];
           if (choices.isEmpty) continue;
-          final Object? delta =
-              (choices.first as Map)['delta'] is Map
-                  ? ((choices.first as Map)['delta'] as Map)['content']
-                  : null;
-          if (delta != null) yield StreamChunk(delta.toString(), false);
+          final Object? choicesFirst = choices.first;
+          if (choicesFirst is! Map) continue;
+          final Object? delta = choicesFirst['delta'];
+          if (delta is Map && delta['content'] != null) {
+            onDelta(delta['content'].toString());
+          }
         } catch (_) {
           // 忽略无法解析的 SSE 分片，避免单行错误中断整体流。
         }
       }
-    } on SocketException catch (e) {
-      throw ModelCallException('网络不可达: ${e.message}');
-    } on TimeoutException {
-      throw ModelCallException('流式请求超时');
+    } catch (e) {
+      if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
+      if (e is ModelCallException) rethrow;
+      if (e is SocketException) throw ModelCallException('网络不可达: ${e.message}');
+      if (e is TimeoutException) throw ModelCallException('流式请求超时');
+      throw ModelCallException('流式请求失败: $e');
     } finally {
+      cancel?.removeOnCancel(onCancel);
       client.close();
     }
+  }
+
+  /// 流式输出。逐块返回 delta，结束时 done=true。支持取消与超时。
+  Stream<StreamChunk> stream(ModelConfig cfg, String prompt,
+      {List<ChatMessage>? history,
+      String? systemPrompt,
+      CancelToken? cancel}) async* {
+    final List<ChatMessage> messages = <ChatMessage>[
+      if (systemPrompt != null && systemPrompt.isNotEmpty)
+        ChatMessage('system', systemPrompt),
+      ...?history,
+      ChatMessage('user', prompt),
+    ];
+    final StreamController<StreamChunk> controller =
+        StreamController<StreamChunk>();
+    void emit(String delta, bool done) {
+      if (!controller.isClosed) controller.add(StreamChunk(delta, done));
+    }
+
+    _streamInto(cfg, messages, cancel: cancel, onDelta: (String d) => emit(d, false))
+        .then((_) => emit('', true))
+        .catchError((Object e) {
+      if (!controller.isClosed) controller.addError(e);
+    }).whenComplete(() {
+      if (!controller.isClosed) controller.close();
+    });
+    yield* controller.stream;
   }
 
   /// 错误响应截断，且绝不回显 Authorization 等敏感头。

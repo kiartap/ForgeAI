@@ -43,9 +43,17 @@ jobs:
           dart analyze
           dart test
 
-      - name: App pub get
+      - name: Headless analyze
+        working-directory: headless
+        run: |
+          dart pub get
+          dart analyze
+
+      - name: App pub get & analyze
         working-directory: app
-        run: flutter pub get
+        run: |
+          flutter pub get
+          flutter analyze
 
       - name: Enable desktop
         run: flutter config --enable-${{ matrix.target }}-desktop

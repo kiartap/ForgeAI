@@ -2,6 +2,7 @@
 
 import '../bus/message_bus.dart';
 import '../rpc/message_schema.dart';
+import '../runtime/cancellation.dart';
 
 abstract class Agent {
   final String id;
@@ -19,7 +20,9 @@ abstract class Agent {
   });
 
   /// 执行一个任务，返回结构化结果。
-  Future<AgentResult> execute(AgentTask task);
+  ///
+  /// [control] 为任务级执行控制（取消令牌 + 暂停检查点）；调用方可省略。
+  Future<AgentResult> execute(AgentTask task, {ExecutionControl? control});
 
   Map<String, dynamic> describe() => <String, dynamic>{
         'id': id,
@@ -87,6 +90,6 @@ class AgentResult {
       AgentResult(
           ok: false, state: TaskState.failed, error: error, trace: trace);
 
-  factory AgentResult.cancelled() =>
-      AgentResult(ok: false, state: TaskState.cancelled, error: 'cancelled');
+  factory AgentResult.cancelled({TaskTrace? trace}) => AgentResult(
+      ok: false, state: TaskState.cancelled, error: 'cancelled', trace: trace);
 }

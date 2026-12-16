@@ -1,0 +1,309 @@
+/// 宿主内置工具：把工作区能力注册成可供模型 function calling 调用的工具。
+///
+/// 作用：所有角色的子 Agent（search / terminal / build / test / code / review）
+/// 都拥有读写文件、搜索、执行命令的真实手段，而不是空转返回成功。
+///
+/// 安全：复用 Workspace / FileRepository 的路径沙箱与版本快照；写入、删除、
+/// 执行命令受 [PermissionPolicy] 与可选确认回调约束。
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../plugins/agent_tool_registry.dart';
+import '../runtime/cancellation.dart';
+import '../security/permission_policy.dart';
+import '../terminal/terminal_shell.dart';
+import '../workspace/workspace.dart';
+
+/// 命令输出截断上限（字符），避免撑爆模型上下文。
+const int _maxOutputChars = 12000;
+
+/// 向 [registry] 注册宿主内置工具。
+///
+/// - [workspace]：工具操作的工作区（必填）。
+/// - [policy]：权限策略；未授予 read/write/terminal 时对应工具不可用。
+/// - [confirmTerminal]：可选，执行终端命令前的二次确认回调。
+void registerBuiltinTools(
+  AgentToolRegistry registry, {
+  required Workspace workspace,
+  PermissionPolicy? policy,
+  Future<bool> Function(String command, String reason)? confirmTerminal,
+}) {
+  bool allowed(Permission p) => policy == null || policy.has(p);
+  void require(Permission p) {
+    if (!allowed(p)) {
+      throw StateError('permission_denied: ${p.wireName}');
+    }
+  }
+
+  registry.registerLocal(
+    name: 'fs.list',
+    description: '列出项目内某个目录的文件与子目录。path 为相对项目根的路径，省略表示根目录。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{'type': 'string', 'description': '相对路径，默认空'},
+      },
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.read);
+      final String rel = (args['path'] as String?) ?? '';
+      final List<Map<String, dynamic>> items = workspace.repo
+          .list(rel)
+          .map((FileSystemEntity e) {
+        final String name = e.path.replaceAll('\\', '/').split('/').last;
+        return <String, dynamic>{
+          'name': name,
+          'path': rel.isEmpty ? name : '$rel/$name',
+          'is_dir': e is Directory,
+        };
+      }).toList(growable: false);
+      return <String, dynamic>{'items': items, 'count': items.length};
+    },
+  );
+
+  registry.registerLocal(
+    name: 'fs.read',
+    description: '读取项目内文本文件的内容。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{'type': 'string', 'description': '相对项目根的路径'},
+      },
+      'required': <String>['path'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.read);
+      final String path = _requireString(args, 'path');
+      final String content = workspace.repo.read(path);
+      return <String, dynamic>{
+        'path': path,
+        'content': content.length > _maxOutputChars
+            ? '${content.substring(0, _maxOutputChars)}…（已截断）'
+            : content,
+        'bytes': content.length,
+      };
+    },
+  );
+
+  registry.registerLocal(
+    name: 'fs.search',
+    description: '在项目内搜索包含指定文本的文件行，返回 path:line 列表。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'query': <String, dynamic>{'type': 'string', 'description': '要搜索的文本'},
+        'max_results': <String, dynamic>{'type': 'integer', 'description': '最多返回条数'},
+      },
+      'required': <String>['query'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.read);
+      final String query = _requireString(args, 'query');
+      final int max = (args['max_results'] as num?)?.toInt() ?? 100;
+      return <String, dynamic>{
+        'query': query,
+        'hits': workspace.repo.search(query, maxResults: max),
+      };
+    },
+  );
+
+  registry.registerLocal(
+    name: 'fs.create',
+    description: '在项目内新建文件并写入完整内容。文件已存在时会失败，请改用 fs.write。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{'type': 'string'},
+        'content': <String, dynamic>{'type': 'string'},
+      },
+      'required': <String>['path', 'content'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.write);
+      final String path = _requireString(args, 'path');
+      return workspace.createFile(path, (args['content'] as String?) ?? '');
+    },
+  );
+
+  registry.registerLocal(
+    name: 'fs.write',
+    description: '写入或覆盖项目内的文件（修改前自动生成版本快照，可撤销）。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{'type': 'string'},
+        'content': <String, dynamic>{'type': 'string', 'description': '完整文件内容'},
+      },
+      'required': <String>['path', 'content'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.write);
+      final String path = _requireString(args, 'path');
+      final Map<String, dynamic> r = await workspace.writeFile(
+        path,
+        (args['content'] as String?) ?? '',
+        reason: 'agent-tool-edit',
+        // 修改前已自动快照，可撤销/回退；AI 编辑在任务授权范围内。
+        confirmed: true,
+      );
+      return <String, dynamic>{
+        'path': r['path'],
+        'written': r['written'],
+        'diff_lines': (r['diff'] as List<dynamic>?)?.length ?? 0,
+      };
+    },
+  );
+
+  registry.registerLocal(
+    name: 'fs.delete',
+    description: '删除项目内的文件（需用户确认）。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{'type': 'string'},
+      },
+      'required': <String>['path'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.write);
+      final String path = _requireString(args, 'path');
+      // workspace.requestConfirm 为 null 时 deleteFile 会拒绝删除。
+      return workspace.deleteFile(path);
+    },
+  );
+
+  registry.registerLocal(
+    name: 'terminal.run',
+    description: '在项目目录执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'command': <String, dynamic>{'type': 'string', 'description': '要执行的命令'},
+        'working_directory': <String, dynamic>{
+          'type': 'string',
+          'description': '相对项目根的工作目录，默认项目根目录',
+        },
+        'timeout_seconds': <String, dynamic>{
+          'type': 'integer',
+          'description': '超时时间（秒），默认 60，最大 600',
+        },
+      },
+      'required': <String>['command'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.terminal);
+      final String command = _requireString(args, 'command');
+      final String relDir = (args['working_directory'] as String?) ?? '';
+      final String cwd = relDir.isEmpty
+          ? workspace.repo.resolve(workspace.project.rootPath)
+          : workspace.repo.resolve(relDir);
+      final int timeoutSec =
+          ((args['timeout_seconds'] as num?)?.toInt() ?? 60).clamp(1, 600);
+      if (confirmTerminal != null) {
+        final bool ok = await confirmTerminal(command, 'agent terminal command');
+        if (!ok) throw StateError('terminal command not confirmed');
+      }
+      return runShellCommand(
+        command,
+        workingDirectory: cwd,
+        timeout: Duration(seconds: timeoutSec),
+        cancel: cancel,
+      );
+    },
+  );
+}
+
+/// 在指定目录执行 shell 命令，统一返回 stdout/stderr/exit_code（支持超时与取消）。
+Future<Map<String, dynamic>> runShellCommand(
+  String command, {
+  String? workingDirectory,
+  Duration timeout = const Duration(seconds: 60),
+  CancelToken? cancel,
+}) async {
+  cancel?.throwIfCancelled();
+  final List<String> parts = ShellCommand.forCommand(command);
+  final Stopwatch sw = Stopwatch()..start();
+  Process? proc;
+  try {
+    proc = await Process.start(
+      parts.first,
+      parts.skip(1).toList(),
+      workingDirectory: workingDirectory,
+    );
+    final StringBuffer outBuf = StringBuffer();
+    final StringBuffer errBuf = StringBuffer();
+    final Future<void> outDone = proc.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen((String s) {
+      if (outBuf.length < _maxOutputChars) outBuf.write(s);
+    }).asFuture<void>();
+    final Future<void> errDone = proc.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen((String s) {
+      if (errBuf.length < _maxOutputChars) errBuf.write(s);
+    }).asFuture<void>();
+
+    bool timedOut = false;
+    bool cancelled = false;
+    void killProc() {
+      try {
+        proc?.kill();
+      } catch (_) {}
+    }
+
+    cancel?.onCancel(() {
+      cancelled = true;
+      killProc();
+    });
+    int exitCode;
+    try {
+      exitCode = await proc.exitCode.timeout(timeout);
+    } on TimeoutException {
+      timedOut = true;
+      killProc();
+      exitCode = await proc.exitCode.timeout(const Duration(seconds: 2),
+          onTimeout: () => -1);
+    }
+    await Future.wait<void>(<Future<void>>[outDone, errDone])
+        .timeout(const Duration(seconds: 2), onTimeout: () => <void>[]);
+    sw.stop();
+    final String stdout = outBuf.toString();
+    final String stderr = errBuf.toString();
+    return <String, dynamic>{
+      'command': command,
+      'stdout': stdout.length > _maxOutputChars
+          ? '${stdout.substring(0, _maxOutputChars)}…（已截断）'
+          : stdout,
+      'stderr': stderr.length > _maxOutputChars
+          ? '${stderr.substring(0, _maxOutputChars)}…（已截断）'
+          : stderr,
+      'exit_code': cancelled ? -1 : exitCode,
+      'timed_out': timedOut,
+      'cancelled': cancelled,
+      'elapsed_ms': sw.elapsedMilliseconds,
+    };
+  } catch (e) {
+    try {
+      proc?.kill();
+    } catch (_) {}
+    return <String, dynamic>{
+      'command': command,
+      'stdout': '',
+      'stderr': e.toString(),
+      'exit_code': -1,
+      'timed_out': false,
+      'cancelled': cancel?.isCancelled ?? false,
+      'elapsed_ms': sw.elapsedMilliseconds,
+    };
+  }
+}
+
+String _requireString(Map<String, dynamic> args, String key) {
+  final Object? v = args[key];
+  if (v == null || v.toString().isEmpty) {
+    throw ArgumentError('缺少参数: $key');
+  }
+  return v.toString();
+}

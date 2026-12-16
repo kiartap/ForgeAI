@@ -2,7 +2,14 @@
 ///
 /// 职责：理解需求 → 拆分任务 → 安排依赖 → 派发 → 汇总结果 → 处理失败。
 /// 默认按任务类型和模型能力自动分配子 Agent；用户可在设置中覆盖分配。
+///
+/// 调度语义：
+///  - [runQueue] 单飞（single-flight）：同一时刻只有一个队列执行循环，
+///    重复调用返回同一个 Future，避免重复/并发调度；
+///  - 每个任务通过 [Task.control] 获得暂停检查点与取消令牌，运行中的任务
+///    可以在下一个检查点被暂停/继续，取消会中止进行中的模型请求与命令。
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'agent.dart';
@@ -11,6 +18,7 @@ import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../rpc/message_schema.dart';
+import '../runtime/cancellation.dart';
 import '../tasks/task.dart';
 import '../tasks/task_queue.dart';
 import '../tools/logger.dart';
@@ -56,8 +64,10 @@ class MasterAgent extends Agent {
   /// 用户覆盖的角色→子 Agent 分配（role -> subAgentId）。
   final Map<String, String> roleAssignments = <String, String>{};
 
-  /// 插件工具注册中心：装配后自动注入给所有子 Agent，使其能调用插件工具。
+  /// 插件/内置工具注册中心：装配后自动注入给所有子 Agent。
   AgentToolRegistry? toolRegistry;
+
+  Future<Map<String, AgentResult>>? _runFuture;
 
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
   void attachToolRegistry(AgentToolRegistry registry) {
@@ -89,9 +99,13 @@ class MasterAgent extends Agent {
 
   List<SubAgent> get subAgents => _subAgents.values.toList(growable: false);
 
+  /// 队列是否正在执行。
+  bool get isRunning => _runFuture != null;
+
   /// 主控执行：先生成计划，再调度队列，汇总结果。
   @override
-  Future<AgentResult> execute(AgentTask task) async {
+  Future<AgentResult> execute(AgentTask task,
+      {ExecutionControl? control}) async {
     final Stopwatch sw = Stopwatch()..start();
     try {
       await makePlan(task.description);
@@ -106,6 +120,9 @@ class MasterAgent extends Agent {
         },
         trace: TaskTrace(elapsed: sw.elapsed, model: modelConfigId),
       );
+    } on OperationCancelledException {
+      return AgentResult.cancelled(
+          trace: TaskTrace(elapsed: sw.elapsed, model: modelConfigId));
     } catch (e) {
       return AgentResult.failure(e.toString(),
           trace: TaskTrace(elapsed: sw.elapsed));
@@ -209,8 +226,19 @@ class MasterAgent extends Agent {
     return null;
   }
 
-  /// 执行整个队列：按依赖顺序调度子 Agent，汇总结果，处理失败。
-  Future<Map<String, AgentResult>> runQueue() async {
+  /// 执行整个队列（单飞）：按依赖顺序调度子 Agent，汇总结果，处理失败。
+  Future<Map<String, AgentResult>> runQueue() {
+    final Future<Map<String, AgentResult>>? existing = _runFuture;
+    if (existing != null) return existing;
+    late final Future<Map<String, AgentResult>> future;
+    future = _runQueueInner().whenComplete(() {
+      if (identical(_runFuture, future)) _runFuture = null;
+    });
+    _runFuture = future;
+    return future;
+  }
+
+  Future<Map<String, AgentResult>> _runQueueInner() async {
     final Map<String, AgentResult> results = <String, AgentResult>{};
     while (true) {
       final Task? task = queue.next();
@@ -220,7 +248,7 @@ class MasterAgent extends Agent {
         agent.toolRegistry ??= toolRegistry;
       }
       if (agent == null) {
-        task.fail('没有可用的子 Agent 处理角色: ${task.role}');
+        task.cancel();
         results[task.id] = AgentResult.failure('no sub agent for ${task.role}');
         continue;
       }
@@ -236,18 +264,31 @@ class MasterAgent extends Agent {
           payload: <String, dynamic>{'title': task.title, 'role': task.role},
         ),
       );
-      final AgentResult result;
+      AgentResult result;
       try {
-        result = await agent.execute(AgentTask(
-          id: task.id,
-          parentId: 'plan',
-          title: task.title,
-          description: task.description,
-          role: task.role,
-        ));
+        result = await agent.execute(
+          AgentTask(
+            id: task.id,
+            parentId: 'plan',
+            title: task.title,
+            description: task.description,
+            role: task.role,
+          ),
+          control: task.control,
+        );
+      } on OperationCancelledException {
+        if (!task.isTerminal) task.cancel();
+        results[task.id] = AgentResult.cancelled();
+        continue;
       } catch (e) {
         task.fail(e.toString());
         results[task.id] = AgentResult.failure(e.toString());
+        continue;
+      }
+      if (task.state == TaskState.cancelled ||
+          result.state == TaskState.cancelled) {
+        if (!task.isTerminal) task.cancel();
+        results[task.id] = result;
         continue;
       }
       results[task.id] = result;
@@ -255,16 +296,18 @@ class MasterAgent extends Agent {
         task.complete(result.output);
       } else {
         task.fail(result.error ?? 'failed');
-        bus.publish(
-          id,
-          AgentMessage(
-            taskId: task.id,
-            agentId: agent.id,
-            type: MessageType.error,
-            state: task.state,
-            payload: <String, dynamic>{'error': result.error},
-          ),
-        );
+        if (task.state == TaskState.failed) {
+          bus.publish(
+            id,
+            AgentMessage(
+              taskId: task.id,
+              agentId: agent.id,
+              type: MessageType.error,
+              state: task.state,
+              payload: <String, dynamic>{'error': result.error},
+            ),
+          );
+        }
       }
     }
     logger.info(id, '队列执行完毕，共 ${results.length} 个任务');

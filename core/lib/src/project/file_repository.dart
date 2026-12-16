@@ -1,5 +1,10 @@
 /// 文件仓储：浏览/新建/重命名/删除/搜索/替换，路径沙箱限制在项目与授权目录内。
 /// 高风险操作（覆盖、批量修改、删除）需二次确认。
+///
+/// 沙箱同时校验：
+///  1. 词法归一化后的路径必须位于项目根目录或显式授权目录内（阻止 `../` 逃逸）；
+///  2. 逐段解析符号链接后的真实路径也必须位于真实根目录内（阻止项目内
+///     symlink 指向外部目录的逃逸）。
 
 import 'dart:io';
 
@@ -29,18 +34,44 @@ class FileRepository {
     this.extraAllowedRoots = const <String>[],
   });
 
-  /// 校验路径是否在允许范围（项目根目录 + 显式授权目录），防止 ../ 逃逸。
+  bool get _caseInsensitive => Platform.isWindows;
+
+  /// 把相对路径拼到项目根目录下，并做词法归一化。
+  String _candidateAbs(String relOrAbs) {
+    final String candidate =
+        _isAbsolute(relOrAbs) || relOrAbs == '~' || relOrAbs.startsWith('~/')
+            ? relOrAbs
+            : '${project.rootPath}/$relOrAbs';
+    return _normalize(candidate);
+  }
+
+  /// 校验路径是否在允许范围（项目根目录 + 显式授权目录），防止 ../ 与符号链接逃逸。
   bool isAllowed(String path) {
-    final String abs = _normalize(path);
+    try {
+      final String abs = _candidateAbs(path);
+      if (!_lexicallyAllowed(abs)) return false;
+      final String real = _resolveReal(abs);
+      return _lexicallyAllowed(real, resolveRoots: true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _lexicallyAllowed(String abs, {bool resolveRoots = false}) {
     final List<String> roots = <String>[
       _normalize(project.rootPath),
       ...extraAllowedRoots.map(_normalize),
     ];
-    for (final String root in roots) {
-      if (abs == root || abs.startsWith('$root/')) return true;
+    for (String root in roots) {
+      if (resolveRoots) root = _resolveReal(root);
+      final String a = _eq(abs);
+      final String r = _eq(root);
+      if (a == r || a.startsWith('$r/')) return true;
     }
     return false;
   }
+
+  String _eq(String p) => _caseInsensitive ? p.toLowerCase() : p;
 
   String _normalize(String path) {
     // 展开 ~ 与相对路径，统一分隔符，解析 . 与 .. 段。
@@ -76,6 +107,44 @@ class FileRepository {
     return '$prefix$body';
   }
 
+  /// 逐段解析符号链接，得到真实绝对路径。
+  /// 若某一级是悬空/无法解析的符号链接，抛出 [FileAccessException]（安全拒绝）。
+  String _resolveReal(String abs) {
+    final String normalized = _normalize(abs);
+    String prefix = '';
+    String rest = normalized;
+    if (normalized.length >= 2 && normalized.codeUnitAt(1) == 58) {
+      prefix = normalized.substring(0, 2); // e.g. C:
+      rest = normalized.substring(2);
+    }
+    final bool absolute = rest.startsWith('/');
+    if (!absolute) return normalized;
+
+    String cur = prefix.isEmpty ? '/' : '$prefix/';
+    for (final String seg in rest.split('/')) {
+      if (seg.isEmpty) continue;
+      final String next = cur == '/' ? '/$seg' : (cur.endsWith('/') ? '$cur$seg' : '$cur/$seg');
+      final Link link = Link(next);
+      bool isLink = false;
+      try {
+        isLink = FileSystemEntity.isLinkSync(next);
+      } catch (_) {
+        isLink = false;
+      }
+      if (isLink) {
+        try {
+          final String target = link.resolveSymbolicLinksSync();
+          cur = target.replaceAll('\\', '/');
+        } catch (_) {
+          throw FileAccessException('符号链接无法解析: $next');
+        }
+      } else {
+        cur = next;
+      }
+    }
+    return cur;
+  }
+
   bool _isAbsolute(String p) {
     if (p.startsWith('/') || p.startsWith('\\')) return true;
     // Windows 盘符：C:\... 或 C:/...
@@ -89,15 +158,15 @@ class FileRepository {
 
   String resolve(String relOrAbs) {
     // 相对路径统一拼到项目根目录下。
-    final String candidate =
-        _isAbsolute(relOrAbs) || relOrAbs == '~' || relOrAbs.startsWith('~/')
-            ? relOrAbs
-            : '${project.rootPath}/$relOrAbs';
-    final String abs = _normalize(candidate);
-    if (!isAllowed(abs)) {
+    final String abs = _candidateAbs(relOrAbs);
+    if (!_lexicallyAllowed(abs)) {
       throw FileAccessException('路径超出项目/授权范围: $relOrAbs');
     }
-    return abs;
+    final String real = _resolveReal(abs);
+    if (!_lexicallyAllowed(real, resolveRoots: true)) {
+      throw FileAccessException('路径（经符号链接）超出项目/授权范围: $relOrAbs');
+    }
+    return real;
   }
 
   List<FileSystemEntity> list([String rel = '']) {

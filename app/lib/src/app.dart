@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'state/app_state.dart';
+import 'theme.dart';
 import 'views/main_screen.dart';
 
 class ForgeAIApp extends StatelessWidget {
@@ -10,11 +11,8 @@ class ForgeAIApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'ForgeAI',
-      theme: ThemeData(
-        colorSchemeSeed: Colors.blue,
-        useMaterial3: true,
-        brightness: Brightness.dark,
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: buildAppTheme(),
       home: MainScreen(state: state),
     );
   }

@@ -2,7 +2,7 @@
 
 ## 最小权限
 
-默认最小权限，权限分为：`filesystem:read`、`filesystem:write`、`network`、`terminal`、`model`、`notification`。`PermissionPolicy` 默认拒绝一切，需显式授权。
+默认最小权限，权限分为：`filesystem:read`、`filesystem:write`、`network`、`terminal`、`model`、`notification`。`PermissionPolicy` 默认拒绝一切，需显式授权。宿主内置工具（`fs.*`、`terminal.run`）同样受其约束。
 
 ## 风险操作二次确认
 
@@ -21,21 +21,28 @@
 ## 凭证保护
 
 - API Key 通过 `SecretStore` 加密保存，只以引用（`apiKeyRef`）出现在配置中。
+- 加密方案（v2）：ChaCha20-Poly1305（RFC 8439）认证加密；主密钥由 PBKDF2-HMAC-SHA256(machineSeed, 20000 次) 派生 32 字节；每次加密使用 `Random.secure()` 生成的 96-bit 随机 nonce；密文格式 `v2:` + base64(nonce||ciphertext||tag)。篡改密文/标签/AAD 会被拒绝。
+- 机器种子：优先 `FORGEAI_MACHINE_SEED`；否则在数据目录生成 32 字节随机 `machine.seed`（600 权限）。不再使用任何写死的默认种子。旧版 v1 XOR 密文仅保留只读兼容解密。
+- 数据文件写入权限为 600（仅当前用户可读写）；仍建议生产环境替换为系统密钥链。
 - 不写入普通配置、日志、项目文件或错误报告。
 - `Logger.redact` 过滤 api_key/token/secret/authorization/cookie/password 及 Bearer 值。
 - 无头 Token 不进命令行参数、URL 或普通日志；网页日志只显示脱敏提示。
 
 ## 项目沙箱
 
-`FileRepository.resolve` 把所有相对路径解析到项目根目录，绝对路径也必须在项目根目录或用户显式授权的目录内；`../` 逃逸被拒绝。
+`FileRepository` 对路径做两重校验：
+1. 词法归一化后必须位于项目根目录或用户显式授权的目录内（`..` 逃逸被拒绝）；
+2. 逐段解析符号链接后的真实路径（`resolveSymbolicLinksSync`）也必须位于真实根目录内，项目内指向外部的 symlink 无法读写或逃逸；悬空/无法解析的符号链接直接拒绝。
 
 ## 网页服务
 
 - 默认仅监听 `127.0.0.1`，不默认暴露到公网。
-- 首次访问需输入 Token，成功签发 HttpOnly + SameSite=Strict 会话 Cookie。
-- 防暴力：失败次数超限临时锁定；会话 TTL 过期；基础请求频率限制。
-- 支持 HTTPS 与反向代理（通过可配置头获取真实 IP）。
-- 登录失败/Token 错误/会话过期/服务停止均有明确提示。
+- 首次访问需输入 Token，成功签发 HttpOnly + SameSite=Strict 会话 Cookie（HTTPS 时附加 Secure）。
+- 防暴力：按来源（IP）失败次数超限临时锁定，全局失败上限兜底；会话 TTL 过期；按来源令牌桶限流（突发 40 次，每秒补充 20 次）。
+- Token 比较使用常量时间实现，避免时序侧信道。
+- 危险操作确认令牌使用 `Random.secure()` 生成 24 字节随机串，2 分钟过期，待确认队列上限 100 条。
+- 支持 HTTPS 与反向代理（通过 `--reverse-proxy-header` 显式配置真实 IP 头，默认不信任任何代理头）。
+- 登录失败/Token 错误/会话过期/被限流/服务停止均有明确状态码与提示。
 
 ## 插件
 
@@ -45,7 +52,7 @@
 
 ## 稳定性
 
-模型超时、插件崩溃、命令失败或容器异常时，保留项目状态并允许重试。任务支持取消、暂停、重试与重新执行。
+模型超时、插件崩溃、命令失败或容器异常时，保留项目状态并允许重试。任务支持运行中暂停（在下一个执行检查点生效）、继续、取消（中止进行中的模型请求）与重新执行；`runQueue` 单飞避免重复调度。
 
 ## 源码获取
 

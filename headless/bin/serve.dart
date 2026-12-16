@@ -17,13 +17,17 @@ Future<void> main(List<String> args) async {
 
   final Logger logger = Logger();
 
-  // 无头模式的持久密钥种子可来自环境变量，避免写入命令行。
-  final String? seed = Platform.environment['FORGEAI_MACHINE_SEED'];
-  final String machineSeed = seed ?? 'forgeai-headless';
-
-  // 磁盘密钥库：模型 Key 加密落盘（仅密文，权限 600），重启后仍可用。
+  // 数据目录：密钥密文、Token、模型配置、随机机器种子。默认放在当前目录。
   final Directory dataDir = Directory(
     Platform.environment['FORGEAI_DATA_DIR'] ?? 'forgeai_data',
+  );
+  if (!dataDir.existsSync()) dataDir.createSync(recursive: true);
+
+  // 机器种子：优先 FORGEAI_MACHINE_SEED；未提供时生成随机种子文件（600 权限），
+  // 不再使用写死的默认种子。
+  final String machineSeed = await loadOrCreateMachineSeed(
+    dataDir,
+    envSeed: Platform.environment['FORGEAI_MACHINE_SEED'],
   );
   final DiskSecretStore diskSecrets =
       DiskSecretStore(machineSeed: machineSeed, dataDir: dataDir);
@@ -35,6 +39,11 @@ Future<void> main(List<String> args) async {
   final ModelManager models = ModelManager(
     secrets: SecretStoreRef(diskSecrets),
   );
+  // 恢复已保存的模型配置（只含 apiKeyRef，密钥在加密密钥库中）。
+  final File modelsFile = File(
+      '${dataDir.path}${Platform.pathSeparator}models.json');
+  models.loadFromFile(modelsFile);
+
   final MasterAgent master = MasterAgent(
     id: 'master',
     bus: bus,
@@ -69,7 +78,11 @@ Future<void> main(List<String> args) async {
     logger: logger,
     models: models,
     secrets: diskSecrets,
+    onModelsChanged: () => models.saveToFile(modelsFile),
   );
+  server.webRoot = opt.webRoot;
+
+  final File pidFile = File('${dataDir.path}${Platform.pathSeparator}forgeai.pid');
 
   if (opt.regenToken) {
     final String token = await auth.regenerateToken();
@@ -77,10 +90,42 @@ Future<void> main(List<String> args) async {
     return;
   }
 
+  if (opt.stop) {
+    if (!pidFile.existsSync()) {
+      stdout.writeln('服务未运行（无 pid 文件）');
+      return;
+    }
+    final int? pid = int.tryParse(pidFile.readAsStringSync().trim());
+    if (pid != null) {
+      try {
+        Process.killPid(pid, ProcessSignal.sigterm);
+        stdout.writeln('已向进程 $pid 发送停止信号');
+      } catch (_) {
+        stdout.writeln('进程 $pid 不存在或无法停止');
+      }
+    }
+    try {
+      pidFile.deleteSync();
+    } catch (_) {}
+    return;
+  }
+
   if (opt.status) {
+    bool running = false;
+    if (pidFile.existsSync()) {
+      final int? pid = int.tryParse(pidFile.readAsStringSync().trim());
+      if (pid != null) {
+        try {
+          final ProcessResult r = await Process.run('kill', <String>['-0', '$pid']);
+          running = r.exitCode == 0;
+        } catch (_) {
+          running = false;
+        }
+      }
+    }
     stdout.writeln('访问地址: ${config.accessUrl}');
     stdout.writeln('Token 提示: ${auth.tokenHint}');
-    stdout.writeln('状态: ${server.isRunning ? "运行中" : "未启动"}');
+    stdout.writeln('状态: ${running ? "运行中" : "未启动"}');
     return;
   }
 
@@ -94,47 +139,62 @@ Future<void> main(List<String> args) async {
     );
   }
 
-  // 代码工具：把模型输出真正写入工作区（版本快照可回退）。
+  // 代码工具与内置工具：把模型输出/工具调用真正写入工作区（版本快照可回退）。
   CodeTool? codeTool;
   if (activeProject != null) {
+    final PermissionPolicy policy = PermissionPolicy()
+      ..grant(Permission.read)
+      ..grant(Permission.write)
+      ..grant(Permission.terminal);
     final Workspace workspace = Workspace(
       project: activeProject,
-      policy: PermissionPolicy()..grant(Permission.read)..grant(Permission.write),
+      policy: policy,
       logger: logger,
     );
     codeTool = CodeTool(workspace: workspace, logger: logger);
     // 与 Web API 共享同一工作区，保证版本历史/diff 一致。
     server.registerWorkspace(activeProject, workspace);
+    // 宿主内置工具：所有子 Agent 通过 function calling 真实读写文件、搜索、执行命令。
+    registerBuiltinTools(server.toolRegistry, workspace: workspace, policy: policy);
   }
 
-  // 注册默认子 Agent。code/review agent 绑定模型与代码工具，能真正读写文件。
+  // 注册默认子 Agent：全部角色都绑定模型（'default'），code/review 额外带代码工具。
   for (final String role in <String>['code', 'review', 'search', 'terminal', 'build', 'test']) {
     final bool coding = role == 'code' || role == 'review';
     master.registerSubAgent(SubAgent(
       id: 'sub-$role',
       role: role,
-      description: coding ? '负责 $role：读写工作区文件' : '负责 $role 任务',
+      description: '负责 $role 任务',
       bus: bus,
       models: models,
       logger: logger,
-      modelConfigId: coding ? 'default' : null,
+      modelConfigId: 'default',
       codeTool: coding ? codeTool : null,
       targetPath: coding ? 'generated_output.txt' : null,
     ));
   }
 
   await server.start();
+  pidFile.writeAsStringSync('$pid');
   stdout.writeln('ForgeAI 无头服务已启动');
   stdout.writeln('访问地址: ${config.accessUrl}');
   stdout.writeln('Token 提示: ${auth.tokenHint}（完整 Token 由程序生成并加密保存）');
   stdout.writeln('首次登录请使用 --token 配置或通过 API 获取。');
 
   // Ctrl+C 优雅停止
-  ProcessSignal.sigint.watch().listen((_) async {
+  Future<void> shutdown() async {
     stdout.writeln('\n正在停止服务…');
     await server.stop();
+    try {
+      if (pidFile.existsSync()) pidFile.deleteSync();
+    } catch (_) {}
     exit(0);
-  });
+  }
+
+  ProcessSignal.sigint.watch().listen((_) => shutdown());
+  if (!Platform.isWindows) {
+    ProcessSignal.sigterm.watch().listen((_) => shutdown());
+  }
 
   // 常驻
   await Future<void>.delayed(Duration(days: 365));
@@ -145,6 +205,7 @@ class _Options {
   int port = 8787;
   String? token;
   String? projectRoot;
+  String? webRoot;
   bool help = false;
   bool status = false;
   bool regenToken = false;
@@ -163,6 +224,7 @@ class _Options {
   --port <port>          端口（默认 8787）
   --token <token>        用户配置访问 Token（首次启动；不推荐放命令行，建议用 FORGEAI_ACCESS_TOKEN 环境变量）
   --project-root <path>  打开/创建项目根目录
+  --web-root <path>      网页资源目录（包含 console.html）
   --confirm-lan          确认绑定到 0.0.0.0（暴露到网络）
   --https                启用 HTTPS（需同时提供 --cert 与 --key）
   --cert <path>          HTTPS 证书链 PEM 路径
@@ -206,6 +268,9 @@ class _Options {
           break;
         case '--project-root':
           if (i + 1 < args.length) o.projectRoot = args[++i];
+          break;
+        case '--web-root':
+          if (i + 1 < args.length) o.webRoot = args[++i];
           break;
         case '--https':
           o.https = true;

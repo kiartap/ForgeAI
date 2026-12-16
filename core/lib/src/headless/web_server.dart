@@ -8,6 +8,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import '../agents/agent.dart';
 import '../agents/master_agent.dart';
@@ -71,7 +72,22 @@ class WebServer {
   late final PermissionPolicy filePolicy;
 
   /// 待确认的危险操作：token -> 描述。确认后执行并移除。
+  /// 令牌使用密码学随机数生成，2 分钟过期，最多保留 100 条，防重放/防内存膨胀。
   final Map<String, _PendingFileOp> _pendingOps = <String, _PendingFileOp>{};
+  static const Duration _pendingOpTtl = Duration(minutes: 2);
+  static const int _maxPendingOps = 100;
+  final Random _secureRandom = Random.secure();
+
+  /// 模型配置持久化回调（由宿主注入，写盘位置由宿主决定）。
+  final void Function()? onModelsChanged;
+
+  /// 可选的网页资源目录（--web-root）。
+  String? webRoot;
+
+  /// 异步需求任务：job id -> 状态。保留最近 50 个。
+  final Map<String, _RequirementJob> _jobs = <String, _RequirementJob>{};
+  String? _activeJobId;
+  static const int _maxJobs = 50;
 
   /// 按项目缓存工作区，保证 Agent 写代码与 Web API 看到同一份版本历史。
   final Map<String, Workspace> _workspaces = <String, Workspace>{};
@@ -93,6 +109,7 @@ class WebServer {
     PluginManager? pluginManager,
     this.master,
     PermissionPolicy? filePolicy,
+    this.onModelsChanged,
   }) : pluginManager = pluginManager ?? PluginManager() {
     // 工具注册中心：callTool 延迟引用 pluginRunner（构造时尚未赋值，运行时才调用）。
     toolRegistry = AgentToolRegistry(
@@ -357,6 +374,22 @@ class WebServer {
         await _handleTaskAction(req, res);
       } else if (path == '/api/requirement' && method == 'POST') {
         await _submitRequirement(req, res);
+      } else if (path == '/api/jobs' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'jobs': _jobs.values
+              .map((_RequirementJob j) => j.toSummaryJson())
+              .toList(growable: false),
+          'active': _activeJobId,
+        });
+      } else if (path == '/api/job' && method == 'GET') {
+        final String id = req.uri.queryParameters['id'] ?? '';
+        final _RequirementJob? job = _jobs[id];
+        if (job == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'job_not_found', 'id': id});
+        } else {
+          _json(res, job.toJson(master?.queue.tasks));
+        }
       } else if (path == '/api/confirm' && method == 'POST') {
         _json(res, <String, dynamic>{
           'ok': true,
@@ -364,7 +397,25 @@ class WebServer {
         });
       } else if (path == '/api/cancel' && method == 'POST') {
         master?.queue.cancelAll();
+        final _RequirementJob? job = _activeJob;
+        if (job != null && job.state == 'running') {
+          job.state = 'cancelled';
+          job.finishedAt = DateTime.now();
+        }
         _json(res, <String, dynamic>{'ok': true});
+      } else if (path == '/api/agents' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'agents': master?.subAgents
+                  .map((SubAgent a) => <String, dynamic>{
+                        'id': a.id,
+                        'role': a.role,
+                        'description': a.description,
+                        'model_config_id': a.modelConfigId,
+                      })
+                  .toList(growable: false) ??
+              <Map<String, dynamic>>[],
+          'assignments': master?.roleAssignments ?? <String, String>{},
+        });
       } else if (path == '/api/agents' && method == 'POST') {
         await _switchAgent(req, res);
       } else if (path == '/api/token' && method == 'POST') {
@@ -420,12 +471,15 @@ class WebServer {
     } catch (_) {}
     final String token = (data['token'] as String?) ?? '';
     try {
-      final String session = auth.login(token);
+      final String session = auth.login(token, clientId: _clientIp(req));
+      final String secure = config.https ? '; Secure' : '';
       res.headers.add('Set-Cookie',
-          'forgeai_session=$session; HttpOnly; SameSite=Strict; Path=/; Max-Age=${auth.sessionTtl.inSeconds}');
+          'forgeai_session=$session; HttpOnly; SameSite=Strict; Path=/$secure; Max-Age=${auth.sessionTtl.inSeconds}');
       _json(res, <String, dynamic>{'ok': true});
     } on AuthException catch (e) {
-      res.statusCode = 401;
+      res.statusCode = e.code == 'rate_limited'
+          ? 429
+          : (e.code == 'too_many_attempts' || e.code == 'locked' ? 429 : 401);
       _json(res, <String, dynamic>{'error': e.code, 'message': e.message});
     }
   }
@@ -454,14 +508,17 @@ class WebServer {
   /// 未指定时使用当前激活项目。
   FileRepository? _repoFor(Map<String, dynamic> data) {
     final String? id = data['project_id'] as String?;
-    final Project? project = (id == null || id.isEmpty)
-        ? projects.active
-        : projects.all.firstWhere(
-            (Project p) => p.id == id,
-            orElse: () => projects.active as Project,
-          );
+    final Project? project = _projectFor(id);
     if (project == null) return null;
     return FileRepository(project: project, policy: filePolicy, logger: logger);
+  }
+
+  Project? _projectFor(String? id) {
+    if (id == null || id.isEmpty) return projects.active;
+    for (final Project p in projects.all) {
+      if (p.id == id) return p;
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>> _readBody(HttpRequest req) async {
@@ -533,7 +590,8 @@ class WebServer {
             final String token = _newConfirmToken();
             _pendingOps[token] = _PendingFileOp(
                 op: 'write', projectId: repo.project.id, path: path,
-                content: (data['content'] as String?) ?? '');
+                content: (data['content'] as String?) ?? '',
+                createdAt: DateTime.now());
             res.statusCode = 409;
             _json(res, <String, dynamic>{
               'error': 'confirmation_required',
@@ -568,8 +626,11 @@ class WebServer {
           }
           if ((data['confirmed'] as bool?) != true) {
             final String token = _newConfirmToken();
-            _pendingOps[token] =
-                _PendingFileOp(op: 'delete', projectId: repo.project.id, path: path);
+            _pendingOps[token] = _PendingFileOp(
+              op: 'delete',
+              projectId: repo.project.id,
+              path: path,
+              createdAt: DateTime.now());
             res.statusCode = 409;
             _json(res, <String, dynamic>{
               'error': 'confirmation_required',
@@ -612,15 +673,13 @@ class WebServer {
     final Map<String, dynamic> data = await _readBody(req);
     final String token = (data['confirm_token'] as String?) ?? '';
     final _PendingFileOp? pending = _pendingOps.remove(token);
-    if (pending == null) {
+    if (pending == null ||
+        DateTime.now().difference(pending.createdAt) > _pendingOpTtl) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'invalid_token', 'message': '确认令牌无效或已过期'});
       return;
     }
-    final Project? project = projects.all.firstWhere(
-      (Project p) => p.id == pending.projectId,
-      orElse: () => projects.active as Project,
-    );
+    final Project? project = _projectFor(pending.projectId);
     if (project == null) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'no_project'});
@@ -644,8 +703,16 @@ class WebServer {
   }
 
   String _newConfirmToken() {
-    final int t = DateTime.now().microsecondsSinceEpoch;
-    return 'cf-${t.toRadixString(36)}-${_pendingOps.length}';
+    // 清理过期/超量的待确认操作，防止重放与内存无限增长。
+    final DateTime now = DateTime.now();
+    _pendingOps.removeWhere(
+        (String _, _PendingFileOp op) => now.difference(op.createdAt) > _pendingOpTtl);
+    while (_pendingOps.length >= _maxPendingOps) {
+      _pendingOps.remove(_pendingOps.keys.first);
+    }
+    final List<int> bytes =
+        List<int>.generate(24, (_) => _secureRandom.nextInt(256));
+    return 'cf-${base64Url.encode(bytes).replaceAll('=', '')}';
   }
 
   /// 返回相对项目根的路径，避免把宿主绝对路径暴露给网页端。
@@ -690,6 +757,7 @@ class WebServer {
     );
     models.register(cfg);
     _applyModelsToAgents();
+    onModelsChanged?.call();
     _json(res, <String, dynamic>{
       'ok': true,
       'model': cfg.toJson(),
@@ -769,10 +837,7 @@ class WebServer {
 
   Future<void> _handleDiff(HttpRequest req, HttpResponse res) async {
     final Map<String, dynamic> data = await _readBody(req);
-    final String? id = data['project_id'] as String?;
-    final Project? project = (id == null || id.isEmpty)
-        ? projects.active
-        : projects.all.firstWhere((Project p) => p.id == id, orElse: () => projects.active as Project);
+    final Project? project = _projectFor(data['project_id'] as String?);
     if (project == null) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'no_project'});
@@ -927,39 +992,87 @@ class WebServer {
     });
   }
 
+  _RequirementJob? get _activeJob =>
+      _activeJobId == null ? null : _jobs[_activeJobId];
+
+  /// 提交需求：立即返回 job_id 并在后台执行（不阻塞 HTTP 请求）。
+  /// 若请求带 `sync: true`，则等待执行完成并直接返回完整结果（兼容旧客户端）。
   Future<void> _submitRequirement(HttpRequest req, HttpResponse res) async {
     if (master == null) {
       res.statusCode = 503;
       _json(res, <String, dynamic>{'error': 'master_agent_unavailable'});
       return;
     }
-    final String body = await utf8.decoder.bind(req).join();
-    Map<String, dynamic> data = <String, dynamic>{};
-    try {
-      data = jsonDecode(body) as Map<String, dynamic>;
-    } catch (_) {}
+    final Map<String, dynamic> data = await _readBody(req);
     final String requirement = (data['requirement'] as String?) ?? '';
+    final bool planMode = (data['plan_mode'] as bool?) ?? false;
+    final bool sync = (data['sync'] as bool?) ?? false;
     if (requirement.isEmpty) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'empty_requirement'});
       return;
     }
-    final Plan plan = await master!.makePlan(requirement);
-    // 真正执行队列（计划 → 派发子 Agent → 写代码），返回结果。
-    final Map<String, AgentResult> results = await master!.runQueue();
-    final List<Task> tasks = master!.queue.tasks;
-    _json(res, <String, dynamic>{
-      'ok': true,
-      'plan': plan.toJson(),
-      'results': results.map(
-          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
-            'ok': v.ok,
-            'state': v.state,
-            'error': v.error,
-            'applied': v.output['applied'],
-          })),
-      'tasks': tasks.map((Task t) => t.toJson()).toList(),
-    });
+    final _RequirementJob? running = _activeJob;
+    if (running != null && running.state == 'running') {
+      res.statusCode = 409;
+      _json(res, <String, dynamic>{
+        'error': 'job_in_progress',
+        'job_id': running.id,
+        'message': '已有需求正在执行，请等待完成或先取消',
+      });
+      return;
+    }
+
+    final DateTime now = DateTime.now();
+    final String jobId = 'job-${now.microsecondsSinceEpoch}';
+    final _RequirementJob job = _RequirementJob(
+      id: jobId,
+      requirement: requirement,
+      planMode: planMode,
+      startedAt: now,
+    );
+    _jobs[jobId] = job;
+    _activeJobId = jobId;
+    // 保留最近的任务记录。
+    while (_jobs.length > _maxJobs) {
+      _jobs.remove(_jobs.keys.first);
+    }
+
+    final Future<void> runner = _runJob(job, master!);
+    if (!sync) {
+      unawaited(runner);
+      res.statusCode = 202;
+      _json(res, <String, dynamic>{
+        'ok': true,
+        'job_id': jobId,
+        'state': job.state,
+      });
+      return;
+    }
+    await runner;
+    _json(res, job.toJson(master!.queue.tasks));
+  }
+
+  Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
+    try {
+      final Plan plan = await master.makePlan(job.requirement);
+      job.plan = plan;
+      final Map<String, AgentResult> results = await master.runQueue();
+      job.results = results;
+      if (job.state != 'cancelled') {
+        final bool allCancelled = results.isNotEmpty &&
+            results.values.every((AgentResult r) => r.state == 'cancelled');
+        job.state = allCancelled ? 'cancelled' : 'done';
+      }
+    } catch (e) {
+      if (job.state != 'cancelled') {
+        job.state = 'failed';
+        job.error = Logger.redact(e.toString());
+      }
+    } finally {
+      job.finishedAt = DateTime.now();
+      if (_activeJobId == job.id) _activeJobId = null;
+    }
   }
 
   Future<void> _switchAgent(HttpRequest req, HttpResponse res) async {
@@ -989,7 +1102,8 @@ class WebServer {
   /// 页面资源独立于代码存放，避免 Dart 字符串与 JS 模板语法冲突。
   String _htmlPage() {
     // 多候选路径：core 包内运行、headless 包运行、或显式 webRoot。
-    const List<String> candidates = <String>[
+    final List<String> candidates = <String>[
+      if (webRoot != null) '$webRoot/console.html',
       'lib/src/headless/console.html',
       '../core/lib/src/headless/console.html',
       'core/lib/src/headless/console.html',
@@ -1009,11 +1123,72 @@ class _PendingFileOp {
   final String projectId;
   final String path;
   final String? content;
+  final DateTime createdAt;
 
   const _PendingFileOp({
     required this.op,
     required this.projectId,
     required this.path,
     this.content,
+    required this.createdAt,
   });
+}
+
+/// 一次异步需求执行。
+class _RequirementJob {
+  final String id;
+  final String requirement;
+  final bool planMode;
+  String state; // running | done | failed | cancelled
+  Plan? plan;
+  Map<String, AgentResult> results = <String, AgentResult>{};
+  String? error;
+  final DateTime startedAt;
+  DateTime? finishedAt;
+
+  _RequirementJob({
+    required this.id,
+    required this.requirement,
+    required this.planMode,
+    required this.startedAt,
+  }) : state = 'running';
+
+  Map<String, dynamic> toSummaryJson() => <String, dynamic>{
+        'id': id,
+        'state': state,
+        'requirement': requirement.length > 80
+            ? '${requirement.substring(0, 80)}…'
+            : requirement,
+        'started_at': startedAt.toIso8601String(),
+        'finished_at': finishedAt?.toIso8601String(),
+      };
+
+  Map<String, dynamic> toJson(List<Task>? tasks) => <String, dynamic>{
+        'id': id,
+        'state': state,
+        'requirement': requirement,
+        'plan': plan?.toJson(),
+        'results': results.map(
+          (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
+            'ok': v.ok,
+            'state': v.state,
+            'error': v.error,
+            'applied': v.output['applied'],
+            'output': v.output,
+          }),
+        ),
+        'tasks': (tasks ?? <Task>[])
+            .map((Task t) => <String, dynamic>{
+                  'id': t.id,
+                  'title': t.title,
+                  'role': t.role,
+                  'state': t.state,
+                  'error': t.error,
+                  'depends_on': t.dependsOn,
+                })
+            .toList(growable: false),
+        'error': error,
+        'started_at': startedAt.toIso8601String(),
+        'finished_at': finishedAt?.toIso8601String(),
+      };
 }
