@@ -3,6 +3,9 @@
 /// 这些测试不是 mock：它们启动 `dart run` 子进程，走真实 stdio JSON-RPC，
 /// 文件真实写入临时目录，宿主反向调用真实返回。
 
+
+@Timeout(Duration(seconds: 120))
+library;
 import 'dart:convert';
 import 'dart:io';
 
@@ -46,7 +49,6 @@ Future<bool> _waitFor(bool Function() predicate, {Duration timeout = const Durat
   return predicate();
 }
 
-@Timeout(Duration(seconds: 120))
 void main() {
   group('插件能力中心（PluginHost）', () {
     test('能力目录包含读写/模型/终端/通知等真实方法', () {

@@ -156,15 +156,18 @@ class SubAgent extends Agent {
     if (inheritedSummary.trim().isNotEmpty) {
       sb.writeln('继承的旧总结：\n${inheritedSummary.trim()}');
     }
-    int count = 0;
-    for (final ChatMessage m in contextHistory) {
+    // 取最近 24 条有效消息（历史很长时只总结最新的工作，而不是最早的）。
+    final List<ChatMessage> recent = <ChatMessage>[];
+    for (final ChatMessage m in contextHistory.reversed) {
+      if (m.content.trim().isEmpty) continue;
+      recent.add(m);
+      if (recent.length >= 24) break;
+    }
+    for (final ChatMessage m in recent.reversed) {
       final String c = m.content.trim();
-      if (c.isEmpty) continue;
       // tool 结果通常是完整文件内容，总结时只保留短预览，避免超长。
       final String preview = c.length > 2500 ? '${c.substring(0, 2500)}…' : c;
       sb.writeln('[${m.role}] $preview');
-      count++;
-      if (count >= 24) break;
     }
     String out = sb.toString();
     if (out.length > 24000) out = out.substring(out.length - 24000);

@@ -1,5 +1,8 @@
 /// 动态子 Agent 上下文继承 / 总结继承 + 插件提示词钩子 测试。
 
+
+@Timeout(Duration(seconds: 120))
+library;
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,7 +19,6 @@ Future<bool> _waitFor(bool Function() predicate,
   return predicate();
 }
 
-@Timeout(Duration(seconds: 120))
 void main() {
   group('提示词钩子注册表', () {
     test('按 priority 排序，支持 append / prepend / 完整替换 / 权限校验', () async {
@@ -103,6 +105,18 @@ void main() {
       expect(sum.contextHistory, isEmpty);
       expect(sum.inheritedSummary, contains('已完成任务A'));
       expect(sum.inheritedSummary, isNot(contains('任务A\n')));
+    });
+
+    test('总结优先使用最近的工作记录，不被早期历史淹没', () async {
+      final SubAgent a = make('sub-long');
+      a.contextHistory = <ChatMessage>[
+        for (int i = 0; i < 30; i++) ChatMessage('assistant', 'OLD_MARK_$i'),
+        const ChatMessage('assistant', 'LATEST_MARK_完成最终任务'),
+      ];
+      final String s = await a.ensureSummary();
+      expect(s, contains('LATEST_MARK_完成最终任务'));
+      expect(s, contains('OLD_MARK_29'));
+      expect(s, isNot(contains('OLD_MARK_0')));
     });
 
     test('主控计划支持 agent_id 指定专长子 Agent', () {
