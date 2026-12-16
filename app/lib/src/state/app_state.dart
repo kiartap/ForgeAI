@@ -47,6 +47,10 @@ class AppState extends ChangeNotifier {
   PluginManager pluginManager = PluginManager();
   late PluginHost pluginHost;
   late PluginRunner pluginRunner;
+  late PromptHookRegistry promptHooks;
+
+  /// 本地动态创建的子 Agent（工作区切换/重连后重新注册）。
+  final List<SubAgent> _customAgents = <SubAgent>[];
 
   SecretStore? secrets;
   File? _modelsFile;
@@ -153,6 +157,19 @@ class AppState extends ChangeNotifier {
         hasPermission: (String pluginId, String permission) =>
             pluginManager.hasPermission(pluginId, permission),
       );
+      promptHooks = PromptHookRegistry(
+        callPlugin: (String pluginId, String method, Object? params) async {
+          final RpcMessage resp =
+              await pluginRunner.call(pluginId, method, params);
+          if (resp.type == RpcMessageType.error) {
+            return <String, dynamic>{'error': resp.error};
+          }
+          return resp.result;
+        },
+        hasPermission: (String pluginId, String permission) =>
+            pluginManager.hasPermission(pluginId, permission),
+        logger: logger,
+      );
       pluginHost = PluginHost(
         manager: pluginManager,
         models: models,
@@ -164,6 +181,7 @@ class AppState extends ChangeNotifier {
           return cb(path, op, op == 'delete' ? '删除文件: $path' : '覆盖文件: $path');
         },
         toolRegistry: toolRegistry,
+        promptHooks: promptHooks,
       );
       final Directory pluginRoot =
           Directory('${dataDir.path}${Platform.pathSeparator}plugins');
@@ -175,6 +193,7 @@ class AppState extends ChangeNotifier {
         host: pluginHost,
       );
       master.attachToolRegistry(toolRegistry);
+      master.attachPromptHooks(promptHooks);
 
       // 5) 事件订阅：消息、计划、结果、错误 → 对话流/改动记录。
       bus.subscribe('all').listen(_onMessage);
@@ -271,6 +290,12 @@ class AppState extends ChangeNotifier {
         codeTool: coding ? codeTool : null,
         toolRegistry: toolRegistry,
       ));
+    }
+    // 恢复本地动态创建的子 Agent（远端模式下由远端列表接管）。
+    if (!isRemote) {
+      for (final SubAgent a in _customAgents) {
+        master.registerSubAgent(a);
+      }
     }
   }
 
@@ -617,30 +642,7 @@ class AppState extends ChangeNotifier {
         .toList(growable: false);
     _applyRemoteModels();
 
-    master.roleAssignments.clear();
-    master.clearSubAgents();
-    final List<dynamic> agentsList = (agentsResp['agents'] as List?) ?? <dynamic>[];
-    for (final Object? a in agentsList) {
-      if (a is! Map) continue;
-      final String id = (a['id'] ?? '').toString();
-      final String role = (a['role'] ?? '').toString();
-      if (id.isEmpty || role.isEmpty) continue;
-      master.registerSubAgent(SubAgent(
-        id: id,
-        role: role,
-        description: (a['description'] ?? '').toString(),
-        bus: bus,
-        models: models,
-        logger: logger,
-        modelConfigId: (a['model_config_id'] ?? 'default').toString(),
-      ));
-    }
-    final Object? assign = agentsResp['assignments'];
-    if (assign is Map) {
-      assign.forEach((Object? k, Object? v) {
-        if (k != null && v != null) master.roleAssignments[k.toString()] = v.toString();
-      });
-    }
+    _applyRemoteAgents(agentsResp);
 
     remoteTools = ((toolsResp['tools'] as List?) ?? <dynamic>[])
         .whereType<Map>()
@@ -665,6 +667,141 @@ class AppState extends ChangeNotifier {
     }
     logger.info('remote', '已连接 $normalized');
     _safeNotify();
+  }
+
+  void _applyRemoteAgents(Map<String, dynamic> agentsResp) {
+    master.roleAssignments.clear();
+    master.clearSubAgents();
+    final List<dynamic> agentsList = (agentsResp['agents'] as List?) ?? <dynamic>[];
+    for (final Object? a in agentsList) {
+      if (a is! Map) continue;
+      final String id = (a['id'] ?? '').toString();
+      final String role = (a['role'] ?? '').toString();
+      if (id.isEmpty || role.isEmpty) continue;
+      master.registerSubAgent(SubAgent(
+        id: id,
+        role: role,
+        description: (a['description'] ?? '').toString(),
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: (a['model_config_id'] ?? 'default').toString(),
+        inheritFrom: (a['inherit_from'] as String?)?.trim().isEmpty == true
+            ? null
+            : a['inherit_from'] as String?,
+        inheritMode: (a['inherit_mode'] ?? 'none').toString(),
+        inheritedSummary: (a['inherited_summary'] ?? '').toString(),
+        selfSummary: (a['summary'] ?? '').toString(),
+      ));
+    }
+    final Object? assign = agentsResp['assignments'];
+    if (assign is Map) {
+      assign.forEach((Object? k, Object? v) {
+        if (k != null && v != null) master.roleAssignments[k.toString()] = v.toString();
+      });
+    }
+  }
+
+  Future<void> _reloadRemoteAgents() async {
+    final RemoteClient? c = _remote;
+    if (c == null) return;
+    final Map<String, dynamic> resp = await c.agents();
+    _applyRemoteAgents(resp);
+    _safeNotify();
+  }
+
+  /// 创建一个新的子 Agent；[inheritMode] 为 none / full / summary。
+  /// 返回 null 表示成功，否则返回错误提示。
+  Future<String?> createSubAgent({
+    required String id,
+    required String role,
+    required String description,
+    String inheritMode = 'none',
+    String? inheritFrom,
+    String customPrompt = '',
+  }) async {
+    final String aid = id.trim();
+    final String desc = description.trim();
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(aid)) {
+      return 'ID 只能包含字母、数字、下划线和短横线（1-40 位）';
+    }
+    if (desc.isEmpty) return '请填写职责描述';
+    if (!SubAgent.inheritModes.contains(inheritMode)) {
+      return '不支持的继承模式';
+    }
+    if (master.subAgents.any((SubAgent a) => a.id == aid)) {
+      return 'Agent ID 已存在';
+    }
+    if (isRemote) {
+      try {
+        final Map<String, dynamic> r = await _remote!.createAgent(<String, dynamic>{
+          'id': aid,
+          'role': role,
+          'description': desc,
+          'inherit_mode': inheritMode,
+          if (inheritFrom != null && inheritMode != 'none') 'inherit_from': inheritFrom,
+          if (customPrompt.trim().isNotEmpty) 'custom_prompt': customPrompt.trim(),
+        });
+        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '创建失败').toString();
+        await _reloadRemoteAgents();
+        return null;
+      } catch (e) {
+        return e.toString();
+      }
+    }
+    SubAgent? parent;
+    if (inheritMode != 'none') {
+      if (inheritFrom == null || inheritFrom.isEmpty) return '请选择要继承的旧子 Agent';
+      for (final SubAgent a in master.subAgents) {
+        if (a.id == inheritFrom) {
+          parent = a;
+          break;
+        }
+      }
+      if (parent == null) return '要继承的子 Agent 不存在';
+      await parent.ensureSummary();
+    }
+    final bool coding = role == 'code' || role == 'review';
+    final SubAgent child = SubAgent(
+      id: aid,
+      role: role,
+      description: desc,
+      bus: bus,
+      models: models,
+      logger: logger,
+      modelConfigId: 'default',
+      codeTool: coding && workspace != null
+          ? CodeTool(workspace: workspace!, logger: logger)
+          : null,
+      customPrompt: customPrompt.trim(),
+    );
+    if (parent != null) child.inheritFromParent(parent, mode: inheritMode);
+    master.registerSubAgent(child);
+    _customAgents.add(child);
+    logger.info('agent',
+        'created sub agent $aid role=$role inherit=$inheritMode from=${parent?.id}');
+    _safeNotify();
+    return null;
+  }
+
+  /// 删除一个动态子 Agent；返回 null 表示成功，否则返回错误提示。
+  Future<String?> deleteSubAgent(String id) async {
+    if (master.subAgents.length <= 1) return '至少保留一个子 Agent';
+    if (isRemote) {
+      try {
+        final Map<String, dynamic> r = await _remote!.deleteAgent(id);
+        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '删除失败').toString();
+        await _reloadRemoteAgents();
+        return null;
+      } catch (e) {
+        return e.toString();
+      }
+    }
+    _customAgents.removeWhere((SubAgent a) => a.id == id);
+    final bool removed = master.removeSubAgent(id);
+    if (!removed) return '子 Agent 不存在';
+    _safeNotify();
+    return null;
   }
 
   void _applyRemoteModels() {
@@ -1044,11 +1181,14 @@ class AppState extends ChangeNotifier {
 
   void disablePlugin(String id) {
     pluginManager.disable(id);
+    promptHooks.unregister(id);
     _safeNotify();
   }
 
   Future<void> unloadPlugin(String id) async {
     await pluginRunner.unload(id);
+    toolRegistry.unregister(id);
+    promptHooks.unregister(id);
     _safeNotify();
   }
 

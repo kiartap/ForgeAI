@@ -554,6 +554,36 @@
         <div id="agentView"><div class="empty">加载中…</div></div>
       </div>
       <div class="sec">
+        <div class="sec-title"><span>新建子 Agent</span></div>
+        <div class="card pad">
+          <div class="field"><label>ID（字母/数字/_/-）</label><input id="newAgentId" placeholder="sub-api"></div>
+          <div class="field"><label>角色</label>
+            <select id="newAgentRole">
+              <option value="code">code · 编写代码</option>
+              <option value="review">review · 代码审查</option>
+              <option value="search">search · 检索</option>
+              <option value="terminal">terminal · 终端</option>
+              <option value="build">build · 构建</option>
+              <option value="test">test · 测试</option>
+            </select>
+          </div>
+          <div class="field"><label>职责/专长（写入系统提示词）</label><input id="newAgentDesc" placeholder="例如：专门负责 API 与数据模型改造"></div>
+          <div class="field"><label>额外提示词（可选）</label><textarea id="newAgentPrompt" rows="2" placeholder="创建者指定的专属指令"></textarea></div>
+          <div class="field"><label>继承来源与模式</label>
+            <div class="row">
+              <select id="newAgentFrom" style="flex:1"><option value="">不继承</option></select>
+              <select id="newAgentMode" style="flex:1">
+                <option value="none">不继承</option>
+                <option value="summary">仅继承总结</option>
+                <option value="full">继承完整上下文</option>
+              </select>
+            </div>
+          </div>
+          <div class="row"><button class="xs" onclick="createAgent()">创建子 Agent</button></div>
+          <div id="agentMsg" class="tiny" style="margin-top:8px;color:var(--ink-3)"></div>
+        </div>
+      </div>
+      <div class="sec">
         <div class="sec-title"><span>角色分配覆盖</span></div>
         <div class="card pad">
           <div class="field"><label>任务角色</label>
@@ -1201,13 +1231,54 @@ async function loadAgents() {
   try {
     const { j } = await api('/api/agents'); const agents = j.agents || [];
     const assign = j.assignments || {};
-    $('agentView').innerHTML = agents.length ? agents.map((a) =>
-      '<div class="tool-row"><span>🤖</span><div style="flex:1"><div class="nm" style="font-family:var(--sans);font-weight:600">' + esc(a.id) +
-      ' <span class="pill accent">' + esc(a.role) + '</span></div><div class="tiny muted">' + esc(a.description) +
-      (assign[a.role] ? ' · 用户指定 → ' + esc(assign[a.role]) : '') + '</div></div></div>').join('')
-      : '<div class="empty">暂无 Agent</div>';
+    const modeLabel = { full: '继承完整上下文', summary: '仅继承总结', none: '独立上下文' };
+    $('agentView').innerHTML = agents.length ? agents.map((a) => {
+      const inh = (a.inherit_mode && a.inherit_mode !== 'none') || a.context_messages > 0
+        ? '<div class="tiny" style="color:var(--accent)">' + esc(modeLabel[a.inherit_mode] || '') +
+          (a.inherit_from ? ' ← ' + esc(a.inherit_from) : '') + ' · 记忆 ' + (a.context_messages || 0) + ' 条</div>'
+        : '';
+      const del = a.builtin ? '' : '<button class="xs ghost" onclick="deleteAgent(\'' + esc(a.id) + '\')">删除</button>';
+      return '<div class="tool-row"><span>🤖</span><div style="flex:1"><div class="nm" style="font-family:var(--sans);font-weight:600">' + esc(a.id) +
+        ' <span class="pill accent">' + esc(a.role) + '</span></div><div class="tiny muted">' + esc(a.description) +
+        (assign[a.role] ? ' · 用户指定 → ' + esc(assign[a.role]) : '') + '</div>' + inh + '</div>' + del + '</div>';
+    }).join('') : '<div class="empty">暂无 Agent</div>';
     $('assignAgent').innerHTML = agents.map((a) => '<option value="' + esc(a.id) + '">' + esc(a.id) + ' · ' + esc(a.role) + '</option>').join('');
+    $('newAgentFrom').innerHTML = '<option value="">不继承</option>' + agents.map((a) =>
+      '<option value="' + esc(a.id) + '">' + esc(a.id) + ' · ' + esc(a.role) + '</option>').join('');
+    if (j.prompt_hooks && j.prompt_hooks.length && $('agentMsg') && !$('agentMsg').textContent) {
+      $('agentMsg').textContent = '已启用 ' + j.prompt_hooks.length + ' 个插件提示词钩子';
+    }
   } catch (_) {}
+}
+async function createAgent() {
+  const id = ($('newAgentId').value || '').trim();
+  const desc = ($('newAgentDesc').value || '').trim();
+  const mode = $('newAgentMode').value || 'none';
+  const from = $('newAgentFrom').value || '';
+  if (!id || !desc) { toast('请填写 ID 与职责描述'); return; }
+  const payload = {
+    action: 'create', id, role: $('newAgentRole').value, description: desc,
+    custom_prompt: ($('newAgentPrompt').value || '').trim(), inherit_mode: mode,
+  };
+  if (mode !== 'none') {
+    if (!from) { toast('继承时需要选择旧子 Agent'); return; }
+    payload.inherit_from = from;
+  }
+  $('agentMsg').textContent = '正在创建（仅继承总结/完整上下文时会先生成父 Agent 总结）…';
+  const { r, j } = await post('/api/agents', payload);
+  if (j.ok) {
+    toast('已创建子 Agent ' + id);
+    $('newAgentId').value = ''; $('newAgentDesc').value = ''; $('newAgentPrompt').value = '';
+    $('agentMsg').textContent = '已创建 ' + id + (mode === 'summary' ? '（仅继承 ' + from + ' 的总结）' : mode === 'full' ? '（继承 ' + from + ' 的完整上下文）' : '');
+    await loadAgents();
+  } else {
+    $('agentMsg').textContent = '创建失败：' + (j.message || j.error || '未知错误');
+  }
+}
+async function deleteAgent(id) {
+  const { j } = await post('/api/agents', { action: 'delete', id });
+  toast(j.ok ? '已删除 ' + id : (j.message || '删除失败'));
+  await loadAgents();
 }
 async function saveAssignment() {
   const { r, j } = await post('/api/agents', { role: $('assignRole').value, agent_id: $('assignAgent').value });

@@ -13,6 +13,7 @@ import 'dart:math';
 import '../agents/agent.dart';
 import '../agents/master_agent.dart';
 import '../agents/sub_agent.dart';
+import '../agents/prompt_hooks.dart';
 import '../bus/message_bus.dart';
 import '../build/build_environment.dart';
 import '../build/build_result.dart';
@@ -34,6 +35,7 @@ import '../security/permission_policy.dart';
 import '../tasks/task.dart';
 import '../tools/logger.dart';
 import '../workspace/workspace.dart';
+import '../workspace/code_tool.dart';
 import 'server_config.dart';
 import 'token_auth.dart';
 
@@ -62,6 +64,12 @@ class WebServer {
 
   /// 插件工具注册中心：插件登记工具，主控 Agent 通过 function calling 调用。
   late final AgentToolRegistry toolRegistry;
+
+  /// 提示词钩子注册中心：插件可改写主控/子 Agent 的提示词。
+  late final PromptHookRegistry promptHooks;
+
+  /// 代码工具（可选，由 serve.dart 注入），动态创建的子 Agent 也复用它。
+  CodeTool? codeTool;
 
   /// 插件主动通知的最近记录（供 UI 拉取）。
   final List<Map<String, dynamic>> _pluginNotifications =
@@ -129,6 +137,18 @@ class WebServer {
           this.pluginManager.hasPermission(pluginId, permission),
     );
 
+    promptHooks = PromptHookRegistry(
+      callPlugin: (String pluginId, String method, Object? params) async {
+        final RpcMessage resp = await pluginRunner.call(pluginId, method, params);
+        if (resp.type == RpcMessageType.error) {
+          return <String, dynamic>{'error': resp.error};
+        }
+        return resp.result;
+      },
+      hasPermission: (String pluginId, String permission) =>
+          this.pluginManager.hasPermission(pluginId, permission),
+      logger: logger,
+    );
     pluginHost = PluginHost(
       manager: this.pluginManager,
       models: models,
@@ -142,6 +162,7 @@ class WebServer {
         logger.info('plugin:${n.pluginId}', 'notify ${n.method}');
       },
       toolRegistry: toolRegistry,
+      promptHooks: promptHooks,
     );
     pluginRunner = PluginRunner(
       manager: this.pluginManager,
@@ -149,8 +170,9 @@ class WebServer {
       pluginRoot: Platform.environment['FORGEAI_PLUGIN_ROOT'],
       host: pluginHost,
     );
-    // 把工具注册中心注入主控 Agent 及其所有子 Agent。
+    // 把工具注册中心与提示词钩子注入主控 Agent 及其所有子 Agent。
     master?.attachToolRegistry(toolRegistry);
+    master?.attachPromptHooks(promptHooks);
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
@@ -283,10 +305,13 @@ class WebServer {
       } else if (path == '/api/plugins/disable' && method == 'POST') {
         final String id = (await _readBody(req))['id'] as String? ?? '';
         pluginManager.disable(id);
+        promptHooks.unregister(id);
         _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
       } else if (path == '/api/plugins/unload' && method == 'POST') {
         final String id = (await _readBody(req))['id'] as String? ?? '';
         await pluginRunner.unload(id);
+        toolRegistry.unregister(id);
+        promptHooks.unregister(id);
         _json(res, <String, dynamic>{'ok': true, 'phase': pluginManager.get(id)?.phase.name ?? 'not_found'});
       } else if (path == '/api/plugins/capabilities' && method == 'GET') {
         // 宿主暴露给插件的能力目录（方法名 / 所需权限 / 说明）。
@@ -407,17 +432,22 @@ class WebServer {
         _json(res, <String, dynamic>{
           'agents': master?.subAgents
                   .map((SubAgent a) => <String, dynamic>{
-                        'id': a.id,
-                        'role': a.role,
-                        'description': a.description,
-                        'model_config_id': a.modelConfigId,
+                        ...a.toJson(),
+                        'builtin': a.id == 'sub-${a.role}',
                       })
                   .toList(growable: false) ??
               <Map<String, dynamic>>[],
           'assignments': master?.roleAssignments ?? <String, String>{},
+          'hook_stages': PromptHookRegistry.allowedStages.toList(growable: false),
+          'prompt_hooks': promptHooks.toJsonList(),
         });
       } else if (path == '/api/agents' && method == 'POST') {
         await _switchAgent(req, res);
+      } else if (path == '/api/prompt-hooks' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'hooks': promptHooks.toJsonList(),
+          'stages': PromptHookRegistry.allowedStages.toList(growable: false),
+        });
       } else if (path == '/api/token' && method == 'POST') {
         final String newToken = await auth.regenerateToken();
         _json(res, <String, dynamic>{
@@ -1092,10 +1122,152 @@ class WebServer {
     try {
       data = jsonDecode(body) as Map<String, dynamic>;
     } catch (_) {}
-    final String role = (data['role'] as String?) ?? '';
-    final String agentId = (data['agent_id'] as String?) ?? '';
-    master!.roleAssignments[role] = agentId;
-    _json(res, <String, dynamic>{'ok': true});
+
+    final String action = (data['action'] as String?) ?? '';
+    final bool wantsCreate = action == 'create' ||
+        (action.isEmpty && data['agent_id'] == null && data['role'] != null &&
+            (data['id'] != null || data['inherit_mode'] != null));
+    final bool wantsDelete = action == 'delete';
+    final bool wantsAssign =
+        action == 'assign' || (action.isEmpty && data['role'] != null && data['agent_id'] != null);
+    final bool wantsUpdatePrompt = action == 'update' || action == 'prompt';
+
+    if (wantsDelete) {
+      final String id = (data['id'] as String?) ?? '';
+      if (id.isEmpty) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '缺少 id'});
+        return;
+      }
+      if (master!.subAgents.length <= 1) {
+        res.statusCode = 409;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'last_agent', 'message': '至少保留一个子 Agent'});
+        return;
+      }
+      final bool removed = master!.removeSubAgent(id);
+      _json(res, <String, dynamic>{'ok': removed, 'removed': removed});
+      return;
+    }
+
+    if (wantsUpdatePrompt) {
+      final SubAgent? agent = master!.subAgents
+          .where((SubAgent a) => a.id == ((data['id'] as String?) ?? ''))
+          .firstOrNull;
+      if (agent == null) {
+        res.statusCode = 404;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'not_found', 'message': 'Agent 不存在'});
+        return;
+      }
+      final String custom = (data['custom_prompt'] as String?) ?? '';
+      // customPrompt 为 final；通过在运行时替换为新实例并保留上下文/继承关系实现修改。
+      final SubAgent next = SubAgent(
+        id: agent.id,
+        role: agent.role,
+        description: (data['description'] as String?)?.trim().isNotEmpty == true
+            ? (data['description'] as String).trim()
+            : agent.description,
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: agent.modelConfigId,
+        codeTool: (agent.role == 'code' || agent.role == 'review') ? codeTool : null,
+        targetPath: (agent.role == 'code' || agent.role == 'review') ? 'generated_output.txt' : null,
+        customPrompt: custom,
+        inheritFrom: agent.inheritFrom,
+        inheritMode: agent.inheritMode,
+        inheritedSummary: agent.inheritedSummary,
+        contextHistory: agent.contextHistory,
+        selfSummary: agent.selfSummary,
+      );
+      master!.registerSubAgent(next);
+      _json(res, <String, dynamic>{'ok': true, 'agent': next.toJson()});
+      return;
+    }
+
+    if (wantsCreate) {
+      final String id = ((data['id'] as String?) ?? '').trim();
+      final String role = ((data['role'] as String?) ?? 'code').trim().isEmpty
+          ? 'code'
+          : (data['role'] as String).trim();
+      final String description = ((data['description'] as String?) ?? '').trim();
+      final String inheritRaw = ((data['inherit_mode'] as String?) ?? 'none').trim();
+      final String inheritMode = inheritRaw.isEmpty ? 'none' : inheritRaw;
+      final String? inheritFrom = (data['inherit_from'] as String?)?.trim();
+      final String customPrompt = ((data['custom_prompt'] as String?) ?? '').trim();
+      if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(id)) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{
+          'ok': false,
+          'error': 'invalid_argument',
+          'message': 'id 只能包含字母、数字、下划线和短横线（1-40 位）'
+        });
+        return;
+      }
+      if (description.isEmpty) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '缺少 description'});
+        return;
+      }
+      if (!SubAgent.inheritModes.contains(inheritMode)) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': 'inherit_mode 仅支持 none / full / summary'});
+        return;
+      }
+      if (master!.subAgents.any((SubAgent a) => a.id == id)) {
+        res.statusCode = 409;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'already_exists', 'message': 'Agent ID 已存在'});
+        return;
+      }
+      SubAgent? parent;
+      if (inheritMode != 'none') {
+        if (inheritFrom == null || inheritFrom.isEmpty) {
+          res.statusCode = 400;
+          _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '继承时必须选择 inherit_from'});
+          return;
+        }
+        parent = master!.subAgents
+            .where((SubAgent a) => a.id == inheritFrom)
+            .firstOrNull;
+        if (parent == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'ok': false, 'error': 'parent_not_found', 'message': '要继承的子 Agent 不存在'});
+          return;
+        }
+        // 生成/刷新父 Agent 的总结，供仅总结或完整上下文模式使用。
+        await parent.ensureSummary();
+      }
+      final bool coding = role == 'code' || role == 'review';
+      final SubAgent child = SubAgent(
+        id: id,
+        role: role,
+        description: description,
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: (data['model_config_id'] as String?)?.trim().isNotEmpty == true
+            ? (data['model_config_id'] as String).trim()
+            : 'default',
+        codeTool: coding ? codeTool : null,
+        targetPath: coding ? 'generated_output.txt' : null,
+        customPrompt: customPrompt,
+      );
+      if (parent != null) child.inheritFromParent(parent, mode: inheritMode);
+      master!.registerSubAgent(child);
+      logger.info('agent', 'created sub agent $id role=$role inherit=$inheritMode from=${parent?.id}');
+      _json(res, <String, dynamic>{'ok': true, 'agent': child.toJson()});
+      return;
+    }
+
+    if (wantsAssign) {
+      final String role = (data['role'] as String?) ?? '';
+      final String agentId = (data['agent_id'] as String?) ?? '';
+      master!.roleAssignments[role] = agentId;
+      _json(res, <String, dynamic>{'ok': true});
+      return;
+    }
+
+    res.statusCode = 400;
+    _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '未知的 Agent 操作'});
   }
 
   void _json(HttpResponse res, Object data) {

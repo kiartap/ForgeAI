@@ -235,7 +235,8 @@ class ModelClient {
       if (systemPrompt != null && systemPrompt.isNotEmpty)
         ChatMessage('system', systemPrompt),
       ...?history,
-      ChatMessage('user', prompt),
+      // prompt 为空时（历史已以 user 消息结尾，如文本协议多轮回灌）不追加空消息。
+      if (prompt.isNotEmpty) ChatMessage('user', prompt),
     ];
     if (onDelta != null) {
       return _completeStreaming(cfg, messages, cancel: cancel, onDelta: onDelta);

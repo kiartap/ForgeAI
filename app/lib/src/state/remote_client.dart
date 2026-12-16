@@ -184,6 +184,15 @@ class RemoteClient {
 
   Future<Map<String, dynamic>> agents() => getJson('/api/agents');
 
+  Future<Map<String, dynamic>> createAgent(Map<String, dynamic> spec) =>
+      postJson('/api/agents', <String, dynamic>{'action': 'create', ...spec});
+
+  Future<Map<String, dynamic>> deleteAgent(String id) =>
+      postJson('/api/agents', <String, dynamic>{'action': 'delete', 'id': id});
+
+  Future<Map<String, dynamic>> updateAgent(Map<String, dynamic> spec) =>
+      postJson('/api/agents', <String, dynamic>{'action': 'update', ...spec});
+
   Future<void> assignAgent(String role, String agentId) async {
     final Map<String, dynamic> r = await postJson('/api/agents',
         <String, dynamic>{'role': role, 'agent_id': agentId});

@@ -78,6 +78,21 @@ Future<void> main() async {
       p.notify('log', 'tool registration skipped: $e');
     }
 
+    // ---- 提示词钩子演示：插件可改写 / 追加 AI 的系统提示词（需 prompt 权限） ----
+    try {
+      await p.registerPromptHook(
+        name: 'example-concise',
+        stage: 'system',
+        priority: 100,
+        handler: (Map<String, dynamic> ctx) async => <String, dynamic>{
+          'append': '[example-plugin 提示词钩子] 回答先给结论，保持简洁，不编造未验证的结果。',
+        },
+      );
+      p.notify('log', 'registered prompt hook: example-concise');
+    } catch (e) {
+      p.notify('log', 'prompt hook registration skipped: $e');
+    }
+
     void attempt(String label, Future<Object?> Function() fn) {
       // fire-and-forget：一个权限不足不中断整个演示。
       fn().then((Object? r) {

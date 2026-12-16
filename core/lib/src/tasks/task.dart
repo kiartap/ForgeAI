@@ -20,6 +20,9 @@ class Task {
   final String title;
   final String description;
   final String role;
+
+  /// 规划器可选指定的子 Agent id（为空则按 role 自动选择）。
+  final String? assignedAgentId;
   final List<String> dependsOn;
   final int maxRetries;
 
@@ -44,6 +47,7 @@ class Task {
     required this.title,
     required this.description,
     this.role = 'code',
+    this.assignedAgentId,
     this.dependsOn = const <String>[],
     this.maxRetries = 2,
   }) : state = TaskState.pending,

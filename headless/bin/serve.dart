@@ -161,6 +161,7 @@ Future<void> main(List<String> args) async {
       logger: logger,
     );
     codeTool = CodeTool(workspace: workspace, logger: logger);
+    server.codeTool = codeTool;
     // 与 Web API 共享同一工作区，保证版本历史/diff 一致。
     server.registerWorkspace(activeProject, workspace);
     // 宿主内置工具：所有子 Agent 通过 function calling 真实读写文件、搜索、执行命令。

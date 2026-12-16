@@ -16,6 +16,7 @@ export 'src/agents/agent.dart';
 export 'src/agents/sub_agent.dart';
 export 'src/agents/master_agent.dart';
 export 'src/agents/tool.dart';
+export 'src/agents/prompt_hooks.dart';
 
 // Tasks
 export 'src/tasks/task.dart';

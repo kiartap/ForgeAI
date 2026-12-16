@@ -26,11 +26,11 @@ plugins/sdk/plugin_sdk.dart   # 插件侧 SDK（无第三方依赖）
 | description | 描述 |
 | permissions | 权限数组，见下表 |
 
-权限：`filesystem:read` / `filesystem:write` / `network` / `terminal` / `model` / `notification`。未声明的权限调用会返回 `-32003`；危险操作（覆盖 / 删除 / 执行命令）还需宿主二次确认。
+权限：`filesystem:read` / `filesystem:write` / `network` / `terminal` / `model` / `notification` / `prompt`。未声明的权限调用会返回 `-32003`；危险操作（覆盖 / 删除 / 执行命令）还需宿主二次确认。`prompt` 权限允许插件注册提示词钩子，改写或追加 AI 的系统/用户/规划/总结提示词。
 
 ## 宿主暴露的能力
 
-`GET /api/plugins/capabilities` 返回完整目录（当前 18 项）：
+`GET /api/plugins/capabilities` 返回完整目录（当前 21 项）：
 
 | 方法 | 权限 | 说明 |
 |------|------|------|
@@ -42,6 +42,7 @@ plugins/sdk/plugin_sdk.dart   # 插件侧 SDK（无第三方依赖）
 | `terminal.run` | `terminal` | 在项目目录执行命令（需确认） |
 | `notify.emit` | `notification` | 向宿主推送通知 |
 | `tool.register` / `tool.unregister` / `tool.list` | 无 | 向主控 Agent 注册 / 注销 / 列出可被模型调用的工具 |
+| `prompt.register` / `prompt.unregister` / `prompt.list` | `prompt`（list 无需权限） | 注册 / 注销 / 列出 AI 提示词钩子（类似 DSH prompt hook） |
 
 文件类能力复用 `Workspace`：路径沙箱、修改前快照、差异与撤销全部生效，插件无法越权访问项目外路径。
 
@@ -70,6 +71,32 @@ await plugin.run((p) async {
 ```
 
 工具若需宿主能力（如读写文件），在 `registerTool` 时声明 `permission`，并在 handler 内 `p.call('fs.read', ...)`；权限未声明或未授予时工具无法登记 / 调用（`AgentToolRegistry` 统一校验）。示例插件 `plugins/example-plugin/main.dart` 注册了 `text.stats`（纯本地）与 `fs.peek`（调用宿主文件能力）两个工具。
+
+## 提示词钩子（修改 AI 提示词）
+
+插件可以在 manifest 声明并授权 `prompt` 权限后，用 `prompt.register`（SDK：`registerPromptHook`）注册提示词钩子。宿主在主控规划、子 Agent 组装提示词、生成工作总结时依次调用插件的 `prompt.transform` 方法，插件可以**完整替换**或**前置/追加**提示词。
+
+| stage | 触发时机 |
+|-------|----------|
+| `system` | 子 Agent 的系统提示词（角色、职责、继承总结、工具规则） |
+| `user` | 子 Agent 收到的任务输入（JSON 任务描述） |
+| `plan` | 主控 Agent 拆解需求时的规划提示词（system 与 user 各触发一次） |
+| `summary` | 子 Agent 生成继承总结时的系统提示词 |
+| `*` | 以上全部阶段 |
+
+```dart
+await p.registerPromptHook(
+  name: 'team-style',
+  stage: 'system',      // system / user / plan / summary / *
+  priority: 100,        // 数值越小越先执行
+  handler: (ctx) async {
+    // ctx: { stage, hook, prompt, context: { agent_id, role, ... } }
+    return {'append': '回答先给结论；修改代码前先读文件。'};
+  },
+);
+```
+
+钩子返回值：`{'prompt': '完整替换文本'}`、`{'prepend': '前缀'}`、`{'append': '后缀'}`（可同时给出 prepend + append）或纯字符串（完整替换）。返回非法内容 / 抛错 / 超时只跳过该钩子，不影响任务；插件被禁用、卸载或权限被收回后钩子自动失效。`GET /api/prompt-hooks` 可查看当前钩子列表。
 
 ## 用 SDK 写插件
 

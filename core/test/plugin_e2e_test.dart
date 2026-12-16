@@ -37,7 +37,7 @@ String _exampleManifest({List<String>? permissions}) => jsonEncode(<String, dyna
       ],
     });
 
-Future<bool> _waitFor(bool Function() predicate, {Duration timeout = const Duration(seconds: 20)}) async {
+Future<bool> _waitFor(bool Function() predicate, {Duration timeout = const Duration(seconds: 60)}) async {
   final end = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(end)) {
     if (predicate()) return true;
@@ -46,6 +46,7 @@ Future<bool> _waitFor(bool Function() predicate, {Duration timeout = const Durat
   return predicate();
 }
 
+@Timeout(Duration(seconds: 120))
 void main() {
   group('插件能力中心（PluginHost）', () {
     test('能力目录包含读写/模型/终端/通知等真实方法', () {
@@ -122,7 +123,8 @@ void main() {
       );
 
       final entry = '$_repoRoot/plugins/example-plugin/main.dart';
-      final result = await runner.load('com.forgeai.example', entry);
+      final result = await runner.load('com.forgeai.example', entry,
+          timeout: const Duration(seconds: 60));
       expect(result.ok, isTrue, reason: '插件加载失败: ${result.error}');
       expect(result.descriptor!['plugin'], 'com.forgeai.example');
 

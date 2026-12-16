@@ -8,6 +8,9 @@ enum Permission {
   terminal,
   model,
   notification,
+
+  /// 修改 AI 提示词：插件通过 prompt.register 注册提示词钩子（类似 DSH 的 prompt hook）。
+  prompt,
 }
 
 extension PermissionName on Permission {
@@ -25,6 +28,8 @@ extension PermissionName on Permission {
         return 'model';
       case Permission.notification:
         return 'notification';
+      case Permission.prompt:
+        return 'prompt';
     }
   }
 
@@ -44,6 +49,9 @@ extension PermissionName on Permission {
         return Permission.model;
       case 'notification':
         return Permission.notification;
+      case 'prompt':
+      case 'prompt:write':
+        return Permission.prompt;
       default:
         return null;
     }

@@ -18,6 +18,7 @@ import '../bus/message_bus.dart';
 import '../models/model_client.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
+import 'prompt_hooks.dart';
 import '../rpc/message_schema.dart';
 import '../runtime/cancellation.dart';
 import '../tools/logger.dart';
@@ -41,6 +42,27 @@ class SubAgent extends Agent {
   /// 工具回路最大轮数，防止模型无限调用工具。
   final int maxToolRounds;
 
+  /// 提示词钩子注册中心（插件可改写 system / user 提示词）。
+  PromptHookRegistry? promptHooks;
+
+  /// 额外职责说明 / 自定义系统指令（动态创建子 Agent 时由用户填写）。
+  final String customPrompt;
+
+  /// 上下文来源：不继承 none / 完整上下文 full / 仅总结 summary。
+  String? inheritFrom;
+  String inheritMode;
+
+  /// 从旧子 Agent 继承的总结（summary 模式只带这个；full 模式同时带历史）。
+  String inheritedSummary;
+
+  /// 该子 Agent 最近一次生成的总结。
+  String selfSummary;
+
+  bool _summaryDirty = false;
+
+  /// 子 Agent 自己的对话上下文（跨任务累积，可被新子 Agent 继承）。
+  List<ChatMessage> contextHistory;
+
   SubAgent({
     required String id,
     required String role,
@@ -54,13 +76,172 @@ class SubAgent extends Agent {
     this.targetPath,
     this.toolRegistry,
     this.maxToolRounds = 8,
-  }) : super(
+    this.promptHooks,
+    this.customPrompt = '',
+    this.inheritFrom,
+    this.inheritMode = 'none',
+    this.inheritedSummary = '',
+    List<ChatMessage>? contextHistory,
+    this.selfSummary = '',
+  })  : contextHistory =
+            List<ChatMessage>.of(contextHistory ?? const <ChatMessage>[]),
+        super(
           id: id,
           role: role,
           description: description,
           modelConfigId: modelConfigId,
           bus: bus,
         );
+
+  /// 允许继承模式：none / full / summary。
+  static const Set<String> inheritModes = <String>{'none', 'full', 'summary'};
+
+  /// 继承旧子 Agent 的上下文或总结。[mode] 为 full / summary；需调用方先确保
+  /// parent.selfSummary 已生成（[ensureSummary]）。
+  void inheritFromParent(SubAgent parent, {String mode = 'summary'}) {
+    if (!inheritModes.contains(mode) || mode == 'none') return;
+    inheritFrom = parent.id;
+    inheritMode = mode;
+    if (mode == 'full') {
+      contextHistory = List<ChatMessage>.of(parent.contextHistory);
+      inheritedSummary = parent.selfSummary;
+    } else {
+      contextHistory = <ChatMessage>[];
+      inheritedSummary = parent.selfSummary;
+    }
+    _summaryDirty = true;
+  }
+
+  /// 生成/刷新该子 Agent 的总结（用于被新子 Agent 继承）。
+  /// 优先调用模型总结历史；模型不可用时退化为本地拼接摘要，绝不抛异常。
+  Future<String> ensureSummary({bool force = false}) async {
+    if (!force && !_summaryDirty && selfSummary.trim().isNotEmpty) {
+      return selfSummary;
+    }
+    String result = '';
+    final String transcript = _transcriptForSummary();
+    final String? configId = modelConfigId;
+    if (transcript.trim().isNotEmpty &&
+        configId != null &&
+        models.has(configId)) {
+      String sys = '你是子 Agent 工作总结器。请把下面的工作记录压缩成简洁、可复用的总结，'
+          '保留：已完成的任务、修改/创建的文件、关键决策与结论、遗留问题、下一步建议。'
+          '不要编造记录里没有的内容，只输出总结正文。';
+      if (promptHooks != null) {
+        try {
+          sys = await promptHooks!.apply('summary', sys,
+              context: <String, dynamic>{'agent_id': id, 'role': role});
+        } catch (_) {}
+      }
+      try {
+        final String s = await models.complete(configId, transcript,
+            systemPrompt: sys);
+        result = s.trim();
+      } catch (e) {
+        logger.warn(id, '生成总结失败，使用本地摘要: ${Logger.redact(e.toString())}');
+      }
+    }
+    if (result.isEmpty) result = _fallbackSummary();
+    if (result.isNotEmpty) {
+      selfSummary = result.length > 6000 ? result.substring(0, 6000) : result;
+    }
+    _summaryDirty = false;
+    return selfSummary;
+  }
+
+  String _transcriptForSummary() {
+    final StringBuffer sb = StringBuffer()
+      ..writeln('子 Agent：$id（角色 $role）')
+      ..writeln('职责：$description');
+    if (inheritedSummary.trim().isNotEmpty) {
+      sb.writeln('继承的旧总结：\n${inheritedSummary.trim()}');
+    }
+    int count = 0;
+    for (final ChatMessage m in contextHistory) {
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      // tool 结果通常是完整文件内容，总结时只保留短预览，避免超长。
+      final String preview = c.length > 2500 ? '${c.substring(0, 2500)}…' : c;
+      sb.writeln('[${m.role}] $preview');
+      count++;
+      if (count >= 24) break;
+    }
+    String out = sb.toString();
+    if (out.length > 24000) out = out.substring(out.length - 24000);
+    return out;
+  }
+
+  String _fallbackSummary() {
+    final List<String> parts = <String>[];
+    for (final ChatMessage m in contextHistory.reversed) {
+      if (m.role != 'assistant') continue;
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      parts.add(c.length > 600 ? '${c.substring(0, 600)}…' : c);
+      if (parts.length >= 4) break;
+    }
+    final String body = parts.reversed.join('\n');
+    final String base = '职责：$description';
+    if (body.isEmpty) return base;
+    final String out = '$base\n最近工作摘要：\n$body';
+    return out.length > 3000 ? out.substring(0, 3000) : out;
+  }
+
+  void _recordToolHistory(List<ChatMessage> history) {
+    contextHistory = _trimMessages(history);
+    _summaryDirty = true;
+    // 立即提供一份本地摘要，模型总结按需刷新（ensureSummary）。
+    final String quick = _fallbackSummary();
+    if (quick.isNotEmpty) selfSummary = quick;
+  }
+
+  void _appendSimpleTurn(String userPrompt, String assistantText) {
+    final List<ChatMessage> h = <ChatMessage>[
+      ...contextHistory,
+      ChatMessage('user', userPrompt),
+      ChatMessage('assistant', assistantText),
+    ];
+    _recordToolHistory(h);
+  }
+
+  static List<ChatMessage> _trimMessages(List<ChatMessage> raw) {
+    if (raw.isEmpty) return <ChatMessage>[];
+    int start = raw.length > 80 ? raw.length - 80 : 0;
+    // 只从 user 消息处截断，保证 assistant tool_calls 与 tool 结果成对。
+    while (start < raw.length && raw[start].role != 'user') {
+      start++;
+    }
+    if (start >= raw.length) start = 0;
+    List<ChatMessage> out = raw.sublist(start);
+    int chars = 0;
+    for (final ChatMessage m in out) {
+      chars += m.content.length;
+    }
+    while (chars > 160000 && out.length > 1) {
+      int next = 1;
+      while (next < out.length && out[next].role != 'user') {
+        next++;
+      }
+      if (next >= out.length) break;
+      for (int i = 0; i < next; i++) {
+        chars -= out[i].content.length;
+      }
+      out = out.sublist(next);
+    }
+    return List<ChatMessage>.of(out);
+  }
+
+  /// 供 API / UI 展示的摘要信息。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        ...describe(),
+        'inherit_from': inheritFrom,
+        'inherit_mode': inheritMode,
+        'has_context': contextHistory.isNotEmpty,
+        'context_messages': contextHistory.length,
+        'summary': selfSummary,
+        'inherited_summary': inheritedSummary,
+        'custom_prompt': customPrompt,
+      };
 
   /// 角色职责提示词。
   static String rolePrompt(String role) {
@@ -81,10 +262,13 @@ class SubAgent extends Agent {
         return '你是代码审查 Agent。阅读项目文件，审查代码的正确性、安全性与可维护性，'
             '指出具体问题并给出可执行的修改建议；若任务要求，可直接用 fs.write 修改文件。';
       case 'code':
-      default:
         return '你是代码编写 Agent。只完成 description 中要求的任务，不要探索无关文件。'
             '需要修改或新建文件时必须调用 fs.write / fs.create 真正写入磁盘（不是只回复文本），'
-            '必要时用 terminal.run 验证；完成并确认写入成功后，直接用一段简短文字说明修改结果，不要再调用工具。';
+            '必要时用 terminal.run 验证；完成并确认写入成功后，直接用一段简短文字说明修改结果，不要再调用工具。'
+            '通用规则：先读后改、最小改动、不编造未看到的文件内容；如继承了旧上下文请结合当前任务判断，不要机械重复旧结论。';
+      default:
+        return '你是 ForgeAI 子 Agent，负责「$role」类型任务。只完成 description 中要求的任务，'
+            '使用可用工具真实执行并验证，不要把猜测当结果；完成后用简洁文字汇报做了什么、结果与遗留问题。';
     }
   }
 
@@ -120,8 +304,25 @@ class SubAgent extends Agent {
     final bool hasTools = toolRegistry != null && toolRegistry!.count > 0;
     // 1) 有模型：调用模型生成结果（带工具时走 function calling 回路）。
     if (configId != null && models.has(configId)) {
-      final String prompt = const JsonEncoder.withIndent('  ').convert(context);
+      String prompt = const JsonEncoder.withIndent('  ').convert(context);
       final StringBuffer sys = StringBuffer(rolePrompt(role));
+      if (description.trim().isNotEmpty) {
+        sys
+          ..writeln()
+          ..writeln('你的职责/专长：${description.trim()}');
+      }
+      if (customPrompt.trim().isNotEmpty) {
+        sys
+          ..writeln()
+          ..writeln('额外指令（创建者指定，优先遵守）：')
+          ..writeln(customPrompt.trim());
+      }
+      if (inheritedSummary.trim().isNotEmpty) {
+        sys
+          ..writeln()
+          ..writeln('你继承了 ${inheritFrom ?? '旧子 Agent'} 的总结（仅作背景参考，当前任务与它冲突时以当前任务为准）：')
+          ..writeln(inheritedSummary.trim());
+      }
       // 无工具时才需要「文件块」文本协议提示；有工具回路时追加会与 function calling
       // 冲突（模型被要求“只输出文件内容/不要解释”，反而不调用工具）。
       if (!hasTools) {
@@ -132,7 +333,17 @@ class SubAgent extends Agent {
             ..writeln(codeSys);
         }
       }
-      final String baseSystem = sys.toString();
+      String baseSystem = sys.toString();
+      if (promptHooks != null) {
+        baseSystem = await promptHooks!
+            .apply('system', baseSystem,
+                context: <String, dynamic>{'agent_id': id, 'role': role})
+            .catchError((Object _) => baseSystem);
+        prompt = await promptHooks!
+            .apply('user', prompt,
+                context: <String, dynamic>{'agent_id': id, 'role': role, 'title': task.title})
+            .catchError((Object _) => prompt);
+      }
       try {
         if (hasTools) {
           // 工具回路：把工具作为 function calling 定义提交，模型可多轮调用。
@@ -140,10 +351,14 @@ class SubAgent extends Agent {
             configId: configId,
             prompt: prompt,
             systemPrompt: baseSystem,
+            historyPrefix: List<ChatMessage>.of(contextHistory),
             control: control,
           );
           modelOutput = outcome.text;
           toolOutput = outcome.toolTrace.isEmpty ? null : outcome.toolTrace;
+          if (outcome.history != null && outcome.history!.isNotEmpty) {
+            _recordToolHistory(outcome.history!);
+          }
         } else {
           // 无工具：普通补全，支持流式增量（实时推送到消息总线）。
           modelOutput = await _completeStreaming(
@@ -153,6 +368,7 @@ class SubAgent extends Agent {
             task: task,
             control: control,
           );
+          if (modelOutput.isNotEmpty) _appendSimpleTurn(prompt, modelOutput);
         }
       } on OperationCancelledException {
         return _cancelled(task, sw, configId);
@@ -354,6 +570,7 @@ class SubAgent extends Agent {
     required String configId,
     required String prompt,
     String? systemPrompt,
+    List<ChatMessage> historyPrefix = const <ChatMessage>[],
     ExecutionControl? control,
   }) async {
     final AgentToolRegistry reg = toolRegistry!;
@@ -372,6 +589,7 @@ class SubAgent extends Agent {
       // 必须把原始用户需求放进 history：模型返回 tool_calls 后下一轮 prompt 置空，
       // 若 history 里没有用户消息，模型会丢失任务目标（实测会答非所问/乱改文件）。
       final List<ChatMessage> history = <ChatMessage>[
+        ...historyPrefix,
         ChatMessage('user', prompt),
       ];
       String currentPrompt = '';
@@ -386,9 +604,11 @@ class SubAgent extends Agent {
           cancel: control?.cancelToken,
         );
         if (!response.hasTools) {
+          history.add(ChatMessage('assistant', response.text));
           return ToolLoopOutcome(
             response.text,
             <String, dynamic>{'tools_used': trace, 'rounds': round},
+            history: history,
           );
         }
         // 记录 assistant 的 tool_calls 消息，随后逐条执行并回灌 tool 结果。
@@ -421,9 +641,11 @@ class SubAgent extends Agent {
         // 下一轮让模型基于 tool 结果继续；prompt 置空避免重复原始需求。
         currentPrompt = '';
       }
+      history.add(ChatMessage('assistant', '工具调用达到上限（$maxToolRounds 轮）'));
       return ToolLoopOutcome(
         '工具调用达到上限（$maxToolRounds 轮）',
         <String, dynamic>{'tools_used': trace, 'rounds': maxToolRounds},
+        history: history,
       );
     } on ModelCallException catch (e) {
       // 主动取消：向上抛出，由 execute 处理为 cancelled。
@@ -435,6 +657,7 @@ class SubAgent extends Agent {
         systemPrompt: fallbackSystem,
         reg: reg,
         trace: trace,
+        historyPrefix: historyPrefix,
         control: control,
       );
     }
@@ -448,10 +671,14 @@ class SubAgent extends Agent {
     required String systemPrompt,
     required AgentToolRegistry reg,
     required List<Map<String, dynamic>> trace,
+    List<ChatMessage> historyPrefix = const <ChatMessage>[],
     ExecutionControl? control,
   }) async {
-    final List<ChatMessage> history = <ChatMessage>[];
-    String currentPrompt = prompt;
+    final List<ChatMessage> history = <ChatMessage>[
+      ...historyPrefix,
+      ChatMessage('user', prompt),
+    ];
+    String currentPrompt = '';
     for (int round = 0; round < maxToolRounds; round++) {
       await control?.checkpoint();
       final String text = await models.complete(
@@ -463,9 +690,11 @@ class SubAgent extends Agent {
       );
       final List<ToolCall> calls = AgentToolRegistry.parseTextToolCalls(text);
       if (calls.isEmpty) {
+        history.add(ChatMessage('assistant', text));
         return ToolLoopOutcome(
           text,
           <String, dynamic>{'tools_used': trace, 'rounds': round, 'mode': 'text'},
+          history: history,
         );
       }
       history.add(ChatMessage('assistant', text));
@@ -488,11 +717,13 @@ class SubAgent extends Agent {
       }
       feedback.writeln('若任务尚未完成，请继续输出下一条 <<<TOOL:...>>> 指令；完成后直接给出最终回复。');
       history.add(ChatMessage('user', feedback.toString()));
-      currentPrompt = '请基于上面的工具结果继续完成任务。';
+      currentPrompt = '';
     }
+    history.add(ChatMessage('assistant', '工具调用达到上限（$maxToolRounds 轮）'));
     return ToolLoopOutcome(
       '工具调用达到上限（$maxToolRounds 轮）',
       <String, dynamic>{'tools_used': trace, 'rounds': maxToolRounds, 'mode': 'text'},
+      history: history,
     );
   }
 }
@@ -502,7 +733,10 @@ class ToolLoopOutcome {
   final String text;
   final Map<String, dynamic> toolTrace;
 
-  const ToolLoopOutcome(this.text, this.toolTrace);
+  /// 本次工具回路产生的完整对话消息（含继承的上下文前缀），用于子 Agent 记忆。
+  final List<ChatMessage>? history;
+
+  const ToolLoopOutcome(this.text, this.toolTrace, {this.history});
 }
 
 /// 本地工具执行器（由宿主注册，如 terminal/search/build 等）。

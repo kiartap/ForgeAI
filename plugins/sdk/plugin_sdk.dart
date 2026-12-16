@@ -50,6 +50,12 @@ class ForgePlugin {
       <String, Future<Object?> Function(Map<String, dynamic> args)>{};
   bool _toolDispatcherInstalled = false;
 
+  /// 已注册的提示词钩子处理器：钩子名 -> 转换函数。
+  final Map<String, Future<Object?> Function(Map<String, dynamic> ctx)>
+      _promptHandlers =
+      <String, Future<Object?> Function(Map<String, dynamic> ctx)>{};
+  bool _promptDispatcherInstalled = false;
+
   ForgePlugin({
     required this.pluginId,
     this.apiVersion = 1,
@@ -113,6 +119,53 @@ class ForgePlugin {
     };
     if (permission != null) payload['permission'] = permission;
     await call('tool.register', payload);
+  }
+
+  /// 注册一个 AI 提示词钩子（需要在 manifest 声明并授权 `prompt` 权限）。
+  ///
+  /// [stage]：`system`（子 Agent 系统提示词）/ `user`（任务输入）/
+  /// `plan`（主控规划提示词）/ `summary`（总结提示词）/ `*`（全部）。
+  /// [handler] 收到 `{stage, hook, prompt, context}`，可返回：
+  ///  - `{'prompt': '完整替换文本'}`
+  ///  - `{'prepend': '前缀', 'append': '后缀'}`
+  ///  - 纯字符串（完整替换）
+  Future<void> registerPromptHook({
+    required String name,
+    String stage = 'system',
+    int priority = 0,
+    required Future<Object?> Function(Map<String, dynamic> ctx) handler,
+  }) async {
+    if (!_promptDispatcherInstalled) {
+      _promptDispatcherInstalled = true;
+      on('prompt.transform', (Object? params) async {
+        final Map<String, dynamic> p = params is Map
+            ? Map<String, dynamic>.from(params)
+            : <String, dynamic>{};
+        final String hookName = (p['hook'] as String?) ?? '';
+        final handler = _promptHandlers[hookName];
+        if (handler == null) {
+          return <String, dynamic>{
+            'error': <String, dynamic>{
+              'code': -32601,
+              'message': 'unknown prompt hook: $hookName',
+            },
+          };
+        }
+        try {
+          return await handler(p);
+        } catch (e) {
+          return <String, dynamic>{
+            'error': <String, dynamic>{'code': -32000, 'message': e.toString()},
+          };
+        }
+      });
+    }
+    _promptHandlers[name] = handler;
+    await call('prompt.register', <String, dynamic>{
+      'name': name,
+      'stage': stage,
+      'priority': priority,
+    });
   }
 
   /// 握手并进入消息循环；[body] 可执行初始化调用，返回后保持监听直到宿主关闭 stdin。

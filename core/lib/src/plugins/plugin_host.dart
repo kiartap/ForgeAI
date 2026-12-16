@@ -7,6 +7,7 @@
 
 import 'dart:io';
 
+import '../agents/prompt_hooks.dart';
 import '../models/model_manager.dart';
 import '../terminal/terminal_shell.dart';
 import '../tools/logger.dart';
@@ -69,6 +70,9 @@ class PluginHost {
   /// 插件工具注册中心：插件通过 tool.register 把工具登记到这里供 Agent 调用。
   final AgentToolRegistry? toolRegistry;
 
+  /// 提示词钩子注册中心：插件通过 prompt.register 改写/追加 AI 提示词。
+  final PromptHookRegistry? promptHooks;
+
   PluginHost({
     required this.manager,
     required this.models,
@@ -77,6 +81,7 @@ class PluginHost {
     this.onNotification,
     this.confirm,
     this.toolRegistry,
+    this.promptHooks,
   });
 
   /// 宿主能力目录（供插件发现与外部查询）。
@@ -99,6 +104,9 @@ class PluginHost {
     HostCapability('tool.register', null, '向主控 Agent 注册一个可被调用的插件工具'),
     HostCapability('tool.unregister', null, '注销本插件注册的工具'),
     HostCapability('tool.list', null, '列出当前所有已注册的插件工具'),
+    HostCapability('prompt.register', 'prompt', '注册 AI 提示词钩子（system/user/plan/summary）'),
+    HostCapability('prompt.unregister', 'prompt', '注销本插件注册的提示词钩子'),
+    HostCapability('prompt.list', null, '列出当前所有提示词钩子'),
   ];
 
   List<Map<String, dynamic>> capabilitiesJson() =>
@@ -302,6 +310,46 @@ class PluginHost {
       final List<Map<String, dynamic>> tools =
           toolRegistry?.toJsonList() ?? <Map<String, dynamic>>[];
       return <String, dynamic>{'tools': tools, 'count': tools.length};
+    });
+
+    // ---- 提示词钩子（插件改写 AI 提示词，类似 DSH prompt hook） ----
+    bridge.registerHandler('prompt.register', 'prompt', (Object? p) async {
+      final Map<String, dynamic> a = _args(p);
+      if (promptHooks == null) {
+        throw PluginRpcException(-32005, '提示词钩子注册中心未装配');
+      }
+      final String name = _requireString(a, 'name');
+      final String stage = (a['stage'] as String?) ?? 'system';
+      final int priority = (a['priority'] as num?)?.toInt() ?? 0;
+      try {
+        final PromptHook hook = promptHooks!.register(
+          pluginId: pluginId,
+          name: name,
+          stage: stage,
+          priority: priority,
+        );
+        return <String, dynamic>{'registered': true, 'hook': hook.toJson()};
+      } on StateError catch (e) {
+        throw PluginRpcException(-32003, e.message);
+      } on ArgumentError catch (e) {
+        throw PluginRpcException(-32602, e.message);
+      }
+    });
+
+    bridge.registerHandler('prompt.unregister', 'prompt', (Object? p) async {
+      final Map<String, dynamic> a = _args(p);
+      if (promptHooks == null) {
+        throw PluginRpcException(-32005, '提示词钩子注册中心未装配');
+      }
+      final int removed =
+          promptHooks!.unregister(pluginId, a['name'] as String?);
+      return <String, dynamic>{'unregistered': removed};
+    });
+
+    bridge.registerHandler('prompt.list', null, (Object? p) async {
+      final List<Map<String, dynamic>> hooks =
+          promptHooks?.toJsonList() ?? <Map<String, dynamic>>[];
+      return <String, dynamic>{'hooks': hooks, 'count': hooks.length};
     });
 
     return bridge;

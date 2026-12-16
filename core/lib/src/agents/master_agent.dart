@@ -14,6 +14,7 @@ import 'dart:convert';
 
 import 'agent.dart';
 import 'sub_agent.dart';
+import 'prompt_hooks.dart';
 import '../bus/message_bus.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
@@ -37,12 +38,16 @@ class PlanItem {
   final String title;
   final String description;
   final String role;
+
+  /// 规划器可选指定具体子 Agent id（专长匹配时），留空则按 role 自动选择。
+  final String? agentId;
   final List<int> dependsOn;
 
   const PlanItem({
     required this.title,
     required this.description,
     required this.role,
+    this.agentId,
     this.dependsOn = const <int>[],
   });
 
@@ -50,6 +55,7 @@ class PlanItem {
         'title': title,
         'description': description,
         'role': role,
+        if (agentId != null && agentId!.isNotEmpty) 'agent_id': agentId,
         'depends_on': dependsOn,
       };
 }
@@ -67,6 +73,9 @@ class MasterAgent extends Agent {
   /// 插件/内置工具注册中心：装配后自动注入给所有子 Agent。
   AgentToolRegistry? toolRegistry;
 
+  /// 提示词钩子注册中心：主控规划提示词与子 Agent 系统提示词均可被插件改写。
+  PromptHookRegistry? promptHooks;
+
   Future<Map<String, AgentResult>>? _runFuture;
 
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
@@ -74,6 +83,14 @@ class MasterAgent extends Agent {
     toolRegistry = registry;
     for (final SubAgent a in _subAgents.values) {
       a.toolRegistry ??= registry;
+    }
+  }
+
+  /// 注入提示词钩子注册中心；对已注册与未来的子 Agent 均生效。
+  void attachPromptHooks(PromptHookRegistry registry) {
+    promptHooks = registry;
+    for (final SubAgent a in _subAgents.values) {
+      a.promptHooks ??= registry;
     }
   }
 
@@ -94,7 +111,17 @@ class MasterAgent extends Agent {
 
   void registerSubAgent(SubAgent agent) {
     if (toolRegistry != null) agent.toolRegistry ??= toolRegistry;
+    if (promptHooks != null) agent.promptHooks ??= promptHooks;
     _subAgents[agent.id] = agent;
+  }
+
+  /// 注销子 Agent，并清理指向它的角色分配。
+  bool removeSubAgent(String agentId) {
+    final bool removed = _subAgents.remove(agentId) != null;
+    if (removed) {
+      roleAssignments.removeWhere((String _, String id) => id == agentId);
+    }
+    return removed;
   }
 
   /// 清空已注册子 Agent（切换本地/远程连接时重建）。
@@ -147,10 +174,12 @@ class MasterAgent extends Agent {
           final List<int> deps = ((e['depends_on'] as List<dynamic>?) ?? <dynamic>[])
               .map((dynamic d) => (d as num).toInt())
               .toList();
+          final String? agentId = e['agent_id']?.toString().trim();
           items.add(PlanItem(
             title: e['title']?.toString() ?? 'task',
             description: e['description']?.toString() ?? '',
             role: e['role']?.toString() ?? 'code',
+            agentId: (agentId == null || agentId.isEmpty) ? null : agentId,
             dependsOn: deps,
           ));
         }
@@ -169,12 +198,41 @@ class MasterAgent extends Agent {
     String raw = requirement;
     final String? cid = modelConfigId;
     if (cid != null && models.has(cid)) {
-      final String prompt = '把以下需求拆成 JSON 计划：{"tasks":[{"title","description","role","depends_on":[索引]}]}\n\n$requirement';
+      final StringBuffer agentsInfo = StringBuffer();
+      for (final SubAgent a in _subAgents.values) {
+        agentsInfo.writeln('- id=${a.id} role=${a.role}：${a.description}');
+      }
+      String planSystem = '你是 ForgeAI 的主控规划 Agent。职责：理解用户需求，'
+          '把需求拆解为可由子 Agent 独立执行的任务计划。\n'
+          '规划规则：\n'
+          '1. 每个任务描述必须自包含：写清目标、涉及文件/路径、约束与验收标准，'
+          '子 Agent 看不到完整对话，不能只写“按需求修改”之类的空话。\n'
+          '2. 能并行/独立验证的步骤拆成多个任务，用 depends_on 指定依赖；'
+          '简单需求（如单文件小改动）就只拆 1 个任务，不要过度拆分。\n'
+          '3. role 只能是 code / review / search / terminal / build / test，'
+          '按任务性质选择：修改代码用 code，校验/审查用 review，检索用 search，'
+          '运行命令用 terminal，构建用 build，跑测试用 test。\n'
+          '4. 若下方存在专长子 Agent 与任务高度匹配，可在任务中填写 '
+          '"agent_id" 指定它；不确定就省略，由宿主按 role 自动分配。\n'
+          '5. 只输出合法 JSON 对象：'
+          '{"tasks":[{"title":"简短标题","description":"自包含任务描述",'
+          '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
+          '不要输出解释文字或 Markdown 代码块标记。\n'
+          '可用子 Agent：\n${agentsInfo.toString()}';
+      String planPrompt = '请把以下需求拆成 JSON 计划：\n\n$requirement';
+      if (promptHooks != null) {
+        try {
+          planSystem = await promptHooks!
+              .apply('plan', planSystem, context: <String, dynamic>{'agent_id': id, 'kind': 'plan_system'});
+          planPrompt = await promptHooks!
+              .apply('plan', planPrompt, context: <String, dynamic>{'agent_id': id, 'kind': 'plan_user'});
+        } catch (_) {}
+      }
       try {
         raw = await models.complete(
           cid,
-          prompt,
-          systemPrompt: '你是任务规划器。只输出 JSON：{"tasks":[{"title","description","role","depends_on":[索引]}]}，不要输出任何解释文字或 Markdown 代码块标记。role 从 code/review/search/terminal/build/test 中选择。',
+          planPrompt,
+          systemPrompt: planSystem,
         );
       } catch (e) {
         logger.warn(id, 'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
@@ -199,6 +257,7 @@ class MasterAgent extends Agent {
         title: item.title,
         description: item.description,
         role: item.role,
+        assignedAgentId: item.agentId,
         dependsOn: deps,
       ));
     }
@@ -216,8 +275,13 @@ class MasterAgent extends Agent {
     return plan;
   }
 
-  /// 按角色选择子 Agent。优先用户指定，其次角色匹配，最后任意可用。
-  SubAgent? _pick(String role) {
+  /// 选择子 Agent：任务显式指定 agent_id > 用户角色覆盖 > 同角色匹配 > 任意可用。
+  SubAgent? _pick(String role, {String? preferredAgentId}) {
+    if (preferredAgentId != null &&
+        preferredAgentId.isNotEmpty &&
+        _subAgents.containsKey(preferredAgentId)) {
+      return _subAgents[preferredAgentId];
+    }
     final String? assigned = roleAssignments[role];
     if (assigned != null && _subAgents.containsKey(assigned)) {
       return _subAgents[assigned];
@@ -246,7 +310,7 @@ class MasterAgent extends Agent {
     while (true) {
       final Task? task = queue.next();
       if (task == null) break;
-      final SubAgent? agent = _pick(task.role);
+      final SubAgent? agent = _pick(task.role, preferredAgentId: task.assignedAgentId);
       if (agent != null && toolRegistry != null) {
         agent.toolRegistry ??= toolRegistry;
       }

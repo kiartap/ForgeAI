@@ -11,6 +11,7 @@
     "filesystem:write",
     "model",
     "terminal",
-    "notification"
+    "notification",
+    "prompt"
   ]
 }
