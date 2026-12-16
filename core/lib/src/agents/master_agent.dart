@@ -16,6 +16,9 @@ import 'agent.dart';
 import 'sub_agent.dart';
 import 'prompt_hooks.dart';
 import '../bus/message_bus.dart';
+import '../models/context_catalog.dart';
+import '../models/model_client.dart';
+import '../models/model_config.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../rpc/message_schema.dart';
@@ -150,6 +153,10 @@ class MasterAgent extends Agent {
       await makePlan(
         task.description,
         historyContext: (task.context['conversation'] ?? '').toString(),
+        history: (task.context['history_messages'] as List?)
+                ?.whereType<ChatMessage>()
+                .toList(growable: false) ??
+            const <ChatMessage>[],
       );
       final Map<String, AgentResult> results = await runQueue();
       final bool allOk = results.values.every((AgentResult r) => r.ok);
@@ -345,7 +352,171 @@ class MasterAgent extends Agent {
 
   /// 生成计划：优先调用主控模型；计划不合法时带问题反馈重试一次；
   /// 仍失败则退化为单个 code 任务。
-  Future<Plan> makePlan(String requirement, {String historyContext = ''}) async {
+  static int _masterMsgTokens(ChatMessage m) =>
+      6 + SubAgent.estimateTokens(m.content);
+
+  /// 整理传入的会话历史：优先结构化消息，其次兼容旧的纯文本上下文。
+  List<ChatMessage> _normalizeHistory(
+      List<ChatMessage> history, String rawContext) {
+    if (history.isNotEmpty) {
+      return history
+          .where((ChatMessage m) =>
+              (m.role == 'user' || m.role == 'assistant') &&
+              m.content.trim().isNotEmpty)
+          .toList(growable: false);
+    }
+    final String raw = rawContext.trim();
+    if (raw.isEmpty) return const <ChatMessage>[];
+    final List<ChatMessage> out = <ChatMessage>[];
+    for (final String line in raw.split('\n')) {
+      final String t = line.trim();
+      if (t.isEmpty) continue;
+      if (t.startsWith('用户：') || t.startsWith('用户:')) {
+        out.add(ChatMessage('user', t.substring(3).trim()));
+      } else if (t.startsWith('ForgeAI：') || t.startsWith('ForgeAI:')) {
+        out.add(ChatMessage('assistant', t.substring(8).trim()));
+      } else if (out.isNotEmpty) {
+        out[out.length - 1] =
+            ChatMessage(out.last.role, '${out.last.content}\n$t');
+      } else {
+        out.add(ChatMessage('user', t));
+      }
+    }
+    return out;
+  }
+
+  List<List<ChatMessage>> _splitConvTurns(List<ChatMessage> messages) {
+    final List<List<ChatMessage>> turns = <List<ChatMessage>>[];
+    List<ChatMessage> current = <ChatMessage>[];
+    for (final ChatMessage m in messages) {
+      if (m.role == 'user' && current.isNotEmpty) {
+        turns.add(current);
+        current = <ChatMessage>[];
+      }
+      current.add(m);
+    }
+    if (current.isNotEmpty) turns.add(current);
+    return turns;
+  }
+
+  String _localConvSummary(List<ChatMessage> messages) {
+    final List<String> parts = <String>[];
+    int budget = 2400;
+    for (final ChatMessage m in messages.reversed) {
+      if (budget <= 0) break;
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      final String one = c.length > 420 ? '${c.substring(0, 420)}…' : c;
+      final String piece = '${m.role == 'user' ? '用户' : 'ForgeAI'}：$one';
+      parts.add(piece.length > budget ? piece.substring(0, budget) : piece);
+      budget -= piece.length;
+    }
+    return parts.reversed.join('\n');
+  }
+
+  Future<String> _summarizeConv(
+      List<ChatMessage> dropped, ModelConfig? cfg, String? cid) async {
+    final String fallback = _localConvSummary(dropped);
+    if (cid == null || !models.has(cid)) return fallback;
+    final StringBuffer sb = StringBuffer();
+    for (final ChatMessage m in dropped) {
+      final String c = m.content.trim();
+      if (c.isEmpty) continue;
+      final String p = c.length > 1200 ? '${c.substring(0, 1200)}…' : c;
+      sb.writeln('${m.role == 'user' ? '用户' : 'ForgeAI'}：$p');
+    }
+    String transcript = sb.toString();
+    if (transcript.length > 14000) {
+      transcript = transcript.substring(transcript.length - 14000);
+    }
+    if (transcript.trim().isEmpty) return fallback;
+    const String sys = '你是对话压缩器。请把以下较早的会话记录压缩成简洁、忠实的事实摘要，'
+        '保留：用户的所有目标与要求、提到的项目/文件/版本/链接、已完成的结论、未完成事项与下一步。'
+        '不要编造记录里没有的内容，只输出摘要正文。';
+    try {
+      final String raw =
+          await models.complete(cid, transcript, systemPrompt: sys);
+      final String t = raw.trim();
+      if (t.isNotEmpty) return t.length > 2600 ? t.substring(0, 2600) : t;
+    } catch (_) {}
+    return fallback;
+  }
+
+  /// 按主控模型的压缩阈值整理完整会话：
+  /// 未超过阈值（上下文窗口 × 70%~80%）时原样保留全部消息；
+  /// 超过时把较早轮次压缩成摘要，只保留最近轮次，并确保不超过模型窗口。
+  Future<Map<String, dynamic>> _preparePlanConversation({
+    required List<ChatMessage> history,
+    required String requirement,
+    required ModelConfig? cfg,
+    required String? cid,
+    required String systemPrompt,
+  }) async {
+    final int window =
+        cfg?.effectiveContextWindow ?? ModelContextCatalog.defaultContextWindow;
+    final double ratio = cfg?.contextCompressRatio ?? 0.75;
+    final int trigger = (window * ratio).round();
+    final int reqTokens = SubAgent.estimateTokens(requirement);
+    int historyTokens = 0;
+    for (final ChatMessage m in history) {
+      historyTokens += _masterMsgTokens(m);
+    }
+    List<ChatMessage> kept = List<ChatMessage>.of(history);
+    String summary = '';
+    bool compressed = false;
+    if (history.isNotEmpty && historyTokens + reqTokens > trigger) {
+      final List<List<ChatMessage>> turns = _splitConvTurns(kept);
+      if (turns.length > 1) {
+        final int target = ((trigger * 0.65).round()).clamp(512, window);
+        int remaining = historyTokens;
+        int drop = 0;
+        final List<ChatMessage> dropped = <ChatMessage>[];
+        while (turns.length - drop > 1 && remaining + reqTokens > target) {
+          dropped.addAll(turns[drop]);
+          for (final ChatMessage m in turns[drop]) {
+            remaining -= _masterMsgTokens(m);
+          }
+          drop++;
+        }
+        if (dropped.isNotEmpty) {
+          summary = await _summarizeConv(dropped, cfg, cid);
+          compressed = true;
+          kept = <ChatMessage>[];
+          for (int i = drop; i < turns.length; i++) {
+            kept.addAll(turns[i]);
+          }
+        }
+      }
+    }
+    // 安全预算：系统提示词 + 本轮需求 + 输出 token + 余量。
+    final int reserve = (cfg?.maxTokens ?? 8192) + 4000 +
+        SubAgent.estimateTokens(systemPrompt) + 600;
+    int hardBudget = window - reserve;
+    if (hardBudget < 1024) hardBudget = 1024;
+    final int summaryTokens = SubAgent.estimateTokens(summary);
+    final int keptBudget = hardBudget - reqTokens - summaryTokens - 160;
+    if (kept.isNotEmpty && keptBudget > 0) {
+      int keptTokens = 0;
+      for (final ChatMessage m in kept) {
+        keptTokens += _masterMsgTokens(m);
+      }
+      if (keptTokens > keptBudget) {
+        kept = SubAgent.trimMessages(kept, maxTokens: keptBudget);
+      }
+    } else if (keptBudget <= 0) {
+      kept = <ChatMessage>[];
+    }
+    return <String, dynamic>{
+      'summary': summary,
+      'messages': kept,
+      'compressed': compressed,
+      'window': window,
+      'trigger': trigger,
+      'tokens': historyTokens,
+    };
+  }
+
+  Future<Plan> makePlan(String requirement, {String historyContext = '', List<ChatMessage> history = const <ChatMessage>[]}) async {
     PlanValidationResult result =
         validatePlanText(requirement, fallbackRequirement: requirement);
     final String? cid = modelConfigId;
@@ -377,11 +548,48 @@ class MasterAgent extends Agent {
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
-      final String hist = historyContext.trim();
-      final String basePrompt = hist.isEmpty
+      final List<ChatMessage> conv = _normalizeHistory(history, historyContext);
+      final ModelConfig? cfg = models.get(cid);
+      final Map<String, dynamic> prepared = await _preparePlanConversation(
+        history: conv,
+        requirement: requirement,
+        cfg: cfg,
+        cid: cid,
+        systemPrompt: planSystem,
+      );
+      final String summary = (prepared['summary'] ?? '').toString().trim();
+      final List<ChatMessage> kept =
+          (prepared['messages'] as List).cast<ChatMessage>();
+      final bool compressed = prepared['compressed'] == true;
+      final StringBuffer ctxBuf = StringBuffer();
+      if (summary.isNotEmpty) {
+        ctxBuf
+          ..writeln('【更早对话摘要（原文过长已自动压缩）】')
+          ..writeln(summary);
+      }
+      if (kept.isNotEmpty) {
+        if (ctxBuf.isNotEmpty) ctxBuf.writeln();
+        ctxBuf.writeln(compressed
+            ? '【最近对话（未压缩部分）】'
+            : '【本会话完整对话记录】');
+        for (final ChatMessage m in kept) {
+          ctxBuf.writeln(
+              '${m.role == 'user' ? '用户' : 'ForgeAI'}：${m.content.trim()}');
+        }
+      }
+      if (conv.isNotEmpty) {
+        logger.info(
+          id,
+          'planner conversation: ${conv.length} msgs, ~${prepared['tokens']} tokens, '
+          'trigger=${prepared['trigger']}, compressed=$compressed',
+        );
+      }
+      final String contextBlock = ctxBuf.toString().trim();
+      final String basePrompt = contextBlock.isEmpty
           ? '请把以下需求拆成 JSON 计划：\n\n$requirement'
-          : '以下是当前会话最近的对话上下文（用于理解指代与延续需求）：\n$hist\n\n'
-              '请结合上下文，把以下当前需求还原为具体任务并拆成 JSON 计划：\n\n$requirement';
+          : '$contextBlock\n\n'
+              '请结合以上完整会话上下文，理解指代与延续需求，'
+              '把以下当前需求还原为具体任务并拆成 JSON 计划：\n\n$requirement';
       if (promptHooks != null) {
         try {
           planSystem = await promptHooks!

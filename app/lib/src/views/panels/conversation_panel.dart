@@ -46,6 +46,10 @@ class _ChatViewState extends State<ChatView> {
   @override
   Widget build(BuildContext context) {
     final List<ChatTurn> turns = widget.state.turns;
+    final List<Map<String, dynamic>> acts = widget.state.busy
+        ? widget.state.taskActivities
+        : const <Map<String, dynamic>>[];
+    final int extra = acts.isNotEmpty ? 1 : 0;
     if (turns.length != _lastCount) {
       _lastCount = turns.length;
       _scrollToBottom();
@@ -56,8 +60,19 @@ class _ChatViewState extends State<ChatView> {
         return ListView.builder(
           controller: _scroll,
           padding: EdgeInsets.fromLTRB(side, 18, side, 18),
-          itemCount: turns.length,
+          itemCount: turns.length + extra,
           itemBuilder: (BuildContext context, int i) {
+            if (i >= turns.length) {
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 20),
+                    child: _TaskActivitiesPanel(activities: acts),
+                  ),
+                ),
+              );
+            }
             return Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
@@ -70,6 +85,173 @@ class _ChatViewState extends State<ChatView> {
           },
         );
       },
+    );
+  }
+}
+
+/// 子 Agent 实时执行详情：思考过程、工具调用参数、命令与执行结果。
+class _TaskActivitiesPanel extends StatelessWidget {
+  final List<Map<String, dynamic>> activities;
+  const _TaskActivitiesPanel({required this.activities});
+
+  @override
+  Widget build(BuildContext context) {
+    final Map<String, List<Map<String, dynamic>>> groups =
+        <String, List<Map<String, dynamic>>>{};
+    for (final Map<String, dynamic> a in activities) {
+      final String key =
+          (a['agent_id'] ?? a['task_id'] ?? 'forgeai').toString();
+      groups.putIfAbsent(key, () => <Map<String, dynamic>>[]).add(a);
+    }
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: AppColors.bgSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.line, width: 0.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.hub_outlined, size: 15, color: AppColors.ink3),
+              const SizedBox(width: 6),
+              Text(
+                '子 Agent 执行详情（思考 / 指令 / 命令，${activities.length} 条）',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.ink2,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...groups.entries.map((MapEntry<String, List<Map<String, dynamic>>> e) {
+            final List<Map<String, dynamic>> list = e.value.length > 50
+                ? e.value.sublist(e.value.length - 50)
+                : e.value;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    e.key,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.ink2,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ...list.map(_row),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(Map<String, dynamic> a) {
+    final String kind = (a['kind'] ?? '').toString();
+    String tag = '';
+    String body = '';
+    String tool = '';
+    Color tagBg = AppColors.bgActive;
+    Color tagFg = AppColors.ink2;
+    Color bodyColor = AppColors.ink3;
+    if (kind == 'thinking') {
+      tag = '思考';
+      body = (a['text'] ?? '').toString();
+    } else if (kind == 'reasoning') {
+      tag = '思考过程';
+      tagBg = const Color(0xFFF1F0EF);
+      tagFg = const Color(0xFF6B5B45);
+      body = (a['text'] ?? '').toString();
+      bodyColor = AppColors.ink;
+    } else if (kind == 'message') {
+      tag = '输出';
+      body = (a['text'] ?? '').toString();
+    } else if (kind == 'tool_call') {
+      tag = '调用指令';
+      tagBg = const Color(0xFFEEF3FB);
+      tagFg = const Color(0xFF3B5B8C);
+      tool = (a['tool'] ?? '').toString();
+      body = (a['args'] ?? '{}').toString();
+    } else if (kind == 'tool_result') {
+      final bool ok = a['ok'] != false;
+      tag = ok ? '执行结果' : '执行失败';
+      if (!ok) {
+        tagBg = const Color(0xFFFDECEA);
+        tagFg = AppColors.err;
+        bodyColor = AppColors.err;
+      }
+      tool = (a['tool'] ?? '').toString();
+      body = (a['text'] ?? '').toString();
+    } else {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: tagBg,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  tag,
+                  style: TextStyle(fontSize: 10.5, color: tagFg),
+                ),
+              ),
+              const SizedBox(width: 5),
+              if (tool.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    tool,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.ink2,
+                    ),
+                  ),
+                ),
+              if (kind == 'thinking' || kind == 'message')
+                Expanded(
+                  child: SelectableText(
+                    body,
+                    style: TextStyle(fontSize: 11.5, color: bodyColor, height: 1.5),
+                  ),
+                ),
+            ],
+          ),
+          if (kind != 'thinking' && kind != 'message' && body.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, top: 2),
+              child: SelectableText(
+                body,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.5,
+                  fontFamily: 'monospace',
+                  color: bodyColor,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

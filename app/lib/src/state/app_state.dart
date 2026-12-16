@@ -69,6 +69,9 @@ class AppState extends ChangeNotifier {
   Future<bool> Function(String path, String op, String detail)? confirmDialog;
 
   final List<AgentMessage> messages = <AgentMessage>[];
+
+  /// 当前需求的子 Agent 实时执行详情（思考 / 工具调用 / 命令结果）。
+  final List<Map<String, dynamic>> taskActivities = <Map<String, dynamic>>[];
   final List<ChatTurn> turns = <ChatTurn>[];
   final List<Map<String, dynamic>> changeLog = <Map<String, dynamic>>[];
   Map<String, dynamic>? lastPlan;
@@ -479,6 +482,21 @@ class AppState extends ChangeNotifier {
       _safeNotify();
       return;
     }
+    if (m.type == MessageType.status) {
+      final Object? act = payload['activity'];
+      if (act is Map) {
+        final Map<String, dynamic> item = Map<String, dynamic>.from(act);
+        item['task_id'] = m.taskId;
+        item['agent_id'] = m.agentId;
+        item['at'] = m.timestamp.toIso8601String();
+        taskActivities.add(item);
+        if (taskActivities.length > 400) {
+          taskActivities.removeRange(0, taskActivities.length - 400);
+        }
+        _safeNotify();
+        return;
+      }
+    }
     if (m.type == MessageType.status && payload['stream'] == true) {
       // 流式预览：更新最后一条 ai 气泡。
       final String preview = (payload['preview'] ?? '').toString();
@@ -585,10 +603,12 @@ class AppState extends ChangeNotifier {
   Future<void> submitRequirement(String requirement, {bool planMode = false}) async {
     final String text = requirement.trim();
     if (text.isEmpty || busy) return;
-    final String historyContext = _conversationContext();
+    // 主控 AI 拿到本会话中用户发过的全部内容（含助手回复），
+    // 是否压缩由主控按当前模型的上下文窗口与 70%~80% 阈值统一处理。
+    final List<ChatMessage> history = _conversationMessages();
+    taskActivities.clear();
     if (isRemote) {
-      await _submitRemote(text,
-          planMode: planMode, historyContext: historyContext);
+      await _submitRemote(text, planMode: planMode, history: history);
       return;
     }
     turns.add(ChatTurn(role: 'user', text: text));
@@ -600,7 +620,9 @@ class AppState extends ChangeNotifier {
         title: '用户需求',
         description: text,
         role: 'master',
-        context: <String, dynamic>{'conversation': historyContext},
+        context: <String, dynamic>{
+          'history_messages': List<ChatMessage>.of(history),
+        },
       ));
       if (r.state == TaskState.cancelled) {
         turns.add(ChatTurn(
@@ -621,35 +643,19 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 把桌面对话流压成规划器可读的最近上下文（最多 10 条、约 9000 字符）。
-  String _conversationContext() {
-    final List<ChatTurn> msgs = turns
-        .where((ChatTurn t) =>
-            (t.role == 'user' || t.role == 'ai') &&
-            t.text.trim().isNotEmpty &&
-            t.title != 'ForgeAI · 执行中' &&
-            t.title != '正在生成…')
-        .toList();
-    if (msgs.isEmpty) return '';
-    final List<ChatTurn> tail =
-        msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs;
-    final StringBuffer out = StringBuffer();
-    int budget = 9000;
-    for (final ChatTurn t in tail) {
-      if (budget <= 0) break;
-      final String role = t.role == 'user' ? '用户' : 'ForgeAI';
-      String content = t.text.trim();
-      final int cap = content.length > 1800 ? 1800 : content.length;
-      content = content.substring(0, cap);
-      final String piece = '$role：$content';
-      if (piece.length > budget) {
-        out.writeln(piece.substring(0, budget));
-        break;
+  /// 桌面对话流中的全部有效消息（不截断；压缩交给主控按 token 阈值处理）。
+  List<ChatMessage> _conversationMessages() {
+    final List<ChatMessage> out = <ChatMessage>[];
+    for (final ChatTurn t in turns) {
+      if ((t.role != 'user' && t.role != 'ai') ||
+          t.text.trim().isEmpty ||
+          t.title == 'ForgeAI · 执行中' ||
+          t.title == '正在生成…') {
+        continue;
       }
-      out.writeln(piece);
-      budget -= piece.length;
+      out.add(ChatMessage(t.role == 'user' ? 'user' : 'assistant', t.text.trim()));
     }
-    return out.toString().trim();
+    return out;
   }
 
   Future<void> cancelAll() async {
@@ -682,6 +688,8 @@ class AppState extends ChangeNotifier {
     int? contextWindow,
     bool? contextWindowAuto,
     double? contextCompressRatio,
+    String? thinkingLevel,
+    int? thinkingBudget,
   }) async {
     if (isRemote) {
       final Map<String, dynamic> r = await _remote!.configureModel(
@@ -695,6 +703,8 @@ class AppState extends ChangeNotifier {
             'context_window_auto': contextWindowAuto,
           if (contextCompressRatio != null)
             'context_compress_ratio': contextCompressRatio,
+          if (thinkingLevel != null) 'thinking_level': thinkingLevel,
+          if (thinkingBudget != null) 'thinking_budget': thinkingBudget,
         },
       );
       if (r['ok'] != true) {
@@ -715,6 +725,9 @@ class AppState extends ChangeNotifier {
       contextWindowAuto: contextWindowAuto ?? old?.contextWindowAuto ?? true,
       contextCompressRatio:
           contextCompressRatio ?? old?.contextCompressRatio ?? 0.75,
+      maxTokens: old?.maxTokens ?? 8192,
+      thinkingLevel: thinkingLevel ?? old?.thinkingLevel ?? 'default',
+      thinkingBudget: thinkingBudget ?? old?.thinkingBudget ?? 0,
     );
     if (_modelsFile != null) models.saveToFile(_modelsFile!);
     _safeNotify();
@@ -1135,7 +1148,7 @@ class AppState extends ChangeNotifier {
   // ── 远端需求执行（异步任务 + 轮询） ─────────────────────────────
 
   Future<void> _submitRemote(String text,
-      {bool planMode = false, String historyContext = ''}) async {
+      {bool planMode = false, List<ChatMessage> history = const <ChatMessage>[]}) async {
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
     _remoteTasks = <Task>[];
@@ -1146,8 +1159,14 @@ class AppState extends ChangeNotifier {
     logger.info('remote', '提交需求到 $remoteHost');
     _safeNotify();
     try {
-      final Map<String, dynamic> r = await _remote!
-          .submitRequirement(text, planMode: planMode, historyContext: historyContext);
+      final Map<String, dynamic> r = await _remote!.submitRequirement(
+          text,
+          planMode: planMode,
+          history: history
+              .map((ChatMessage m) =>
+                  <String, String>{'role': m.role, 'content': m.content})
+              .toList(growable: false),
+        );
       if (r['status'] == 202 && r['job_id'] != null) {
         _remoteJobId = r['job_id'].toString();
       } else if (r['ok'] == true && r['id'] != null) {
@@ -1188,6 +1207,12 @@ class AppState extends ChangeNotifier {
   void _applyRemoteJob(Map<String, dynamic> j, {required bool finalPass}) {
     final Object? plan = j['plan'];
     if (plan is Map) lastPlan = Map<String, dynamic>.from(plan);
+    final Object? acts = j['activities'];
+    if (acts is List) {
+      taskActivities
+        ..clear()
+        ..addAll(acts.whereType<Map>().map((Map m) => Map<String, dynamic>.from(m)));
+    }
 
     final List<Task> mapped = <Task>[];
     final List<dynamic> rawTasks = (j['tasks'] as List?) ?? <dynamic>[];

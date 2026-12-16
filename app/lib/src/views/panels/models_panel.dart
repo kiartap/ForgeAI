@@ -19,6 +19,9 @@ class _ModelsPanelState extends State<ModelsPanel> {
   final TextEditingController _ctx = TextEditingController(text: '128000');
   bool _autoContext = true;
   double _compressRatio = 0.75;
+  String _thinkingLevel = 'default';
+  final TextEditingController _thinkingBudget =
+      TextEditingController(text: '0');
   String _msg = '';
   bool _testing = false;
 
@@ -32,6 +35,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
       _ctx.text = '${cfg.contextWindow}';
       _autoContext = cfg.contextWindowAuto;
       _compressRatio = cfg.contextCompressRatio;
+      _thinkingLevel = cfg.thinkingLevel;
+      _thinkingBudget.text = '${cfg.thinkingBudget}';
     }
   }
 
@@ -41,6 +46,7 @@ class _ModelsPanelState extends State<ModelsPanel> {
     _modelId.dispose();
     _key.dispose();
     _ctx.dispose();
+    _thinkingBudget.dispose();
     super.dispose();
   }
 
@@ -72,6 +78,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
         contextWindow: _manualContext(),
         contextWindowAuto: _autoContext,
         contextCompressRatio: _compressRatio,
+        thinkingLevel: _thinkingLevel,
+        thinkingBudget: int.tryParse(_thinkingBudget.text.trim()) ?? 0,
       );
       _key.clear();
       if (mounted) {
@@ -307,6 +315,56 @@ class _ModelsPanelState extends State<ModelsPanel> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 10),
+              const Text('模型思考长度',
+                  style: TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.ink2)),
+              const SizedBox(height: 5),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.lineStrong),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _thinkingLevel,
+                          isExpanded: true,
+                          style: const TextStyle(fontSize: 12, color: AppColors.ink),
+                          items: const <DropdownMenuItem<String>>[
+                            DropdownMenuItem(value: 'default', child: Text('模型默认')),
+                            DropdownMenuItem(value: 'off', child: Text('关闭思考')),
+                            DropdownMenuItem(value: 'low', child: Text('低（快 / 省 token）')),
+                            DropdownMenuItem(value: 'medium', child: Text('中')),
+                            DropdownMenuItem(value: 'high', child: Text('高（更深入 / 更久）')),
+                          ],
+                          onChanged: (String? v) => setState(
+                              () => _thinkingLevel = v ?? 'default'),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _thinkingBudget,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '思考 token 预算（0=自动）',
+                        hintText: '如 2048 / 8192',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              const Text(
+                '通过 reasoning_effort 调整思考强度；填了预算则同时发送 thinking_budget（需服务端支持，0 表示不传）。',
+                style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
               ),
               const SizedBox(height: 9),
               TextField(

@@ -22,6 +22,7 @@ import '../build/native_environment.dart';
 import '../models/model_client.dart';
 import '../models/model_config.dart';
 import '../models/context_catalog.dart';
+import '../rpc/message_schema.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../plugins/plugin.dart';
@@ -917,6 +918,12 @@ class WebServer {
       contextWindow: ctxWindow,
       contextWindowAuto: auto,
       contextCompressRatio: ratio,
+      thinkingLevel: (data['thinking_level'] as String?) ??
+          existing?.thinkingLevel ??
+          'default',
+      thinkingBudget: (data['thinking_budget'] as num?)?.toInt() ??
+          existing?.thinkingBudget ??
+          0,
     );
     models.register(cfg);
     _applyModelsToAgents();
@@ -1196,17 +1203,31 @@ class WebServer {
     final Map<String, dynamic> session =
         sessionStore.ensure(requestedSession, title: requirement);
     final String sessionId = session['id'] as String;
-    // 规划前带上同一会话的最近对话（含客户端传来的桌面端历史），
-    // 让主控能理解“这个/它/继续”等指代，避免跨轮上下文丢失。
-    final String historyContext = <String>[
-      if (clientHistory.isNotEmpty) clientHistory,
-      _buildHistoryContext(session['messages']),
-    ].where((String s) => s.trim().isNotEmpty).join('\n');
+    // 主控 AI 需要拿到本会话中用户发过的全部内容（以及助手回复）；
+    // 优先使用客户端传来桌面端完整历史，否则用服务端持久化的会话消息。
+    final List<ChatMessage> historyFromClient = <ChatMessage>[];
+    final Object? rawClientHistory = data['history'];
+    if (rawClientHistory is List) {
+      for (final Object? item in rawClientHistory) {
+        if (item is! Map) continue;
+        final String role = (item['role'] ?? '').toString();
+        final String content = (item['content'] ?? '').toString().trim();
+        if (content.isEmpty) continue;
+        if (role == 'user' || role == 'assistant') {
+          historyFromClient.add(ChatMessage(role, content));
+        }
+      }
+    }
+    final List<ChatMessage> historyMessages =
+        historyFromClient.isNotEmpty
+            ? historyFromClient
+            : _historyMessagesFromSession(session['messages']);
     sessionStore.appendMessage(sessionId, role: 'user', content: requirement);
     final _RequirementJob job = _RequirementJob(
       id: jobId,
       requirement: requirement,
-      historyContext: historyContext,
+      historyContext: clientHistory,
+      historyMessages: historyMessages,
       planMode: planMode,
       startedAt: now,
       sessionId: sessionId,
@@ -1241,12 +1262,28 @@ class WebServer {
   }
 
   Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
+    // 实时收集子 Agent 的思考、工具调用与执行结果，供网页端展示。
+    final StreamSubscription<AgentMessage> activitySub =
+        bus.subscribe('all').listen((AgentMessage m) {
+      if (m.type != MessageType.status) return;
+      final Object? act = m.payload['activity'];
+      if (act is! Map) return;
+      final Map<String, dynamic> item = Map<String, dynamic>.from(act);
+      item['task_id'] = m.taskId;
+      item['agent_id'] = m.agentId;
+      item['at'] = m.timestamp.toIso8601String();
+      job.activities.add(item);
+      if (job.activities.length > 400) {
+        job.activities.removeRange(0, job.activities.length - 400);
+      }
+    });
     try {
       final Set<String> existing =
           master.queue.tasks.map((Task t) => t.id).toSet();
       final Plan plan = await master.makePlan(
         job.requirement,
         historyContext: job.historyContext,
+        history: job.historyMessages,
       );
       job.taskIds = master.queue.tasks
           .map((Task t) => t.id)
@@ -1266,6 +1303,7 @@ class WebServer {
         job.error = Logger.redact(e.toString());
       }
     } finally {
+      await activitySub.cancel();
       job.finishedAt = DateTime.now();
       if (_activeJobId == job.id) _activeJobId = null;
       // 任务结束后保存动态子 Agent 的最新上下文与总结。
@@ -1289,37 +1327,20 @@ class WebServer {
     }
   }
 
-  /// 把会话消息压成规划器可读的最近对话上下文（最多 10 条、约 9000 字符）。
-  String _buildHistoryContext(Object? rawMessages) {
-    if (rawMessages is! List) return '';
-    final List<Map<String, dynamic>> msgs = rawMessages
-        .whereType<Map>()
-        .map((Map m) => Map<String, dynamic>.from(m))
-        .where((Map<String, dynamic> m) {
-      final String content = (m['content'] ?? '').toString().trim();
-      return content.isNotEmpty &&
-          (m['role'] == 'user' || m['role'] == 'assistant');
-    }).toList();
-    if (msgs.isEmpty) return '';
-    final List<Map<String, dynamic>> tail =
-        msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs;
-    final StringBuffer out = StringBuffer();
-    int budget = 9000;
-    for (final Map<String, dynamic> m in tail) {
-      if (budget <= 0) break;
-      final String role = m['role'] == 'user' ? '用户' : 'ForgeAI';
-      String content = (m['content'] ?? '').toString().trim();
-      final int cap = content.length > 1800 ? 1800 : content.length;
-      content = content.substring(0, cap);
-      final String piece = '$role：$content';
-      if (piece.length > budget) {
-        out.writeln(piece.substring(0, budget));
-        break;
+  /// 会话消息 -> 结构化对话消息（保持完整内容，交给主控按 token 阈值压缩）。
+  List<ChatMessage> _historyMessagesFromSession(Object? rawMessages) {
+    if (rawMessages is! List) return const <ChatMessage>[];
+    final List<ChatMessage> out = <ChatMessage>[];
+    for (final Object? raw in rawMessages) {
+      if (raw is! Map) continue;
+      final String role = (raw['role'] ?? '').toString();
+      final String content = (raw['content'] ?? '').toString().trim();
+      if (content.isEmpty) continue;
+      if (role == 'user' || role == 'assistant') {
+        out.add(ChatMessage(role, content));
       }
-      out.writeln(piece);
-      budget -= piece.length;
     }
-    return out.toString().trim();
+    return out;
   }
 
   Future<void> _switchAgent(HttpRequest req, HttpResponse res) async {
@@ -1653,10 +1674,12 @@ class _RequirementJob {
   final String id;
   final String requirement;
   final String historyContext;
+  final List<ChatMessage> historyMessages;
   final bool planMode;
   String state; // running | done | failed | cancelled
   Plan? plan;
   Map<String, AgentResult> results = <String, AgentResult>{};
+  final List<Map<String, dynamic>> activities = <Map<String, dynamic>>[];
 
   /// 本次需求对应的任务 id（共享队列里还留有历史任务，展示时必须过滤）。
   Set<String> taskIds = <String>{};
@@ -1671,6 +1694,7 @@ class _RequirementJob {
     required this.planMode,
     required this.startedAt,
     this.historyContext = '',
+    this.historyMessages = const <ChatMessage>[],
     this.sessionId,
   }) : state = 'running';
 
@@ -1689,6 +1713,7 @@ class _RequirementJob {
         'state': state,
         'requirement': requirement,
         'plan': plan?.toJson(),
+        'activities': List<Map<String, dynamic>>.from(activities),
         'results': results.map(
           (String k, AgentResult v) => MapEntry<String, dynamic>(k, <String, dynamic>{
             'ok': v.ok,

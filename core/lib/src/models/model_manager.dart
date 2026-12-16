@@ -40,12 +40,14 @@ class ModelManager {
     required String apiKey,
     String? name,
     double temperature = 0.2,
-    int maxTokens = 4096,
+    int maxTokens = 8192,
     Duration timeout = const Duration(seconds: 60),
     int maxRetries = 2,
     int contextWindow = 128000,
     bool contextWindowAuto = true,
     double contextCompressRatio = 0.75,
+    String thinkingLevel = 'default',
+    int thinkingBudget = 0,
   }) async {
     final String keyRef = 'model/$id/key';
     if (apiKey.isNotEmpty) {
@@ -64,6 +66,8 @@ class ModelManager {
       contextWindow: contextWindow,
       contextWindowAuto: contextWindowAuto,
       contextCompressRatio: contextCompressRatio,
+      thinkingLevel: thinkingLevel,
+      thinkingBudget: thinkingBudget,
     ));
   }
 

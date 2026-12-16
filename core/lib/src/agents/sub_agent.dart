@@ -722,6 +722,7 @@ class SubAgent extends Agent {
         if (hasTools) {
           // 工具回路：把工具作为 function calling 定义提交，模型可多轮调用。
           final ToolLoopOutcome outcome = await _runToolLoop(
+            taskId: task.id,
             configId: configId,
             prompt: prompt,
             systemPrompt: baseSystem,
@@ -941,12 +942,19 @@ class SubAgent extends Agent {
   /// 提交工具定义 → 模型返回 tool_calls → 路由执行 → 结果回灌 → 继续，直到
   /// 模型不再请求工具或达到轮数上限。模型不支持 tools 时降级到文本协议。
   Future<ToolLoopOutcome> _runToolLoop({
+    required String taskId,
     required String configId,
     required String prompt,
     String? systemPrompt,
     List<ChatMessage> historyPrefix = const <ChatMessage>[],
     ExecutionControl? control,
   }) async {
+    void emitActivity(Map<String, dynamic> activity) {
+      emitStatus(taskId, TaskState.running,
+          payload: <String, dynamic>{'activity': activity});
+    }
+    String clip(String s, int max) =>
+        s.length > max ? '${s.substring(0, max)}…' : s;
     final AgentToolRegistry reg = toolRegistry!;
     // 文本协议说明只用于降级路径；function calling 主路径只需工具定义与角色提示。
     final String toolsGuide = reg.describeForPrompt();
@@ -977,6 +985,11 @@ class SubAgent extends Agent {
             ..clear()
             ..addAll(compacted);
         }
+        emitActivity(<String, dynamic>{
+          'kind': 'thinking',
+          'round': round + 1,
+          'text': '正在思考第 ${round + 1} 轮…',
+        });
         final CompletionResult response = await models.completeWithTools(
           configId,
           currentPrompt,
@@ -985,6 +998,20 @@ class SubAgent extends Agent {
           tools: reg.toOpenAITools(),
           cancel: control?.cancelToken,
         );
+        if (response.reasoning.trim().isNotEmpty) {
+          emitActivity(<String, dynamic>{
+            'kind': 'reasoning',
+            'round': round + 1,
+            'text': clip(response.reasoning.trim(), 5000),
+          });
+        }
+        if (response.text.trim().isNotEmpty) {
+          emitActivity(<String, dynamic>{
+            'kind': 'message',
+            'round': round + 1,
+            'text': clip(response.text.trim(), 2500),
+          });
+        }
         if (!response.hasTools) {
           history.add(ChatMessage('assistant', response.text));
           return ToolLoopOutcome(
@@ -1002,6 +1029,20 @@ class SubAgent extends Agent {
             .map((ToolCall c) =>
                 ToolCall(c.id, reg.resolveName(c.name), c.arguments))
             .toList(growable: false);
+        for (final ToolCall call in runCalls) {
+          String args;
+          try {
+            args = jsonEncode(call.arguments);
+          } catch (_) {
+            args = call.arguments.toString();
+          }
+          emitActivity(<String, dynamic>{
+            'kind': 'tool_call',
+            'round': round + 1,
+            'tool': call.name,
+            'args': clip(args, 2000),
+          });
+        }
         final List<ToolInvocationResult> results = await reg.invokeAll(
           runCalls,
           cancel: control?.cancelToken,
@@ -1009,6 +1050,13 @@ class SubAgent extends Agent {
         for (int i = 0; i < runCalls.length; i++) {
           final ToolCall call = runCalls[i];
           final ToolInvocationResult r = results[i];
+          emitActivity(<String, dynamic>{
+            'kind': 'tool_result',
+            'round': round + 1,
+            'tool': call.name,
+            'ok': r.ok,
+            'text': clip(r.ok ? r.toModelText() : (r.error ?? '执行失败'), 2000),
+          });
           final String resultText = r.toModelText();
           history.add(ChatMessage.toolResult(call.id, resultText));
           trace.add(<String, dynamic>{
@@ -1034,6 +1082,7 @@ class SubAgent extends Agent {
       if (e.cancelled) rethrow;
       // 降级路径：模型/服务不支持 function calling，改用文本协议解析工具指令。
       return _runTextProtocolLoop(
+        taskId: taskId,
         configId: configId,
         prompt: prompt,
         systemPrompt: fallbackSystem,
@@ -1048,6 +1097,7 @@ class SubAgent extends Agent {
   /// 文本协议降级：普通补全 + 从输出解析 <<<TOOL:...>>> 指令并执行，
   /// 把工具结果回灌进下一轮对话继续，直到模型不再请求工具或达到轮数上限。
   Future<ToolLoopOutcome> _runTextProtocolLoop({
+    required String taskId,
     required String configId,
     required String prompt,
     required String systemPrompt,
@@ -1056,6 +1106,12 @@ class SubAgent extends Agent {
     List<ChatMessage> historyPrefix = const <ChatMessage>[],
     ExecutionControl? control,
   }) async {
+    void emitActivity(Map<String, dynamic> activity) {
+      emitStatus(taskId, TaskState.running,
+          payload: <String, dynamic>{'activity': activity});
+    }
+    String clip(String s, int max) =>
+        s.length > max ? '${s.substring(0, max)}…' : s;
     final List<ChatMessage> history = <ChatMessage>[
       ...historyPrefix,
       ChatMessage('user', prompt),
@@ -1070,6 +1126,11 @@ class SubAgent extends Agent {
           ..clear()
           ..addAll(compacted);
       }
+      emitActivity(<String, dynamic>{
+        'kind': 'thinking',
+        'round': round + 1,
+        'text': '正在思考第 ${round + 1} 轮（文本协议）…',
+      });
       final String text = await models.complete(
         configId,
         currentPrompt,
@@ -1079,6 +1140,11 @@ class SubAgent extends Agent {
       );
       final List<ToolCall> calls = AgentToolRegistry.parseTextToolCalls(text);
       if (calls.isEmpty) {
+        emitActivity(<String, dynamic>{
+          'kind': 'message',
+          'round': round + 1,
+          'text': clip(text.trim(), 2500),
+        });
         history.add(ChatMessage('assistant', text));
         return ToolLoopOutcome(
           text,
@@ -1088,12 +1154,33 @@ class SubAgent extends Agent {
       }
       history.add(ChatMessage('assistant', text));
       await control?.checkpoint();
+      for (final ToolCall call in calls) {
+        String args;
+        try {
+          args = jsonEncode(call.arguments);
+        } catch (_) {
+          args = call.arguments.toString();
+        }
+        emitActivity(<String, dynamic>{
+          'kind': 'tool_call',
+          'round': round + 1,
+          'tool': call.name,
+          'args': clip(args, 2000),
+        });
+      }
       final List<ToolInvocationResult> results =
           await reg.invokeAll(calls, cancel: control?.cancelToken);
       final StringBuffer feedback = StringBuffer()..writeln('工具执行结果：');
       for (int i = 0; i < calls.length; i++) {
         final ToolCall call = calls[i];
         final ToolInvocationResult r = results[i];
+        emitActivity(<String, dynamic>{
+          'kind': 'tool_result',
+          'round': round + 1,
+          'tool': call.name,
+          'ok': r.ok,
+          'text': clip(r.ok ? r.toModelText() : (r.error ?? '执行失败'), 2000),
+        });
         feedback.writeln('- ${call.name}: ${r.toModelText()}');
         trace.add(<String, dynamic>{
           'name': call.name,

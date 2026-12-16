@@ -204,6 +204,17 @@
   .live-job .head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--label-secondary); }
   .job-task { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--label-secondary); }
   .job-task .state { margin-left: auto; color: var(--label-caption); font-size: 11.5px; }
+  .acts { margin-top: 2px; border-top: .5px solid var(--border-l3); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+  .acts summary { cursor: pointer; font-size: 12px; color: var(--label-secondary); user-select: none; }
+  .act-agent { border: .5px solid var(--border-l3); border-radius: 8px; padding: 7px 9px; background: #fff; }
+  .act-agent-title { font-size: 11.5px; font-weight: 600; color: var(--label-primary); margin-bottom: 5px; display: flex; gap: 6px; align-items: center; }
+  .act-row { font-size: 11.5px; line-height: 1.65; color: var(--label-secondary); padding: 2px 0; word-break: break-word; }
+  .act-row .tag { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 4px; margin-right: 5px; background: var(--bg-subtle, #f3f4f6); color: var(--label-secondary); }
+  .act-row.reasoning { color: var(--label-primary); }
+  .act-row.reasoning .tag { background: #f1f0ef; color: #6b5b45; }
+  .act-row.tool_call .tag { background: #eef3fb; color: #3b5b8c; }
+  .act-row.tool_result.err { color: #b42318; }
+  .act-row pre { margin: 2px 0 0; white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; color: var(--label-secondary); }
   .typing { display: inline-flex; gap: 4px; align-items: center; }
   .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--label-caption); animation: typing 1.2s infinite; }
   .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
@@ -883,6 +894,35 @@ function renderLiveJob() {
       return '<div class="job-task"><span class="dot ' + cls + '"></span><span>' + esc(t.title || '任务') + '</span><span class="state">' + esc(t.role || '') + ' · ' + esc(t.state || '') + '</span></div>';
     }).join('');
   }
+  const acts = job && Array.isArray(job.activities) ? job.activities : [];
+  if (acts.length) {
+    const groups = {};
+    for (const a of acts) {
+      const key = a.agent_id || a.task_id || 'forgeai';
+      (groups[key] = groups[key] || []).push(a);
+    }
+    html += '<details class="acts" open><summary>子 Agent 执行详情（思考 / 工具 / 命令，' + acts.length + ' 条）</summary>';
+    for (const key of Object.keys(groups)) {
+      html += '<div class="act-agent"><div class="act-agent-title">' + icon('bot', 13) + esc(key) + '</div>';
+      const list = groups[key].slice(-60);
+      for (const a of list) {
+        const kind = a.kind || 'log';
+        if (kind === 'thinking') {
+          html += '<div class="act-row"><span class="tag">思考</span>' + esc(a.text || '') + '</div>';
+        } else if (kind === 'reasoning') {
+          html += '<div class="act-row reasoning"><span class="tag">思考过程</span><pre>' + esc(a.text || '') + '</pre></div>';
+        } else if (kind === 'message') {
+          html += '<div class="act-row"><span class="tag">输出</span><pre>' + esc(a.text || '') + '</pre></div>';
+        } else if (kind === 'tool_call') {
+          html += '<div class="act-row tool_call"><span class="tag">调用指令</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.args || '{}') + '</pre></div>';
+        } else if (kind === 'tool_result') {
+          html += '<div class="act-row tool_result ' + (a.ok === false ? 'err' : '') + '"><span class="tag">' + (a.ok === false ? '执行失败' : '执行结果') + '</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.text || '') + '</pre></div>';
+        }
+      }
+      html += '</div>';
+    }
+    html += '</details>';
+  }
   html += '</div>';
   return html;
 }
@@ -1244,6 +1284,9 @@ async function loadModels() {
   } catch (_) {}
 }
 function fmtTokens(n) { n = Number(n || 0); return n >= 1000000 ? (Math.round(n / 100000) / 10) + 'M' : Math.round(n / 1000) + 'K'; }
+function thinkingLabel(v) {
+  return ({ default: '模型默认', off: '关闭思考', low: '低', medium: '中', high: '高' })[v] || '模型默认';
+}
 function renderModelsPanel(body) {
   const list = state.models;
   let html = '<div class="panel-section"><div class="sec-title">已配置模型</div>';
@@ -1254,6 +1297,7 @@ function renderModelsPanel(body) {
     return '<div class="card" style="margin-bottom:8px"><div class="row"><b>' + esc(m.name) + '</b><span class="pill ink">' + esc(m.model_id) + '</span></div>' +
       '<div class="tiny muted mono" style="margin-top:4px;word-break:break-all">' + esc(m.base_url) + '</div>' +
       '<div class="tiny" style="margin-top:4px;color:var(--label-secondary)">最长上下文 ' + fmtTokens(ctx) + ' · 达到 ' + ratio + '%（' + fmtTokens(at) + ' tokens）自动压缩</div>' +
+      '<div class="tiny" style="margin-top:3px;color:var(--label-secondary)">思考长度：' + esc(thinkingLabel(m.thinking_level || 'default')) + (Number(m.thinking_budget || 0) > 0 ? ' · 预算 ' + esc(m.thinking_budget) + ' tokens' : '') + '</div>' +
       '<div class="tiny muted" style="margin-top:3px">Key 引用：' + esc(m.api_key_ref) + '</div></div>';
   }).join('') : '<div class="panel-empty" style="padding:12px 0">尚未配置模型</div>';
   html += '</div><div class="panel-section"><div class="sec-title">更新默认模型</div><div class="card">' +
@@ -1263,9 +1307,20 @@ function renderModelsPanel(body) {
     '<div class="field"><label class="row"><input type="checkbox" id="mAuto" checked style="width:auto"> 自动识别最长上下文</label></div>' +
     '<div class="field"><label>手动最长上下文 tokens</label><input id="mCtx" type="number" disabled placeholder="如 128000"></div>' +
     '<div class="field"><label>自动压缩触发比例（0.7 - 0.8）</label><input id="mRatio" type="number" step="0.01" value="0.75"></div>' +
+    '<div class="field"><label>思考长度（reasoning_effort）</label><select id="mThinkLevel">' +
+      '<option value="default">模型默认</option><option value="off">关闭思考</option><option value="low">低（省 token、快）</option><option value="medium">中</option><option value="high">高（更久、更深入）</option></select></div>' +
+    '<div class="field"><label>思考 Token 预算（0 表示不单独限制，可填如 2048 / 8192）</label><input id="mThinkBudget" type="number" min="0" step="256" value="0"></div>' +
     '<div class="form-actions"><button class="btn xs primary" id="saveModelBtn">保存</button><button class="btn xs outline" id="testModelBtn">测试连接</button></div>' +
     '<div class="msg-line" id="modelMsg"></div></div></div>';
   body.innerHTML = html;
+  const defModel = list.find((m) => m.id === 'default');
+  if (defModel) {
+    if ($('mBase')) $('mBase').value = defModel.base_url || '';
+    if ($('mId')) $('mId').value = defModel.model_id || '';
+    if ($('mThinkLevel')) $('mThinkLevel').value = defModel.thinking_level || 'default';
+    if ($('mThinkBudget')) $('mThinkBudget').value = String(defModel.thinking_budget || 0);
+    if ($('mRatio')) $('mRatio').value = String(defModel.context_compress_ratio || 0.75);
+  }
   const auto = $('mAuto'), ctx = $('mCtx');
   auto.onchange = () => { ctx.disabled = auto.checked; };
   $('saveModelBtn').onclick = saveModel;
@@ -1274,7 +1329,8 @@ function renderModelsPanel(body) {
 async function saveModel() {
   const body = {
     id: 'default', name: '默认模型', base_url: $('mBase').value.trim(), model_id: $('mId').value.trim(), api_key: $('mKey').value.trim(),
-    context_window_auto: $('mAuto').checked, context_compress_ratio: parseFloat($('mRatio').value || '0.75')
+    context_window_auto: $('mAuto').checked, context_compress_ratio: parseFloat($('mRatio').value || '0.75'),
+    thinking_level: $('mThinkLevel').value || 'default', thinking_budget: parseInt($('mThinkBudget').value || '0', 10) || 0
   };
   const ctx = parseInt($('mCtx').value || '', 10);
   if (ctx > 0) body.context_window = ctx;

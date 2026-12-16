@@ -133,9 +133,44 @@ class CompletionResult {
   final String text;
   final List<ToolCall> toolCalls;
 
-  const CompletionResult(this.text, this.toolCalls);
+  /// 模型返回的思考内容（reasoning_content / reasoning，若服务端提供）。
+  final String reasoning;
+
+  const CompletionResult(this.text, this.toolCalls, {this.reasoning = ''});
 
   bool get hasTools => toolCalls.isNotEmpty;
+}
+
+/// 按模型配置附加思考长度参数（reasoning_effort / thinking_budget）。
+Map<String, dynamic> _thinkingPayload(ModelConfig cfg) {
+  final Map<String, dynamic> out = <String, dynamic>{};
+  _applyThinkingOptions(out, cfg);
+  return out;
+}
+
+void _applyThinkingOptions(Map<String, dynamic> payload, ModelConfig cfg) {
+  if (cfg.thinkingLevel != 'default') {
+    payload['reasoning_effort'] =
+        cfg.thinkingLevel == 'off' ? 'none' : cfg.thinkingLevel;
+  }
+  if (cfg.thinkingBudget > 0) {
+    payload['thinking_budget'] = cfg.thinkingBudget;
+  }
+}
+
+String _extractReasoning(Map<dynamic, dynamic> msg) {
+  final Object? r = msg['reasoning_content'] ?? msg['reasoning'];
+  if (r == null) return '';
+  if (r is String) return r;
+  if (r is List) {
+    final StringBuffer sb = StringBuffer();
+    for (final Object? part in r) {
+      if (part is Map && part['text'] != null) sb.write(part['text']);
+      else if (part is String) sb.write(part);
+    }
+    return sb.toString();
+  }
+  return r.toString();
 }
 
 class StreamChunk {
@@ -348,6 +383,7 @@ class ModelClient {
         'max_tokens': cfg.maxTokens,
         'stream': false,
       };
+      _applyThinkingOptions(payload, cfg);
       if (tools != null && tools.isNotEmpty) payload['tools'] = tools;
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
@@ -364,6 +400,7 @@ class ModelClient {
       final Map<dynamic, dynamic> msg =
           (first['message'] is Map) ? first['message'] as Map : <dynamic, dynamic>{};
       final String text = (msg['content']?.toString()) ?? '';
+      final String reasoning = _extractReasoning(msg);
       final List<ToolCall> calls = <ToolCall>[];
       final Object? rawCalls = msg['tool_calls'];
       if (rawCalls is List) {
@@ -371,7 +408,7 @@ class ModelClient {
           if (c is Map) calls.add(ToolCall.fromJson(c));
         }
       }
-      return CompletionResult(text, calls);
+      return CompletionResult(text, calls, reasoning: reasoning);
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;
@@ -410,6 +447,7 @@ class ModelClient {
         'max_tokens': cfg.maxTokens,
         'stream': false,
       };
+      _applyThinkingOptions(payload, cfg);
       // HttpClient 只接受 ASCII 字符串；非 ASCII（如中文 prompt）必须写 UTF-8 字节。
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
@@ -501,6 +539,7 @@ class ModelClient {
         'temperature': cfg.temperature,
         'max_tokens': cfg.maxTokens,
         'stream': true,
+        ..._thinkingPayload(cfg),
       })));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       if (res.statusCode != 200) {

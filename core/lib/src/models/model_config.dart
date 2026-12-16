@@ -28,6 +28,18 @@ class ModelConfig {
   /// 上下文压缩触发阈值：占最长上下文的比例（限制在 0.70~0.80）。
   final double contextCompressRatio;
 
+  /// 模型思考长度/强度：default（不传，模型默认）、off、low、medium、high。
+  /// 通过 OpenAI 兼容的 reasoning_effort 字段发送。
+  final String thinkingLevel;
+
+  /// 思考 token 预算（0 表示不单独指定，由模型按 thinkingLevel 决定）。
+  /// 非 0 时作为 thinking_budget 发送给兼容该字段的服务端。
+  final int thinkingBudget;
+
+  static const List<String> thinkingLevels = <String>[
+    'default', 'off', 'low', 'medium', 'high'
+  ];
+
   const ModelConfig({
     required this.id,
     required this.name,
@@ -41,12 +53,21 @@ class ModelConfig {
     int contextWindow = ModelContextCatalog.defaultContextWindow,
     this.contextWindowAuto = true,
     double contextCompressRatio = 0.75,
+    String thinkingLevel = 'default',
+    int thinkingBudget = 0,
   })  : contextWindow = contextWindow <= 0
             ? ModelContextCatalog.defaultContextWindow
             : contextWindow,
         contextCompressRatio = contextCompressRatio < 0.70
             ? 0.70
-            : (contextCompressRatio > 0.80 ? 0.80 : contextCompressRatio);
+            : (contextCompressRatio > 0.80 ? 0.80 : contextCompressRatio),
+        thinkingLevel = (thinkingLevel == 'off' ||
+                thinkingLevel == 'low' ||
+                thinkingLevel == 'medium' ||
+                thinkingLevel == 'high')
+            ? thinkingLevel
+            : 'default',
+        thinkingBudget = thinkingBudget < 0 ? 0 : thinkingBudget;
 
   /// 实际生效的最长上下文（自动识别或手动指定）。
   int get effectiveContextWindow {
@@ -77,6 +98,8 @@ class ModelConfig {
         'context_window': contextWindow,
         'context_window_auto': contextWindowAuto,
         'context_compress_ratio': contextCompressRatio,
+        'thinking_level': thinkingLevel,
+        'thinking_budget': thinkingBudget,
         'effective_context_window': effectiveContextWindow,
         'compress_at_tokens': compressAtTokens,
       };
@@ -100,6 +123,8 @@ class ModelConfig {
           ? json['context_window_auto'] as bool
           : true,
       contextCompressRatio: rawRatio,
+      thinkingLevel: json['thinking_level'] as String? ?? 'default',
+      thinkingBudget: (json['thinking_budget'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -115,6 +140,8 @@ class ModelConfig {
     int? contextWindow,
     bool? contextWindowAuto,
     double? contextCompressRatio,
+    String? thinkingLevel,
+    int? thinkingBudget,
   }) =>
       ModelConfig(
         id: id,
@@ -129,5 +156,7 @@ class ModelConfig {
         contextWindow: contextWindow ?? this.contextWindow,
         contextWindowAuto: contextWindowAuto ?? this.contextWindowAuto,
         contextCompressRatio: contextCompressRatio ?? this.contextCompressRatio,
+        thinkingLevel: thinkingLevel ?? this.thinkingLevel,
+        thinkingBudget: thinkingBudget ?? this.thinkingBudget,
       );
 }
