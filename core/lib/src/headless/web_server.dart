@@ -371,6 +371,8 @@ class WebServer {
         });
       } else if (path == '/api/models' && method == 'POST') {
         await _configureModel(req, res);
+      } else if (path == '/api/models/discover' && method == 'POST') {
+        await _discoverModels(req, res);
       } else if (path == '/api/models/test' && method == 'POST') {
         await _testModel(req, res);
       } else if (path == '/api/build' && method == 'POST') {
@@ -924,13 +926,44 @@ class WebServer {
       thinkingBudget: (data['thinking_budget'] as num?)?.toInt() ??
           existing?.thinkingBudget ??
           0,
+      availableModels: _stringList(data['available_models']) ??
+          existing?.availableModels ??
+          const <String>[],
+      reasoningEfforts: _stringList(data['reasoning_efforts']) ??
+          existing?.reasoningEfforts ??
+          const <String>[],
     );
     models.register(cfg);
+    // 新模型（或还没有档位信息）时自动探测上游 /models 的可用模型与思考档位。
+    ModelConfig effective = cfg;
+    bool discovered = false;
+    if (cfg.reasoningEfforts.isEmpty || cfg.availableModels.isEmpty) {
+      try {
+        final List<RemoteModelInfo> remote =
+            await models.modelClient.fetchModelCapabilities(cfg);
+        if (remote.isNotEmpty) {
+          final RemoteModelInfo? cur = remote
+              .where((RemoteModelInfo m) => m.id == cfg.modelId)
+              .cast<RemoteModelInfo?>()
+              .firstWhere((RemoteModelInfo? m) => m != null,
+                  orElse: () => null);
+          effective = cfg.copyWith(
+            availableModels: remote.map((RemoteModelInfo m) => m.id).toList(),
+            reasoningEfforts: cur?.reasoningEfforts ?? cfg.reasoningEfforts,
+          );
+          models.register(effective);
+          discovered = true;
+        }
+      } catch (_) {
+        // 上游不可达或不支持 /models 时保持原配置，不阻塞保存。
+      }
+    }
     _applyModelsToAgents();
     onModelsChanged?.call();
     _json(res, <String, dynamic>{
       'ok': true,
-      'model': cfg.toJson(),
+      'model': effective.toJson(),
+      'capabilities_discovered': discovered,
       'key_saved_encrypted': apiKey.isNotEmpty,
     });
   }
@@ -952,6 +985,67 @@ class WebServer {
       res.statusCode = 502;
       _json(res, <String, dynamic>{'error': 'model_unreachable', 'message': Logger.redact(e.toString())});
     }
+  }
+
+  Future<void> _discoverModels(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String id = (data['id'] as String?) ?? 'default';
+    ModelConfig? cfg = models.get(id);
+    final String baseUrl = (data['base_url'] as String?) ?? cfg?.baseUrl ?? '';
+    final String modelId = (data['model_id'] as String?) ?? cfg?.modelId ?? '';
+    final String apiKey = (data['api_key'] as String?) ?? '';
+    if (baseUrl.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'ok': false, 'message': '缺少 Base URL'});
+      return;
+    }
+    String keyRef = cfg?.apiKeyRef ?? 'model/$id/key';
+    if (apiKey.isNotEmpty) {
+      keyRef = 'model/discover/key';
+      await secrets.setEncrypted(keyRef, apiKey);
+    }
+    cfg ??= ModelConfig(
+      id: id,
+      name: id,
+      baseUrl: baseUrl,
+      apiKeyRef: keyRef,
+      modelId: modelId.isEmpty ? 'discover' : modelId,
+    );
+    if (apiKey.isNotEmpty || baseUrl != cfg.baseUrl) {
+      cfg = cfg.copyWith(baseUrl: baseUrl, apiKeyRef: keyRef);
+    }
+    try {
+      final List<RemoteModelInfo> remote =
+          await models.modelClient.fetchModelCapabilities(cfg);
+      final String selected = modelId.isEmpty ? cfg.modelId : modelId;
+      final RemoteModelInfo? current = remote
+          .where((RemoteModelInfo m) => m.id == selected)
+          .cast<RemoteModelInfo?>()
+          .firstWhere((RemoteModelInfo? m) => m != null,
+              orElse: () => null);
+      _json(res, <String, dynamic>{
+        'ok': true,
+        'models': remote.map((RemoteModelInfo m) => m.toJson()).toList(),
+        'available_models':
+            remote.map((RemoteModelInfo m) => m.id).toList(),
+        'reasoning_efforts': current?.reasoningEfforts ?? const <String>[],
+      });
+    } catch (e) {
+      res.statusCode = 502;
+      _json(res, <String, dynamic>{
+        'ok': false,
+        'message': Logger.redact(e.toString()),
+      });
+    }
+  }
+
+  static List<String>? _stringList(Object? raw) {
+    if (raw is! List) return null;
+    return raw
+        .map((Object? e) => e?.toString().trim() ?? '')
+        .where((String s) => s.isNotEmpty)
+        .toSet()
+        .toList();
   }
 
   /// 把已配置的模型指派给主控与编码子 Agent。
@@ -1583,7 +1677,7 @@ Map<String, dynamic> _sessionJson(Map<String, dynamic> session) {
 List<Map<String, dynamic>> _jobChanges(_RequirementJob job) {
   final List<Map<String, dynamic>> changes = <Map<String, dynamic>>[];
   job.results.forEach((String _, AgentResult r) {
-    final Map out = r.output is Map ? r.output as Map : <dynamic, dynamic>{};
+    final Map<dynamic, dynamic> out = r.output;
     final Object? applied = out['applied'];
     if (applied is Map && applied['edits'] is List) {
       for (final Object? e in applied['edits'] as List) {
@@ -1639,10 +1733,7 @@ String _jobReplyText(_RequirementJob job) {
       lines.add('✗ $title：${r.error}');
       return;
     }
-    String text = '';
-    if (r.output is Map && (r.output as Map)['model_output'] != null) {
-      text = r.output['model_output'].toString().trim();
-    }
+    String text = r.output['model_output']?.toString().trim() ?? '';
     if (text.length > 500) text = '${text.substring(0, 500)}…';
     lines.add(text.isEmpty ? '✓ $title 已完成' : '✓ $title：$text');
   });

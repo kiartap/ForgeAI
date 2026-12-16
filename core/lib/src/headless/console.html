@@ -298,9 +298,10 @@
   .sub-row:hover { background: var(--hover); }
 
   /* Settings modal (centered secondary page) */
-  .settings-mask { position: fixed; inset: 0; z-index: 85; background: rgba(0, 0, 0, .22); backdrop-filter: blur(2px); display: grid; place-items: center; padding: 24px; }
-  .settings-dialog { width: min(860px, 100%); height: min(600px, 88vh); background: #fff; border-radius: 16px; border: .5px solid var(--border-l2);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, .18); display: flex; overflow: hidden; }
+  .settings-mask { position: fixed; inset: 0; z-index: 85; background: rgba(0, 0, 0, .18); backdrop-filter: blur(2px); display: flex; justify-content: flex-end; }
+  .settings-dialog { width: min(880px, 94vw); height: 100%; background: #fff; border-radius: 18px 0 0 18px; border: .5px solid var(--border-l2); border-right: 0;
+    box-shadow: -24px 0 70px rgba(0, 0, 0, .18); display: flex; overflow: hidden; animation: settingsSlide .34s cubic-bezier(.22, 1, .36, 1); }
+  @keyframes settingsSlide { from { transform: translateX(48px); opacity: .4; } to { transform: translateX(0); opacity: 1; } }
   .settings-nav { width: 176px; flex: none; background: var(--sidebar-fill); border-right: .5px solid var(--border-l3); padding: 16px 10px 12px; display: flex; flex-direction: column; gap: 2px; }
   .settings-nav-title { font-size: 15px; font-weight: 600; color: var(--label-primary); padding: 2px 8px 12px; }
   .settings-nav-item { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 9px; border-radius: var(--radius-sm); background: transparent;
@@ -315,6 +316,34 @@
   .settings-body .card, .settings-body .field input, .settings-body .field select, .settings-body .field textarea { max-width: 620px; }
   .settings-about-row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 2px; border-bottom: .5px solid var(--border-l3); font-size: 12.5px; color: var(--label-secondary); }
   .settings-about-row b { color: var(--label-primary); font-weight: 500; }
+
+  /* Composer model / effort popover (Codex-style) */
+  .model-menu-wrap { position: relative; display: flex; align-items: center; }
+  .model-chip-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 10px; border: .5px solid transparent;
+    border-radius: 999px; background: transparent; color: var(--label-secondary); font-size: 12px; cursor: pointer; }
+  .model-chip-btn:hover { background: var(--hover); color: var(--label-primary); }
+  .model-chip-btn .eff { color: var(--label-caption); font-size: 11px; }
+  .model-chip-btn .caret { opacity: .55; }
+  .model-pop { position: absolute; right: 0; bottom: 40px; width: 300px; padding: 16px; background: rgba(255,255,255,.96); backdrop-filter: blur(18px);
+    border: .5px solid var(--border-l2); border-radius: 20px; box-shadow: 0 18px 50px rgba(0,0,0,.16); z-index: 60; animation: popUp .22s cubic-bezier(.22,1,.36,1); }
+  @keyframes popUp { from { transform: translateY(8px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+  .model-pop[hidden] { display: none; }
+  .mp-effort { text-align: center; font-size: 22px; font-weight: 650; color: #151618; margin-bottom: 2px; transition: transform .18s ease, opacity .18s ease; }
+  .mp-effort.bump { transform: scale(1.06); opacity: .82; }
+  .mp-model { width: 100%; text-align: center; border: 0; background: transparent; font-size: 13px; color: var(--label-secondary); margin-bottom: 14px; outline: none; }
+  .mp-slider { width: 100%; appearance: none; -webkit-appearance: none; height: 6px; border-radius: 999px; outline: none; margin: 8px 0 4px;
+    background: linear-gradient(90deg, #151618 var(--fill, 50%), #e5e7eb var(--fill, 50%)); transition: height .15s ease; }
+  .mp-slider:active { height: 8px; }
+  .mp-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: .5px solid var(--border-l2);
+    box-shadow: 0 2px 8px rgba(0,0,0,.18); cursor: grab; transition: transform .16s cubic-bezier(.22,1,.36,1), box-shadow .16s; }
+  .mp-slider:active::-webkit-slider-thumb { transform: scale(1.16); box-shadow: 0 4px 14px rgba(0,0,0,.24); cursor: grabbing; }
+  .mp-dots { display: flex; justify-content: space-between; color: var(--label-caption); font-size: 10.5px; margin-bottom: 12px; }
+  .mp-custom { display: flex; gap: 6px; margin-top: 8px; }
+  .mp-custom input { flex: 1; min-width: 0; height: 30px; border: .5px solid var(--border-l2); border-radius: 8px; padding: 0 9px; font-size: 12px; }
+  .mp-hint { font-size: 11px; line-height: 1.6; color: var(--label-caption); margin-top: 8px; }
+  .mp-models { margin-top: 10px; max-height: 150px; overflow-y: auto; border-top: .5px solid var(--border-l3); }
+  .mp-model-item { width: 100%; text-align: left; padding: 8px 6px; border: 0; background: transparent; border-radius: 8px; font-size: 12px; color: var(--label-secondary); cursor: pointer; }
+  .mp-model-item:hover, .mp-model-item.active { background: var(--hover); color: var(--label-primary); }
 
   /* Modal */
   .modal-mask { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, .24); backdrop-filter: blur(2px); display: grid; place-items: center; padding: 20px; }
@@ -348,8 +377,8 @@
     .head-open-btn { display: inline-grid; }
     .chat-inner { padding: 16px 14px; }
     .composer-area { padding: 0 12px 8px; }
-    .settings-mask { padding: 10px; }
-    .settings-dialog { width: 100%; height: 86vh; }
+    .settings-mask { padding: 0; }
+    .settings-dialog { width: 100%; height: 100%; border-radius: 0; }
     .settings-nav { width: 128px; padding: 12px 6px; }
     .settings-nav-title { padding: 2px 6px 8px; font-size: 14px; }
     .settings-nav-item { padding: 0 6px; gap: 6px; font-size: 12.5px; }
@@ -1285,7 +1314,8 @@ async function loadModels() {
 }
 function fmtTokens(n) { n = Number(n || 0); return n >= 1000000 ? (Math.round(n / 100000) / 10) + 'M' : Math.round(n / 1000) + 'K'; }
 function thinkingLabel(v) {
-  return ({ default: '模型默认', off: '关闭思考', low: '低', medium: '中', high: '高' })[v] || '模型默认';
+  if (!v || v === 'default') return '模型默认';
+  return ({ off: '关闭思考', low: '低', medium: '中', high: '高', xhigh: '更高', ultra: '超高', max: '最大' })[v] || v;
 }
 function renderModelsPanel(body) {
   const list = state.models;
@@ -1307,17 +1337,20 @@ function renderModelsPanel(body) {
     '<div class="field"><label class="row"><input type="checkbox" id="mAuto" checked style="width:auto"> 自动识别最长上下文</label></div>' +
     '<div class="field"><label>手动最长上下文 tokens</label><input id="mCtx" type="number" disabled placeholder="如 128000"></div>' +
     '<div class="field"><label>自动压缩触发比例（0.7 - 0.8）</label><input id="mRatio" type="number" step="0.01" value="0.75"></div>' +
-    '<div class="field"><label>思考长度（reasoning_effort）</label><select id="mThinkLevel">' +
-      '<option value="default">模型默认</option><option value="off">关闭思考</option><option value="low">低（省 token、快）</option><option value="medium">中</option><option value="high">高（更久、更深入）</option></select></div>' +
+    '<div class="field"><label>思考强度档位（从上游 /models 自动获取，也可手工填写，逗号分隔；如 low,high 或 minimal,low,medium,high,xhigh）</label><input id="mEfforts" placeholder="留空则使用模型默认"></div>' +
+    '<div class="field"><label>当前思考强度（为空表示模型默认，可自由填写上游支持的名称）</label><input id="mThinkLevel" placeholder="如 low / high / xhigh"></div>' +
     '<div class="field"><label>思考 Token 预算（0 表示不单独限制，可填如 2048 / 8192）</label><input id="mThinkBudget" type="number" min="0" step="256" value="0"></div>' +
-    '<div class="form-actions"><button class="btn xs primary" id="saveModelBtn">保存</button><button class="btn xs outline" id="testModelBtn">测试连接</button></div>' +
+    '<div class="form-actions"><button class="btn xs primary" id="saveModelBtn">保存</button><button class="btn xs outline" id="testModelBtn">测试连接</button><button class="btn xs outline" id="discoverModelBtn">获取上游模型与档位</button></div>' +
     '<div class="msg-line" id="modelMsg"></div></div></div>';
   body.innerHTML = html;
   const defModel = list.find((m) => m.id === 'default');
   if (defModel) {
     if ($('mBase')) $('mBase').value = defModel.base_url || '';
     if ($('mId')) $('mId').value = defModel.model_id || '';
-    if ($('mThinkLevel')) $('mThinkLevel').value = defModel.thinking_level || 'default';
+    if ($('mThinkLevel')) $('mThinkLevel').value = defModel.thinking_level && defModel.thinking_level !== 'default' ? defModel.thinking_level : '';
+    if ($('mEfforts')) $('mEfforts').value = (defModel.reasoning_efforts || []).join(',');
+    if ($('mAuto')) $('mAuto').checked = defModel.context_window_auto !== false;
+    if ($('mCtx')) { $('mCtx').disabled = $('mAuto').checked; if (!$('mAuto').checked) $('mCtx').value = String(defModel.context_window || ''); }
     if ($('mThinkBudget')) $('mThinkBudget').value = String(defModel.thinking_budget || 0);
     if ($('mRatio')) $('mRatio').value = String(defModel.context_compress_ratio || 0.75);
   }
@@ -1325,12 +1358,38 @@ function renderModelsPanel(body) {
   auto.onchange = () => { ctx.disabled = auto.checked; };
   $('saveModelBtn').onclick = saveModel;
   $('testModelBtn').onclick = testModel;
+  $('discoverModelBtn').onclick = discoverModel;
 }
-async function saveModel() {
+async function discoverModel() {
+  if ($('modelMsg')) $('modelMsg').textContent = '正在读取上游模型列表…';
+  const existing = (state.models.find((m) => m.id === 'default') || {});
+  const { j } = await post('/api/models/discover', {
+    id: 'default',
+    base_url: $('mBase').value.trim(),
+    model_id: $('mId').value.trim(),
+    api_key: $('mKey').value.trim()
+  });
+  if (!j.ok) { if ($('modelMsg')) $('modelMsg').textContent = '获取失败：' + (j.message || j.error || '未知错误'); return; }
+  const models = j.models || [];
+  const efforts = j.reasoning_efforts || [];
+  if ($('mEfforts')) $('mEfforts').value = efforts.join(',');
+  if ($('modelMsg')) {
+    $('modelMsg').textContent = '上游共 ' + models.length + ' 个模型' +
+      (models.length ? '：' + models.map((m) => m.id).join(' / ') : '') +
+      (efforts.length ? ' · 该模型声明的思考档位：' + efforts.join(' / ') : ' · 上游未声明思考档位，可在上方手工填写');
+  }
+  await saveModel(true);
+}
+async function saveModel(keepMsg) {
+  const existing = state.models.find((m) => m.id === 'default') || {};
+  const efforts = ($('mEfforts') ? $('mEfforts').value : '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+  const lvl = ($('mThinkLevel') ? $('mThinkLevel').value.trim() : '');
   const body = {
     id: 'default', name: '默认模型', base_url: $('mBase').value.trim(), model_id: $('mId').value.trim(), api_key: $('mKey').value.trim(),
     context_window_auto: $('mAuto').checked, context_compress_ratio: parseFloat($('mRatio').value || '0.75'),
-    thinking_level: $('mThinkLevel').value || 'default', thinking_budget: parseInt($('mThinkBudget').value || '0', 10) || 0
+    thinking_level: lvl || 'default', thinking_budget: parseInt($('mThinkBudget').value || '0', 10) || 0,
+    reasoning_efforts: efforts.length ? efforts : (existing.reasoning_efforts || []),
+    available_models: existing.available_models || []
   };
   const ctx = parseInt($('mCtx').value || '', 10);
   if (ctx > 0) body.context_window = ctx;
@@ -1551,7 +1610,10 @@ function buildComposer() {
           '<button class="mode-chip" id="planChip" title="计划模式">' + icon('list', 14) + '<span>计划</span></button>' +
         '</div>' +
         '<div class="composer-right">' +
-          '<select class="model-select" id="modelChip" title="模型"></select>' +
+          '<div class="model-menu-wrap">' +
+            '<button class="model-chip-btn" id="modelChip" title="选择模型与思考强度"><span id="modelChipName">未配置模型</span><span class="eff" id="modelChipEffort"></span><span class="caret">▾</span></button>' +
+            '<div class="model-pop" id="modelPop" hidden></div>' +
+          '</div>' +
           '<button class="send-btn" id="sendBtn" title="发送消息">' + icon('arrow', 16) + '</button>' +
         '</div>' +
       '</div>' +
@@ -1575,14 +1637,98 @@ function buildComposer() {
     toast(state.planMode ? '已开启计划模式' : '已关闭计划模式');
   };
   $('planChip').classList.toggle('on', state.planMode);
+  const modelBtn = $('modelChip'), modelPop = $('modelPop');
+  if (modelBtn && modelPop) {
+    modelBtn.onclick = (e) => {
+      e.stopPropagation();
+      modelPop.hidden = !modelPop.hidden;
+      if (!modelPop.hidden) renderModelPopover();
+    };
+    modelPop.onclick = (e) => e.stopPropagation();
+    document.addEventListener('click', () => { modelPop.hidden = true; });
+  }
+}
+function currentModel() {
+  return state.models.find((m) => m.id === 'default') || state.models[0] || null;
+}
+function effortList(m) {
+  const list = Array.isArray(m && m.reasoning_efforts) ? m.reasoning_efforts.filter(Boolean) : [];
+  const cur = (m && m.thinking_level) || 'default';
+  if (cur && cur !== 'default' && !list.includes(cur)) list.push(cur);
+  return list;
 }
 function renderModelSelect() {
-  const sel = $('modelChip'); if (!sel) return;
-  const list = state.models;
-  sel.innerHTML = list.length
-    ? list.map((m, i) => '<option value="' + esc(m.id) + '">' + esc(m.name || '模型') + ' · ' + esc(m.model_id) + '</option>').join('')
-    : '<option value="">未配置模型</option>';
-  sel.disabled = !list.length;
+  const btn = $('modelChip'); if (!btn) return;
+  const m = currentModel();
+  $('modelChipName').textContent = m ? (m.model_id || m.name || '模型') : '未配置模型';
+  const eff = $('modelChipEffort');
+  if (eff) eff.textContent = m && m.thinking_level && m.thinking_level !== 'default' ? '· ' + m.thinking_level : '';
+  btn.disabled = !m;
+  renderModelPopover();
+}
+function renderModelPopover() {
+  const pop = $('modelPop'); if (!pop) return;
+  const m = currentModel();
+  if (!m) { pop.innerHTML = '<div class="mp-hint">请先在左下角设置中配置模型。</div>'; return; }
+  const efforts = effortList(m);
+  const cur = m.thinking_level || 'default';
+  const idx = Math.max(0, efforts.indexOf(cur === 'default' ? (efforts[0] || '') : cur));
+  const fill = efforts.length > 1 ? (idx / (efforts.length - 1)) * 100 : 0;
+  const available = (Array.isArray(m.available_models) && m.available_models.length)
+    ? m.available_models : [m.model_id].filter(Boolean);
+  pop.innerHTML =
+    '<div class="mp-effort" id="mpEffortLabel">' + esc(cur === 'default' ? '默认' : cur) + '</div>' +
+    '<select class="mp-model" id="mpModelSelect">' + available.map((id) =>
+      '<option value="' + esc(id) + '"' + (id === m.model_id ? ' selected' : '') + '>' + esc(id) + '</option>').join('') + '</select>' +
+    (efforts.length ? (
+      '<input class="mp-slider" id="mpEffortSlider" type="range" min="0" max="' + (efforts.length - 1) + '" value="' + idx + '" style="--fill:' + fill + '%">' +
+      '<div class="mp-dots">' + efforts.map((e) => '<span data-eff="' + esc(e) + '" style="cursor:pointer;' + (e === cur ? 'color:#151618;font-weight:600' : '') + '">' + esc(e) + '</span>').join('') + '</div>'
+    ) : '<div class="mp-hint">上游 /models 未声明思考档位。可按该模型文档添加，例如 low / high，或 xhigh / ultra。</div>') +
+    '<div class="mp-custom"><input id="mpCustomEffort" placeholder="自定义强度，如 xhigh"><button class="btn xs outline" id="mpAddEffort">添加</button></div>' +
+    '<div class="mp-models" id="mpModelList">' + available.slice(0, 8).map((id) =>
+      '<button class="mp-model-item ' + (id === m.model_id ? 'active' : '') + '" data-model="' + esc(id) + '">' + esc(id) + '</button>').join('') + '</div>';
+  const slider = $('mpEffortSlider');
+  if (slider) {
+    slider.oninput = () => {
+      const v = efforts[Number(slider.value)];
+      const label = $('mpEffortLabel');
+      label.textContent = v;
+      label.classList.add('bump');
+      setTimeout(() => label.classList.remove('bump'), 160);
+      slider.style.setProperty('--fill', (Number(slider.value) / Math.max(1, efforts.length - 1) * 100) + '%');
+    };
+    slider.onchange = () => saveComposerModel({ thinking_level: efforts[Number(slider.value)] });
+  }
+  $('mpModelSelect').onchange = () => saveComposerModel({ model_id: $('mpModelSelect').value });
+  pop.querySelectorAll('[data-eff]').forEach((s) => s.onclick = () => saveComposerModel({ thinking_level: s.dataset.eff }));
+  pop.querySelectorAll('[data-model]').forEach((b) => b.onclick = () => saveComposerModel({ model_id: b.dataset.model }));
+  const add = $('mpAddEffort');
+  if (add) add.onclick = async () => {
+    const v = $('mpCustomEffort').value.trim();
+    if (!v) return;
+    const next = Array.from(new Set([...efforts, v]));
+    await saveComposerModel({ reasoning_efforts: next, thinking_level: v });
+  };
+}
+async function saveComposerModel(patch) {
+  const old = currentModel();
+  if (!old) return;
+  const body = {
+    id: old.id || 'default', name: old.name || '默认模型',
+    base_url: old.base_url, model_id: old.model_id, api_key: '',
+    temperature: old.temperature, max_tokens: old.max_tokens,
+    timeout_seconds: old.timeout_seconds, max_retries: old.max_retries,
+    context_window: old.context_window, context_window_auto: old.context_window_auto,
+    context_compress_ratio: old.context_compress_ratio,
+    thinking_level: old.thinking_level || 'default', thinking_budget: old.thinking_budget || 0,
+    available_models: old.available_models || [], reasoning_efforts: old.reasoning_efforts || [],
+    ...patch
+  };
+  try {
+    const { j } = await post('/api/models', body);
+    if (j.ok) { await loadModels(); renderModelSelect(); }
+    else toast(j.message || '保存模型设置失败');
+  } catch (e) { toast('保存模型设置失败'); }
 }
 function bindUI() {
   document.querySelectorAll('[data-mark]').forEach((el) => { el.innerHTML = MARK; });

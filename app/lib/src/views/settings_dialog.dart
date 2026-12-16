@@ -20,7 +20,10 @@ class SettingsDialog extends StatefulWidget {
   State<SettingsDialog> createState() => _SettingsDialogState();
 }
 
-class _SettingsDialogState extends State<SettingsDialog> {
+class _SettingsDialogState extends State<SettingsDialog>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  late final Animation<Offset> _slide;
   late final TextEditingController _host;
   late final TextEditingController _port;
   late final TextEditingController _remoteUrl;
@@ -48,6 +51,13 @@ class _SettingsDialogState extends State<SettingsDialog> {
   @override
   void initState() {
     super.initState();
+    _anim = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 280));
+    _slide = Tween<Offset>(
+      begin: const Offset(1, 0),
+      end: Offset.zero,
+    ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic));
+    _anim.forward();
     _tab = widget.initialTab;
     _host = TextEditingController(text: widget.state.headlessConfig.host);
     _port = TextEditingController(text: '${widget.state.headlessConfig.port}');
@@ -56,6 +66,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   @override
   void dispose() {
+    _anim.dispose();
     _host.dispose();
     _port.dispose();
     _remoteUrl.dispose();
@@ -178,7 +189,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
   Widget build(BuildContext context) {
     final Size screen = MediaQuery.of(context).size;
     final double w = (screen.width - 72).clamp(320.0, 880.0);
-    final double h = (screen.height - 80).clamp(420.0, 600.0);
     final String title = _tabs.firstWhere(
       (Map<String, dynamic> t) => t['id'] == _tab,
       orElse: () => _tabs.first,
@@ -186,20 +196,23 @@ class _SettingsDialogState extends State<SettingsDialog> {
     return Dialog(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(24),
-      child: Container(
-        width: w,
-        height: h,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.line, width: 0.6),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(color: Color(0x22000000), blurRadius: 48, offset: Offset(0, 12)),
-          ],
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Row(
+      insetPadding: EdgeInsets.zero,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: SlideTransition(
+          position: _slide,
+          child: Container(
+            width: w,
+            height: screen.height,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.horizontal(left: Radius.circular(18)),
+              boxShadow: <BoxShadow>[
+                BoxShadow(color: Color(0x33000000), blurRadius: 60, offset: Offset(-16, 0)),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Row(
           children: <Widget>[
             _navColumn(),
             Container(width: 0.6, color: AppColors.line),
@@ -241,6 +254,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
               ),
             ),
           ],
+        ),
+          ),
         ),
       ),
     );

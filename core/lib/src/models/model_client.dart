@@ -179,6 +179,66 @@ class StreamChunk {
   const StreamChunk(this.delta, this.done);
 }
 
+/// 上游模型及其声明的能力（当前主要是思考档位）。
+class RemoteModelInfo {
+  final String id;
+  final List<String> reasoningEfforts;
+  final Map<String, dynamic> raw;
+  const RemoteModelInfo({
+    required this.id,
+    this.reasoningEfforts = const <String>[],
+    this.raw = const <String, dynamic>{},
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'reasoning_efforts': reasoningEfforts,
+      };
+}
+
+List<String> extractReasoningEfforts(Object? node) {
+  const Set<String> keys = <String>{
+    'supported_reasoning_efforts',
+    'reasoning_efforts',
+    'allowed_reasoning_efforts',
+    'available_reasoning_efforts',
+    'thinking_levels',
+    'supported_thinking_levels',
+    'effort_levels',
+  };
+  final Set<String> out = <String>{};
+  void walk(Object? v, String? key) {
+    if (v is Map) {
+      v.forEach((Object? k, Object? val) {
+        final String ks = k.toString();
+        if (keys.contains(ks)) {
+          if (val is List) {
+            for (final Object? e in val) {
+              if (e is String && e.trim().isNotEmpty) out.add(e.trim());
+              if (e is Map) {
+                final Object? id = e['id'] ?? e['value'] ?? e['name'] ?? e['level'];
+                if (id != null && id.toString().trim().isNotEmpty) {
+                  out.add(id.toString().trim());
+                }
+              }
+            }
+          } else if (val is String && val.trim().isNotEmpty) {
+            out.addAll(val.split(RegExp(r'[,，\s]+')).where((String s) => s.isNotEmpty));
+          }
+        }
+        walk(val, ks);
+      });
+    } else if (v is List) {
+      for (final Object? e in v) {
+        walk(e, key);
+      }
+    }
+  }
+
+  walk(node, null);
+  return out.toList(growable: false);
+}
+
 class ModelClient {
   final SecretStore secrets;
   final Logger logger;
@@ -273,6 +333,43 @@ class ModelClient {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;
       throw ModelCallException('请求失败: $e');
+    } finally {
+      cancel?.removeOnCancel(onCancel);
+      client.close();
+    }
+  }
+
+  /// 获取模型列表及上游在模型对象中声明的思考档位。
+  Future<List<RemoteModelInfo>> fetchModelCapabilities(ModelConfig cfg,
+      {CancelToken? cancel}) async {
+    cancel?.throwIfCancelled();
+    final String key = await _apiKey(cfg);
+    final HttpClient client = _client(cfg);
+    void onCancel() => client.close(force: true);
+    cancel?.onCancel(onCancel);
+    try {
+      final HttpClientRequest req =
+          await client.getUrl(_endpoint(cfg, '/models')).timeout(cfg.timeout);
+      _headers(cfg, key).forEach(req.headers.set);
+      final HttpClientResponse res =
+          await req.close().timeout(cfg.timeout);
+      final String body =
+          await utf8.decoder.bind(res).join().timeout(cfg.timeout);
+      if (res.statusCode != 200) {
+        throw ModelCallException('GET /models 失败: HTTP ${res.statusCode}',
+            statusCode: res.statusCode);
+      }
+      final Map<String, dynamic> json =
+          jsonDecode(body) as Map<String, dynamic>;
+      final List<dynamic> data = (json['data'] as List<dynamic>?) ?? <dynamic>[];
+      return data.whereType<Map>().map((Map raw) {
+        final String id = (raw['id'] ?? raw['model'] ?? '').toString();
+        return RemoteModelInfo(
+          id: id,
+          reasoningEfforts: extractReasoningEfforts(raw),
+          raw: Map<String, dynamic>.from(raw),
+        );
+      }).where((RemoteModelInfo m) => m.id.isNotEmpty).toList();
     } finally {
       cancel?.removeOnCancel(onCancel);
       client.close();

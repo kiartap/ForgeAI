@@ -48,6 +48,8 @@ class ModelManager {
     double contextCompressRatio = 0.75,
     String thinkingLevel = 'default',
     int thinkingBudget = 0,
+    List<String> availableModels = const <String>[],
+    List<String> reasoningEfforts = const <String>[],
   }) async {
     final String keyRef = 'model/$id/key';
     if (apiKey.isNotEmpty) {
@@ -68,6 +70,8 @@ class ModelManager {
       contextCompressRatio: contextCompressRatio,
       thinkingLevel: thinkingLevel,
       thinkingBudget: thinkingBudget,
+      availableModels: availableModels,
+      reasoningEfforts: reasoningEfforts,
     ));
   }
 
@@ -80,6 +84,12 @@ class ModelManager {
   ModelConfig? get(String id) => _configs[id];
 
   List<ModelConfig> get all => _configs.values.toList(growable: false);
+
+  Future<List<RemoteModelInfo>> discoverCapabilities(String configId) async {
+    final ModelConfig? cfg = _configs[configId];
+    if (cfg == null) throw ModelCallException('未找到模型配置: $configId');
+    return client.fetchModelCapabilities(cfg);
+  }
 
   /// 直接补全（使用指定配置）。[onDelta] 非空时走流式并逐块回调。
   Future<String> complete(String configId, String prompt,

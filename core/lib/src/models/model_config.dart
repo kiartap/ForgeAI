@@ -36,8 +36,14 @@ class ModelConfig {
   /// 非 0 时作为 thinking_budget 发送给兼容该字段的服务端。
   final int thinkingBudget;
 
-  static const List<String> thinkingLevels = <String>[
-    'default', 'off', 'low', 'medium', 'high'
+  /// 上游 /models 返回的可用模型 ID（用于发送框模型切换）。
+  final List<String> availableModels;
+
+  /// 当前模型声明或用户配置的思考档位（不同上游可能只有 low/high，或有 xhigh/ultra）。
+  final List<String> reasoningEfforts;
+
+  static const List<String> commonReasoningEfforts = <String>[
+    'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max'
   ];
 
   const ModelConfig({
@@ -55,19 +61,29 @@ class ModelConfig {
     double contextCompressRatio = 0.75,
     String thinkingLevel = 'default',
     int thinkingBudget = 0,
+    this.availableModels = const <String>[],
+    this.reasoningEfforts = const <String>[],
   })  : contextWindow = contextWindow <= 0
             ? ModelContextCatalog.defaultContextWindow
             : contextWindow,
         contextCompressRatio = contextCompressRatio < 0.70
             ? 0.70
             : (contextCompressRatio > 0.80 ? 0.80 : contextCompressRatio),
-        thinkingLevel = (thinkingLevel == 'off' ||
-                thinkingLevel == 'low' ||
-                thinkingLevel == 'medium' ||
-                thinkingLevel == 'high')
-            ? thinkingLevel
-            : 'default',
+        thinkingLevel =
+            thinkingLevel == '' ? 'default' : thinkingLevel,
         thinkingBudget = thinkingBudget < 0 ? 0 : thinkingBudget;
+
+  /// 生效的思考档位列表（支持逗号/空格分隔的输入，去空、去重、保序）。
+  List<String> get effortOptions {
+    final Set<String> out = <String>{};
+    for (final String e in reasoningEfforts) {
+      for (final String part in e.split(RegExp(r'[,，\s]+'))) {
+        final String t = part.trim();
+        if (t.isNotEmpty) out.add(t);
+      }
+    }
+    return out.toList(growable: false);
+  }
 
   /// 实际生效的最长上下文（自动识别或手动指定）。
   int get effectiveContextWindow {
@@ -100,6 +116,8 @@ class ModelConfig {
         'context_compress_ratio': contextCompressRatio,
         'thinking_level': thinkingLevel,
         'thinking_budget': thinkingBudget,
+        'available_models': availableModels,
+        'reasoning_efforts': reasoningEfforts,
         'effective_context_window': effectiveContextWindow,
         'compress_at_tokens': compressAtTokens,
       };
@@ -125,6 +143,14 @@ class ModelConfig {
       contextCompressRatio: rawRatio,
       thinkingLevel: json['thinking_level'] as String? ?? 'default',
       thinkingBudget: (json['thinking_budget'] as num?)?.toInt() ?? 0,
+      availableModels: (json['available_models'] as List?)
+              ?.map((dynamic e) => e.toString())
+              .toList() ??
+          const <String>[],
+      reasoningEfforts: (json['reasoning_efforts'] as List?)
+              ?.map((dynamic e) => e.toString())
+              .toList() ??
+          const <String>[],
     );
   }
 
@@ -142,6 +168,8 @@ class ModelConfig {
     double? contextCompressRatio,
     String? thinkingLevel,
     int? thinkingBudget,
+    List<String>? availableModels,
+    List<String>? reasoningEfforts,
   }) =>
       ModelConfig(
         id: id,
@@ -158,5 +186,7 @@ class ModelConfig {
         contextCompressRatio: contextCompressRatio ?? this.contextCompressRatio,
         thinkingLevel: thinkingLevel ?? this.thinkingLevel,
         thinkingBudget: thinkingBudget ?? this.thinkingBudget,
+        availableModels: availableModels ?? this.availableModels,
+        reasoningEfforts: reasoningEfforts ?? this.reasoningEfforts,
       );
 }

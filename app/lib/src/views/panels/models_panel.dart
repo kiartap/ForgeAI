@@ -20,10 +20,13 @@ class _ModelsPanelState extends State<ModelsPanel> {
   bool _autoContext = true;
   double _compressRatio = 0.75;
   String _thinkingLevel = 'default';
+  final TextEditingController _thinkingLevelCtrl = TextEditingController();
+  final TextEditingController _efforts = TextEditingController();
   final TextEditingController _thinkingBudget =
       TextEditingController(text: '0');
   String _msg = '';
   bool _testing = false;
+  bool _discovering = false;
 
   @override
   void initState() {
@@ -36,6 +39,9 @@ class _ModelsPanelState extends State<ModelsPanel> {
       _autoContext = cfg.contextWindowAuto;
       _compressRatio = cfg.contextCompressRatio;
       _thinkingLevel = cfg.thinkingLevel;
+      _thinkingLevelCtrl.text =
+          cfg.thinkingLevel == 'default' ? '' : cfg.thinkingLevel;
+      _efforts.text = cfg.reasoningEfforts.join(',');
       _thinkingBudget.text = '${cfg.thinkingBudget}';
     }
   }
@@ -46,6 +52,8 @@ class _ModelsPanelState extends State<ModelsPanel> {
     _modelId.dispose();
     _key.dispose();
     _ctx.dispose();
+    _thinkingLevelCtrl.dispose();
+    _efforts.dispose();
     _thinkingBudget.dispose();
     super.dispose();
   }
@@ -63,6 +71,43 @@ class _ModelsPanelState extends State<ModelsPanel> {
     );
   }
 
+  List<String> get _effortList => _efforts.text
+      .split(RegExp(r'[,，\s]+'))
+      .map((String e) => e.trim())
+      .where((String e) => e.isNotEmpty)
+      .toSet()
+      .toList();
+
+  String get _levelForSave {
+    final String t = _thinkingLevelCtrl.text.trim();
+    if (t.isNotEmpty) return t;
+    return _thinkingLevel.isEmpty ? 'default' : _thinkingLevel;
+  }
+
+  Future<void> _discover() async {
+    setState(() {
+      _discovering = true;
+      _msg = '正在读取上游模型与思考档位…';
+    });
+    final ({List<String> models, List<String> efforts, String? error}) r =
+        await widget.state.discoverModels(
+      baseUrl: _base.text.trim(),
+      modelId: _modelId.text.trim(),
+      apiKey: _key.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _discovering = false;
+      if (r.error != null) {
+        _msg = r.error!;
+      } else {
+        if (r.efforts.isNotEmpty) _efforts.text = r.efforts.join(',');
+        _msg = '上游 ${r.models.length} 个模型：${r.models.join(' / ')}'
+            '${r.efforts.isEmpty ? ' · 未声明思考档位，可手工填写' : ' · 档位：${r.efforts.join(' / ')}'}';
+      }
+    });
+  }
+
   Future<void> _save() async {
     final String base = _base.text.trim();
     final String modelId = _modelId.text.trim();
@@ -78,8 +123,9 @@ class _ModelsPanelState extends State<ModelsPanel> {
         contextWindow: _manualContext(),
         contextWindowAuto: _autoContext,
         contextCompressRatio: _compressRatio,
-        thinkingLevel: _thinkingLevel,
+        thinkingLevel: _levelForSave,
         thinkingBudget: int.tryParse(_thinkingBudget.text.trim()) ?? 0,
+        reasoningEfforts: _effortList,
       );
       _key.clear();
       if (mounted) {
@@ -317,51 +363,25 @@ class _ModelsPanelState extends State<ModelsPanel> {
                 ),
               ),
               const SizedBox(height: 10),
-              const Text('模型思考长度',
+              const Text('思考强度档位（从上游 /models 自动获取，多个用逗号分隔）',
                   style: TextStyle(
                       fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.ink2)),
               const SizedBox(height: 5),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.lineStrong),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String>(
-                          value: _thinkingLevel,
-                          isExpanded: true,
-                          style: const TextStyle(fontSize: 12, color: AppColors.ink),
-                          items: const <DropdownMenuItem<String>>[
-                            DropdownMenuItem(value: 'default', child: Text('模型默认')),
-                            DropdownMenuItem(value: 'off', child: Text('关闭思考')),
-                            DropdownMenuItem(value: 'low', child: Text('低（快 / 省 token）')),
-                            DropdownMenuItem(value: 'medium', child: Text('中')),
-                            DropdownMenuItem(value: 'high', child: Text('高（更深入 / 更久）')),
-                          ],
-                          onChanged: (String? v) => setState(
-                              () => _thinkingLevel = v ?? 'default'),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _thinkingBudget,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: '思考 token 预算（0=自动）',
-                        hintText: '如 2048 / 8192',
-                      ),
-                    ),
-                  ),
-                ],
+              TextField(
+                controller: _efforts,
+                decoration: const InputDecoration(
+                  hintText: '如 low,high 或 minimal,low,medium,high,xhigh',
+                ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _thinkingLevelCtrl,
+                decoration: const InputDecoration(
+                  labelText: '当前档位',
+                  hintText: '留空=模型默认，可填 xhigh / ultra',
+                ),
+              ),
+              const SizedBox(height: 8),
               const Text(
                 '通过 reasoning_effort 调整思考强度；填了预算则同时发送 thinking_budget（需服务端支持，0 表示不传）。',
                 style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
@@ -387,6 +407,17 @@ class _ModelsPanelState extends State<ModelsPanel> {
                       textStyle: const TextStyle(fontSize: 12),
                     ),
                     child: const Text('保存配置'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: _discovering ? null : _discover,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 8),
+                      minimumSize: Size.zero,
+                      textStyle: const TextStyle(fontSize: 12),
+                    ),
+                    child: const Text('获取上游模型'),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton(

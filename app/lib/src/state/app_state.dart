@@ -690,6 +690,8 @@ class AppState extends ChangeNotifier {
     double? contextCompressRatio,
     String? thinkingLevel,
     int? thinkingBudget,
+    List<String>? availableModels,
+    List<String>? reasoningEfforts,
   }) async {
     if (isRemote) {
       final Map<String, dynamic> r = await _remote!.configureModel(
@@ -705,6 +707,8 @@ class AppState extends ChangeNotifier {
             'context_compress_ratio': contextCompressRatio,
           if (thinkingLevel != null) 'thinking_level': thinkingLevel,
           if (thinkingBudget != null) 'thinking_budget': thinkingBudget,
+          if (availableModels != null) 'available_models': availableModels,
+          if (reasoningEfforts != null) 'reasoning_efforts': reasoningEfforts,
         },
       );
       if (r['ok'] != true) {
@@ -728,9 +732,27 @@ class AppState extends ChangeNotifier {
       maxTokens: old?.maxTokens ?? 8192,
       thinkingLevel: thinkingLevel ?? old?.thinkingLevel ?? 'default',
       thinkingBudget: thinkingBudget ?? old?.thinkingBudget ?? 0,
+      availableModels: availableModels ?? old?.availableModels ?? const <String>[],
+      reasoningEfforts: reasoningEfforts ?? old?.reasoningEfforts ?? const <String>[],
     );
     if (_modelsFile != null) models.saveToFile(_modelsFile!);
     _safeNotify();
+    // 新模型或尚无档位信息时，自动从上游 /models 拉取可用模型与思考档位。
+    final ModelConfig? saved = models.get('default');
+    if (saved != null &&
+        (saved.reasoningEfforts.isEmpty || saved.availableModels.isEmpty)) {
+      final ({List<String> models, List<String> efforts, String? error}) d =
+          await discoverModels();
+      if (d.error == null && d.models.isNotEmpty) {
+        models.register(saved.copyWith(
+          availableModels: d.models,
+          reasoningEfforts:
+              d.efforts.isEmpty ? saved.reasoningEfforts : d.efforts,
+        ));
+        if (_modelsFile != null) models.saveToFile(_modelsFile!);
+        _safeNotify();
+      }
+    }
   }
 
   Future<bool> testModel() async {
@@ -745,6 +767,71 @@ class AppState extends ChangeNotifier {
     final ModelConfig? cfg = models.get('default');
     if (cfg == null) return false;
     return models.client.testConnection(cfg);
+  }
+
+  /// 读取上游 /models：拿到可用模型 ID 与该模型声明的思考档位。
+  /// 上游未声明时返回空列表，由用户手工填写。
+  Future<({List<String> models, List<String> efforts, String? error})>
+      discoverModels({
+    String? baseUrl,
+    String? modelId,
+    String? apiKey,
+  }) async {
+    final ModelConfig? cfg = models.get('default');
+    final String url = (baseUrl ?? cfg?.baseUrl ?? '').trim();
+    final String mid = (modelId ?? cfg?.modelId ?? '').trim();
+    final String key = (apiKey ?? '').trim();
+    if (url.isEmpty) {
+      return (models: const <String>[], efforts: const <String>[], error: '请先填写 Base URL');
+    }
+    if (isRemote) {
+      try {
+        final Map<String, dynamic> r = await _remote!.discoverModels();
+        if (r['ok'] != true) {
+          return (
+            models: const <String>[],
+            efforts: const <String>[],
+            error: (r['message'] ?? r['error'] ?? '获取失败').toString()
+          );
+        }
+        final List<String> ms = ((r['available_models'] as List?) ?? const <Object?>[])
+            .map((Object? e) => e.toString())
+            .toList();
+        final List<String> es = ((r['reasoning_efforts'] as List?) ?? const <Object?>[])
+            .map((Object? e) => e.toString())
+            .toList();
+        return (models: ms, efforts: es, error: null);
+      } catch (e) {
+        return (models: const <String>[], efforts: const <String>[], error: '获取失败：$e');
+      }
+    }
+    String keyRef = cfg?.apiKeyRef ?? 'model/default/key';
+    if (key.isNotEmpty) {
+      keyRef = 'model/default/key';
+      await models.modelClient.secrets.setEncrypted(keyRef, key);
+    }
+    final ModelConfig probe = ModelConfig(
+      id: 'probe',
+      name: 'probe',
+      baseUrl: url,
+      apiKeyRef: keyRef,
+      modelId: mid.isEmpty ? 'probe' : mid,
+      timeout: const Duration(seconds: 20),
+    );
+    try {
+      final List<RemoteModelInfo> remote =
+          await models.modelClient.fetchModelCapabilities(probe);
+      final RemoteModelInfo? cur = remote
+          .where((RemoteModelInfo m) => mid.isEmpty || m.id == mid)
+          .firstOrNull;
+      return (
+        models: remote.map((RemoteModelInfo m) => m.id).toList(),
+        efforts: cur?.reasoningEfforts ?? const <String>[],
+        error: null
+      );
+    } catch (e) {
+      return (models: const <String>[], efforts: const <String>[], error: '获取失败：$e');
+    }
   }
 
   /// 工作区文件操作（供 UI 面板使用）。
