@@ -228,6 +228,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: forgeai-*
           merge-multiple: true
 
       - name: Create Release
