@@ -147,7 +147,10 @@ class MasterAgent extends Agent {
       {ExecutionControl? control}) async {
     final Stopwatch sw = Stopwatch()..start();
     try {
-      await makePlan(task.description);
+      await makePlan(
+        task.description,
+        historyContext: (task.context['conversation'] ?? '').toString(),
+      );
       final Map<String, AgentResult> results = await runQueue();
       final bool allOk = results.values.every((AgentResult r) => r.ok);
       return AgentResult(
@@ -342,7 +345,7 @@ class MasterAgent extends Agent {
 
   /// 生成计划：优先调用主控模型；计划不合法时带问题反馈重试一次；
   /// 仍失败则退化为单个 code 任务。
-  Future<Plan> makePlan(String requirement) async {
+  Future<Plan> makePlan(String requirement, {String historyContext = ''}) async {
     PlanValidationResult result =
         validatePlanText(requirement, fallbackRequirement: requirement);
     final String? cid = modelConfigId;
@@ -361,6 +364,9 @@ class MasterAgent extends Agent {
           '把完整效果与验收标准写进 description，不要拆成零碎片段，也不要过度拆分。\n'
           '2b. description 要保留用户的全部功能与视觉要求，并写明“一次写完整、自测验证”，'
           '避免子 Agent 只交最简骨架或省略细节。\n'
+          '2c. 当前需求若包含指代（如“这个”“它”“上面的”“继续”“换个版本”）或延续上一轮任务，'
+          '必须结合下方提供的对话上下文还原真实对象、文件、项目名与版本，'
+          '并在任务 description 中写清具体名称，禁止只写“某个东西”这类模糊指代。\n'
           '3. role 只能是 code / review / search / terminal / build / test，'
           '按任务性质选择：修改代码用 code，校验/审查用 review，检索用 search，'
           '运行命令用 terminal，构建用 build，跑测试用 test。\n'
@@ -371,7 +377,11 @@ class MasterAgent extends Agent {
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
-      final String basePrompt = '请把以下需求拆成 JSON 计划：\n\n$requirement';
+      final String hist = historyContext.trim();
+      final String basePrompt = hist.isEmpty
+          ? '请把以下需求拆成 JSON 计划：\n\n$requirement'
+          : '以下是当前会话最近的对话上下文（用于理解指代与延续需求）：\n$hist\n\n'
+              '请结合上下文，把以下当前需求还原为具体任务并拆成 JSON 计划：\n\n$requirement';
       if (promptHooks != null) {
         try {
           planSystem = await promptHooks!

@@ -1168,6 +1168,8 @@ class WebServer {
     }
     final Map<String, dynamic> data = await _readBody(req);
     final String requirement = (data['requirement'] as String?) ?? '';
+    final String clientHistory =
+        (data['history_context'] as String?)?.trim() ?? '';
     final bool planMode = (data['plan_mode'] as bool?) ?? false;
     final bool sync = (data['sync'] as bool?) ?? false;
     final String? requestedSession =
@@ -1194,10 +1196,17 @@ class WebServer {
     final Map<String, dynamic> session =
         sessionStore.ensure(requestedSession, title: requirement);
     final String sessionId = session['id'] as String;
+    // 规划前带上同一会话的最近对话（含客户端传来的桌面端历史），
+    // 让主控能理解“这个/它/继续”等指代，避免跨轮上下文丢失。
+    final String historyContext = <String>[
+      if (clientHistory.isNotEmpty) clientHistory,
+      _buildHistoryContext(session['messages']),
+    ].where((String s) => s.trim().isNotEmpty).join('\n');
     sessionStore.appendMessage(sessionId, role: 'user', content: requirement);
     final _RequirementJob job = _RequirementJob(
       id: jobId,
       requirement: requirement,
+      historyContext: historyContext,
       planMode: planMode,
       startedAt: now,
       sessionId: sessionId,
@@ -1235,7 +1244,10 @@ class WebServer {
     try {
       final Set<String> existing =
           master.queue.tasks.map((Task t) => t.id).toSet();
-      final Plan plan = await master.makePlan(job.requirement);
+      final Plan plan = await master.makePlan(
+        job.requirement,
+        historyContext: job.historyContext,
+      );
       job.taskIds = master.queue.tasks
           .map((Task t) => t.id)
           .where((String id) => !existing.contains(id))
@@ -1275,6 +1287,39 @@ class WebServer {
         sessionStore.setJob(sid, job.id, snapshot: snapshot);
       }
     }
+  }
+
+  /// 把会话消息压成规划器可读的最近对话上下文（最多 10 条、约 9000 字符）。
+  String _buildHistoryContext(Object? rawMessages) {
+    if (rawMessages is! List) return '';
+    final List<Map<String, dynamic>> msgs = rawMessages
+        .whereType<Map>()
+        .map((Map m) => Map<String, dynamic>.from(m))
+        .where((Map<String, dynamic> m) {
+      final String content = (m['content'] ?? '').toString().trim();
+      return content.isNotEmpty &&
+          (m['role'] == 'user' || m['role'] == 'assistant');
+    }).toList();
+    if (msgs.isEmpty) return '';
+    final List<Map<String, dynamic>> tail =
+        msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs;
+    final StringBuffer out = StringBuffer();
+    int budget = 9000;
+    for (final Map<String, dynamic> m in tail) {
+      if (budget <= 0) break;
+      final String role = m['role'] == 'user' ? '用户' : 'ForgeAI';
+      String content = (m['content'] ?? '').toString().trim();
+      final int cap = content.length > 1800 ? 1800 : content.length;
+      content = content.substring(0, cap);
+      final String piece = '$role：$content';
+      if (piece.length > budget) {
+        out.writeln(piece.substring(0, budget));
+        break;
+      }
+      out.writeln(piece);
+      budget -= piece.length;
+    }
+    return out.toString().trim();
   }
 
   Future<void> _switchAgent(HttpRequest req, HttpResponse res) async {
@@ -1607,6 +1652,7 @@ class _PendingFileOp {
 class _RequirementJob {
   final String id;
   final String requirement;
+  final String historyContext;
   final bool planMode;
   String state; // running | done | failed | cancelled
   Plan? plan;
@@ -1624,6 +1670,7 @@ class _RequirementJob {
     required this.requirement,
     required this.planMode,
     required this.startedAt,
+    this.historyContext = '',
     this.sessionId,
   }) : state = 'running';
 

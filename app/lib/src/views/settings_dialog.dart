@@ -5,12 +5,16 @@ import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../state/app_state.dart';
 import '../state/update_service.dart';
 import '../theme.dart';
+import 'panels/agents_panel.dart';
+import 'panels/models_panel.dart';
+import 'panels/plugins_panel.dart';
 
-/// 设置弹窗：连接模式（本地 / 远程无头服务）、版本检查与一键更新、
-/// Linux 无头配置、数据与安全说明。
+/// 居中二级设置页（类 DeepSeek 设置弹层）：左侧分类导航 + 右侧内容。
+/// 分类：通用 / 模型 / 子 Agent / 插件 / 更新。
 class SettingsDialog extends StatefulWidget {
   final AppState state;
-  const SettingsDialog({super.key, required this.state});
+  final String initialTab;
+  const SettingsDialog({super.key, required this.state, this.initialTab = 'general'});
 
   @override
   State<SettingsDialog> createState() => _SettingsDialogState();
@@ -31,9 +35,20 @@ class _SettingsDialogState extends State<SettingsDialog> {
   bool _hasUpdate = false;
   bool _updBusy = false;
 
+  late String _tab;
+
+  static const List<Map<String, dynamic>> _tabs = <Map<String, dynamic>>[
+    <String, dynamic>{'id': 'general', 'label': '通用', 'icon': Icons.tune_rounded},
+    <String, dynamic>{'id': 'models', 'label': '模型', 'icon': Icons.memory_rounded},
+    <String, dynamic>{'id': 'agents', 'label': '子 Agent', 'icon': Icons.hub_outlined},
+    <String, dynamic>{'id': 'plugins', 'label': '插件', 'icon': Icons.extension_outlined},
+    <String, dynamic>{'id': 'update', 'label': '更新', 'icon': Icons.system_update_alt_rounded},
+  ];
+
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab;
     _host = TextEditingController(text: widget.state.headlessConfig.host);
     _port = TextEditingController(text: '${widget.state.headlessConfig.port}');
     _remoteUrl = TextEditingController(text: widget.state.remoteUrl);
@@ -112,9 +127,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         _updBusy = false;
         _latestTag = tag;
         _hasUpdate = newer;
-        _updMsg = newer
-            ? '发现新版本 $tag'
-            : '已是最新版本（$tag）';
+        _updMsg = newer ? '发现新版本 $tag' : '已是最新版本（$tag）';
       });
     } catch (e) {
       if (!mounted) return;
@@ -150,7 +163,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
         _updBusy = false;
         _updMsg = '更新程序已启动：正在退出并重启…';
       });
-      // 让独立更新脚本接管：当前进程退出后替换程序目录并重新启动。
       await Future<void>.delayed(const Duration(milliseconds: 700));
       exit(0);
     } catch (e) {
@@ -164,226 +176,362 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final AppState s = widget.state;
-    return AlertDialog(
-      backgroundColor: Colors.white,
+    final Size screen = MediaQuery.of(context).size;
+    final double w = (screen.width - 72).clamp(320.0, 880.0);
+    final double h = (screen.height - 80).clamp(420.0, 600.0);
+    final String title = _tabs.firstWhere(
+      (Map<String, dynamic> t) => t['id'] == _tab,
+      orElse: () => _tabs.first,
+    )['label'] as String;
+    return Dialog(
+      backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      title: const Text('设置',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const _Label('连接模式'),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: s.isRemote ? AppColors.okSoft : AppColors.bgSubtle,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      s.isRemote ? Icons.cloud_done_outlined : Icons.computer_rounded,
-                      size: 15,
-                      color: s.isRemote ? AppColors.ok : AppColors.ink3,
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        s.isRemote
-                            ? '远程模式 · ${s.remoteUrl}（共享远端工作区）'
-                            : '本地模式 · 工作区 ~/ForgeAI/workspace',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: AppColors.ink2),
-                      ),
-                    ),
-                    if (s.isRemote)
-                      TextButton(
-                        onPressed: _connecting ? null : _disconnect,
-                        child: const Text('断开'),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
+      insetPadding: const EdgeInsets.all(24),
+      child: Container(
+        width: w,
+        height: h,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.line, width: 0.6),
+          boxShadow: const <BoxShadow>[
+            BoxShadow(color: Color(0x22000000), blurRadius: 48, offset: Offset(0, 12)),
+          ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: <Widget>[
+            _navColumn(),
+            Container(width: 0.6, color: AppColors.line),
+            Expanded(
+              child: Column(
                 children: <Widget>[
-                  Expanded(
-                    flex: 3,
-                    child: TextField(
-                      controller: _remoteUrl,
-                      decoration: const InputDecoration(
-                        labelText: '远端服务地址',
-                        hintText: 'http://192.168.1.10:8787',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _remoteToken,
-                      obscureText: true,
-                      decoration: const InputDecoration(labelText: '访问 Token'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  OutlinedButton(
-                    onPressed: _connecting ? null : _connect,
-                    child: Text(_connecting ? '连接中…' : '连接远程服务'),
-                  ),
-                  const SizedBox(width: 10),
-                  if (_connMsg.isNotEmpty)
-                    Expanded(
-                      child: Text(
-                        _connMsg,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: _connError ? AppColors.err : AppColors.ok,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                '连接后桌面端会把文件、模型、Agent 分配与需求执行转发到远端无头服务，Token 加密保存在本机。',
-                style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
-              ),
-              const SizedBox(height: 18),
-
-              const _Label('版本与更新'),
-              Row(
-                children: <Widget>[
-                  Text(
-                    '当前版本 v${UpdateService.currentVersion}',
-                    style: const TextStyle(fontSize: 12.5, color: AppColors.ink2),
-                  ),
-                  const Spacer(),
-                  OutlinedButton(
-                    onPressed: _updBusy ? null : _checkUpdate,
-                    child: const Text('检查更新'),
-                  ),
-                  if (_hasUpdate && _latestTag != null) ...<Widget>[
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: _updBusy ? null : _downloadUpdate,
-                      child: const Text('下载并更新'),
-                    ),
-                  ],
-                ],
-              ),
-              if (_updMsg.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(
-                  _updMsg,
-                  style: const TextStyle(fontSize: 12, color: AppColors.ink3),
-                ),
-              ],
-              const SizedBox(height: 4),
-              const Text(
-                '更新只替换程序目录，工作区与配置保存在 ~/ForgeAI，不会丢失。',
-                style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
-              ),
-              const SizedBox(height: 18),
-
-              const _Label('Linux 无头网页服务'),
-              const Text(
-                '桌面端与无头服务共享核心库；无头模式通过 headless/bin/serve.dart 启动。',
-                style: TextStyle(fontSize: 12, color: AppColors.ink3),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _host,
-                      decoration: const InputDecoration(labelText: '监听地址'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
                   SizedBox(
-                    width: 100,
-                    child: TextField(
-                      controller: _port,
-                      decoration: const InputDecoration(labelText: '端口'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: <Widget>[
-                  OutlinedButton(
-                    onPressed: () {
-                      s.headlessConfig.host = _host.text.trim();
-                      s.headlessConfig.port = int.tryParse(_port.text.trim()) ?? 8787;
-                      setState(() => _msg = '已更新配置：${s.headlessConfig.accessUrl}');
-                    },
-                    child: const Text('保存无头配置'),
-                  ),
-                  const SizedBox(width: 10),
-                  if (_msg.isNotEmpty)
-                    Expanded(
-                      child: Text(
-                        _msg,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 11.5, color: AppColors.ok),
+                    height: 52,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 0, 10, 0),
+                      child: Row(
+                        children: <Widget>[
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                          const Spacer(),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            hoverColor: AppColors.bgHover,
+                            onTap: () => Navigator.of(context).pop(),
+                            child: const SizedBox(
+                              width: 32,
+                              height: 32,
+                              child: Icon(Icons.close_rounded, size: 18, color: AppColors.ink3),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                  ),
+                  Container(height: 0.6, color: AppColors.line),
+                  Expanded(child: _body()),
                 ],
               ),
-              const SizedBox(height: 18),
-
-              const _Label('上下文与压缩'),
-              Builder(builder: (BuildContext _) {
-                final core.ModelConfig? cfg = s.models.get('default');
-                if (cfg == null) {
-                  return const Text(
-                    '尚未配置模型。配置模型后会自动识别常见模型最长上下文，并在「模型」面板设置 70%~80% 自动压缩阈值。',
-                    style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
-                  );
-                }
-                return Text(
-                  '当前模型 ${cfg.modelId}：最长上下文约 ${core.ModelContextCatalog.formatTokens(cfg.effectiveContextWindow)}'
-                  '（${cfg.contextWindowAuto ? '自动识别${cfg.contextSourceLabel != null ? ' · ${cfg.contextSourceLabel}' : ' · 兜底'} ' : '手动设置'}）\n'
-                  '达到 ${(cfg.contextCompressRatio * 100).round()}%（约 ${core.ModelContextCatalog.formatTokens(cfg.compressAtTokens)} tokens）时自动压缩较早上下文为摘要；可在「模型」面板调整。',
-                  style: const TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
-                );
-              }),
-              const SizedBox(height: 18),
-
-              const _Label('安全与存储'),
-              const Text(
-                '· API Key 以 ChaCha20-Poly1305 认证加密后保存在 ~/ForgeAI/data，文件权限 600\n'
-                '· 机器种子随机生成（machine.seed），可用 FORGEAI_MACHINE_SEED 覆盖\n'
-                '· 模型配置只保存 apiKeyRef，不写任何明文密钥\n'
-                '· 工具写入/修改文件前自动生成版本快照，可撤销',
-                style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.7),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
+    );
+  }
+
+  Widget _navColumn() {
+    return Container(
+      width: 176,
+      color: AppColors.sidebar,
+      padding: const EdgeInsets.fromLTRB(10, 16, 10, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(8, 2, 8, 12),
+            child: Text(
+              '设置',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: AppColors.ink,
+              ),
+            ),
+          ),
+          ..._tabs.map((Map<String, dynamic> t) {
+            final bool active = _tab == t['id'];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                hoverColor: AppColors.bgHover,
+                onTap: () => setState(() => _tab = t['id'] as String),
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  decoration: BoxDecoration(
+                    color: active ? AppColors.bgActive : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(
+                        t['icon'] as IconData,
+                        size: 16,
+                        color: active ? AppColors.ink : AppColors.ink3,
+                      ),
+                      const SizedBox(width: 9),
+                      Text(
+                        t['label'] as String,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                          color: active ? AppColors.ink : AppColors.ink2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _body() {
+    switch (_tab) {
+      case 'models':
+        return ModelsPanel(state: widget.state);
+      case 'agents':
+        return AgentsPanel(state: widget.state);
+      case 'plugins':
+        return PluginsPanel(state: widget.state);
+      case 'update':
+        return _updateTab();
+      default:
+        return _generalTab();
+    }
+  }
+
+  Widget _scroll(List<Widget> children) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+
+  Widget _generalTab() {
+    final AppState s = widget.state;
+    return _scroll(<Widget>[
+      const _Label('连接模式'),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: s.isRemote ? AppColors.okSoft : AppColors.bgSubtle,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.line),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              s.isRemote ? Icons.cloud_done_outlined : Icons.computer_rounded,
+              size: 15,
+              color: s.isRemote ? AppColors.ok : AppColors.ink3,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                s.isRemote
+                    ? '远程模式 · ${s.remoteUrl}（共享远端工作区）'
+                    : '本地模式 · 工作区 ~/ForgeAI/workspace',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: AppColors.ink2),
+              ),
+            ),
+            if (s.isRemote)
+              TextButton(
+                onPressed: _connecting ? null : _disconnect,
+                child: const Text('断开'),
+              ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          Expanded(
+            flex: 3,
+            child: TextField(
+              controller: _remoteUrl,
+              decoration: const InputDecoration(
+                labelText: '远端服务地址',
+                hintText: 'http://192.168.1.10:8787',
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 2,
+            child: TextField(
+              controller: _remoteToken,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: '访问 Token'),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          OutlinedButton(
+            onPressed: _connecting ? null : _connect,
+            child: Text(_connecting ? '连接中…' : '连接远程服务'),
+          ),
+          const SizedBox(width: 10),
+          if (_connMsg.isNotEmpty)
+            Expanded(
+              child: Text(
+                _connMsg,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: _connError ? AppColors.err : AppColors.ok,
+                ),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        '连接后桌面端会把文件、模型、Agent 分配与需求执行转发到远端无头服务，Token 加密保存在本机。',
+        style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
+      ),
+      const SizedBox(height: 18),
+
+      const _Label('Linux 无头网页服务'),
+      const Text(
+        '桌面端与无头服务共享核心库；无头模式通过 headless/bin/serve.dart 启动。',
+        style: TextStyle(fontSize: 12, color: AppColors.ink3),
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: TextField(
+              controller: _host,
+              decoration: const InputDecoration(labelText: '监听地址'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 100,
+            child: TextField(
+              controller: _port,
+              decoration: const InputDecoration(labelText: '端口'),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          OutlinedButton(
+            onPressed: () {
+              s.headlessConfig.host = _host.text.trim();
+              s.headlessConfig.port = int.tryParse(_port.text.trim()) ?? 8787;
+              setState(() => _msg = '已更新配置：${s.headlessConfig.accessUrl}');
+            },
+            child: const Text('保存无头配置'),
+          ),
+          const SizedBox(width: 10),
+          if (_msg.isNotEmpty)
+            Expanded(
+              child: Text(
+                _msg,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11.5, color: AppColors.ok),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 18),
+
+      const _Label('安全与存储'),
+      const Text(
+        '· API Key 以 ChaCha20-Poly1305 认证加密后保存在 ~/ForgeAI/data，文件权限 600\n'
+        '· 机器种子随机生成（machine.seed），可用 FORGEAI_MACHINE_SEED 覆盖\n'
+        '· 模型配置只保存 apiKeyRef，不写任何明文密钥\n'
+        '· 工具写入/修改文件前自动生成版本快照，可撤销',
+        style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.7),
+      ),
+    ]);
+  }
+
+  Widget _updateTab() {
+    return _scroll(<Widget>[
+      const _Label('版本与更新'),
+      Row(
+        children: <Widget>[
+          Text(
+            '当前版本 v${UpdateService.currentVersion}',
+            style: const TextStyle(fontSize: 12.5, color: AppColors.ink2),
+          ),
+          const Spacer(),
+          OutlinedButton(
+            onPressed: _updBusy ? null : _checkUpdate,
+            child: const Text('检查更新'),
+          ),
+          if (_hasUpdate && _latestTag != null) ...<Widget>[
+            const SizedBox(width: 8),
+            ElevatedButton(
+              onPressed: _updBusy ? null : _downloadUpdate,
+              child: const Text('下载并更新'),
+            ),
+          ],
+        ],
+      ),
+      if (_updMsg.isNotEmpty) ...<Widget>[
+        const SizedBox(height: 10),
+        Text(
+          _updMsg,
+          style: const TextStyle(fontSize: 12, color: AppColors.ink3),
         ),
       ],
-    );
+      const SizedBox(height: 8),
+      const Text(
+        '更新只替换程序目录，工作区与配置保存在 ~/ForgeAI，不会丢失。',
+        style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
+      ),
+      const SizedBox(height: 18),
+      const _Label('上下文与压缩'),
+      Builder(builder: (BuildContext _) {
+        final core.ModelConfig? cfg = widget.state.models.get('default');
+        if (cfg == null) {
+          return const Text(
+            '尚未配置模型。配置模型后会自动识别常见模型最长上下文，并在「模型」页设置 70%~80% 自动压缩阈值。',
+            style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+          );
+        }
+        return Text(
+          '当前模型 ${cfg.modelId}：最长上下文约 ${core.ModelContextCatalog.formatTokens(cfg.effectiveContextWindow)}'
+          '（${cfg.contextWindowAuto ? '自动识别${cfg.contextSourceLabel != null ? ' · ${cfg.contextSourceLabel}' : ' · 兜底'} ' : '手动设置'}）\n'
+          '达到 ${(cfg.contextCompressRatio * 100).round()}%（约 ${core.ModelContextCatalog.formatTokens(cfg.compressAtTokens)} tokens）时自动压缩较早上下文为摘要；可在「模型」页调整。',
+          style: const TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.6),
+        );
+      }),
+    ]);
   }
 }
 

@@ -585,8 +585,10 @@ class AppState extends ChangeNotifier {
   Future<void> submitRequirement(String requirement, {bool planMode = false}) async {
     final String text = requirement.trim();
     if (text.isEmpty || busy) return;
+    final String historyContext = _conversationContext();
     if (isRemote) {
-      await _submitRemote(text, planMode: planMode);
+      await _submitRemote(text,
+          planMode: planMode, historyContext: historyContext);
       return;
     }
     turns.add(ChatTurn(role: 'user', text: text));
@@ -598,6 +600,7 @@ class AppState extends ChangeNotifier {
         title: '用户需求',
         description: text,
         role: 'master',
+        context: <String, dynamic>{'conversation': historyContext},
       ));
       if (r.state == TaskState.cancelled) {
         turns.add(ChatTurn(
@@ -616,6 +619,37 @@ class AppState extends ChangeNotifier {
       _saveCustomAgents();
       _safeNotify();
     }
+  }
+
+  /// 把桌面对话流压成规划器可读的最近上下文（最多 10 条、约 9000 字符）。
+  String _conversationContext() {
+    final List<ChatTurn> msgs = turns
+        .where((ChatTurn t) =>
+            (t.role == 'user' || t.role == 'ai') &&
+            t.text.trim().isNotEmpty &&
+            t.title != 'ForgeAI · 执行中' &&
+            t.title != '正在生成…')
+        .toList();
+    if (msgs.isEmpty) return '';
+    final List<ChatTurn> tail =
+        msgs.length > 10 ? msgs.sublist(msgs.length - 10) : msgs;
+    final StringBuffer out = StringBuffer();
+    int budget = 9000;
+    for (final ChatTurn t in tail) {
+      if (budget <= 0) break;
+      final String role = t.role == 'user' ? '用户' : 'ForgeAI';
+      String content = t.text.trim();
+      final int cap = content.length > 1800 ? 1800 : content.length;
+      content = content.substring(0, cap);
+      final String piece = '$role：$content';
+      if (piece.length > budget) {
+        out.writeln(piece.substring(0, budget));
+        break;
+      }
+      out.writeln(piece);
+      budget -= piece.length;
+    }
+    return out.toString().trim();
   }
 
   Future<void> cancelAll() async {
@@ -1100,7 +1134,8 @@ class AppState extends ChangeNotifier {
 
   // ── 远端需求执行（异步任务 + 轮询） ─────────────────────────────
 
-  Future<void> _submitRemote(String text, {bool planMode = false}) async {
+  Future<void> _submitRemote(String text,
+      {bool planMode = false, String historyContext = ''}) async {
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
     _remoteTasks = <Task>[];
@@ -1111,8 +1146,8 @@ class AppState extends ChangeNotifier {
     logger.info('remote', '提交需求到 $remoteHost');
     _safeNotify();
     try {
-      final Map<String, dynamic> r =
-          await _remote!.submitRequirement(text, planMode: planMode);
+      final Map<String, dynamic> r = await _remote!
+          .submitRequirement(text, planMode: planMode, historyContext: historyContext);
       if (r['status'] == 202 && r['job_id'] != null) {
         _remoteJobId = r['job_id'].toString();
       } else if (r['ok'] == true && r['id'] != null) {

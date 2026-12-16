@@ -203,9 +203,13 @@ class RemoteClient {
   }
 
   Future<Map<String, dynamic>> submitRequirement(String requirement,
-          {bool planMode = false}) =>
-      postJson('/api/requirement',
-          <String, dynamic>{'requirement': requirement, 'plan_mode': planMode});
+          {bool planMode = false, String historyContext = ''}) =>
+      postJson('/api/requirement', <String, dynamic>{
+        'requirement': requirement,
+        'plan_mode': planMode,
+        if (historyContext.trim().isNotEmpty)
+          'history_context': historyContext.trim(),
+      });
 
   Future<Map<String, dynamic>> job(String id) =>
       getJson('/api/job', query: <String, String>{'id': id});

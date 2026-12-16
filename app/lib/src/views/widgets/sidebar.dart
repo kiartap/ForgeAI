@@ -73,9 +73,6 @@ class Sidebar extends StatelessWidget {
                         badge: state.lastPlan != null
                             ? '${((state.lastPlan!['tasks'] as List?) ?? <dynamic>[]).length}'
                             : null),
-                    _navItem('models', Icons.memory_rounded, '模型'),
-                    _navItem('agents', Icons.hub_outlined, '子 Agent'),
-                    _navItem('plugins', Icons.extension_outlined, '插件'),
                     const SizedBox(height: 6),
                     if (!collapsed) const _SectionLabel('工作区'),
                     if (!collapsed && state.isRemote)
@@ -83,7 +80,7 @@ class Sidebar extends StatelessWidget {
                         icon: Icons.dns_outlined,
                         label: '远程 · ${state.remoteHost}',
                         active: true,
-                        onTap: () => onOpenDock('models'),
+                        onTap: onOpenSettings,
                       )
                     else if (!collapsed)
                       ...state.projects.all.map((Project p) => _simpleRow(

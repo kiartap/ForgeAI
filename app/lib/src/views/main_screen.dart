@@ -264,6 +264,13 @@ class _MainScreenState extends State<MainScreen> {
     });
   }
 
+  void _openSettings({String tab = 'general'}) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => SettingsDialog(state: _s, initialTab: tab),
+    );
+  }
+
   void _openFileFromChat(String path) {
     setState(() {
       _pendingOpenFile = path;
@@ -308,10 +315,7 @@ class _MainScreenState extends State<MainScreen> {
                       setState(() {});
                       _inputFocus.requestFocus();
                     },
-                    onOpenSettings: () => showDialog<void>(
-                      context: context,
-                      builder: (_) => SettingsDialog(state: _s),
-                    ),
+                    onOpenSettings: () => _openSettings(),
                   ),
                   Expanded(child: _centerColumn()),
                 ],
@@ -352,7 +356,7 @@ class _MainScreenState extends State<MainScreen> {
               }
             },
             onOpenFiles: () => _openDock('files'),
-            onOpenModels: () => _openDock('models'),
+            onOpenModels: () => _openSettings(tab: 'models'),
           ),
       ],
     );
@@ -426,7 +430,7 @@ class _MainScreenState extends State<MainScreen> {
                   const BrandTile(size: 30),
                   const SizedBox(width: 10),
                   const Text(
-                    '探索未至之境',
+                    '把需求交给 Agent',
                     style: TextStyle(
                       fontSize: 26,
                       height: 32 / 26,
@@ -501,7 +505,7 @@ class _MainScreenState extends State<MainScreen> {
                   if (v) _openDock('plan');
                 },
                 onOpenFiles: () => _openDock('files'),
-                onOpenModels: () => _openDock('models'),
+                onOpenModels: () => _openSettings(tab: 'models'),
               ),
             ],
           ),
