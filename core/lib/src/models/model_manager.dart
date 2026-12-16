@@ -43,6 +43,7 @@ class ModelManager {
     int maxTokens = 4096,
     Duration timeout = const Duration(seconds: 60),
     int maxRetries = 2,
+    int contextWindow = 128000,
   }) async {
     final String keyRef = 'model/$id/key';
     if (apiKey.isNotEmpty) {
@@ -58,6 +59,7 @@ class ModelManager {
       maxTokens: maxTokens,
       timeout: timeout,
       maxRetries: maxRetries,
+      contextWindow: contextWindow,
     ));
   }
 

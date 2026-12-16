@@ -62,7 +62,28 @@ class PromptHookRegistry {
 
   final Map<String, PromptHook> _hooks = <String, PromptHook>{};
 
+  /// 最近的钩子执行轨迹（最多 100 条），用于控制台/桌面调试。
+  final List<Map<String, dynamic>> _traces = <Map<String, dynamic>>[];
+  static const int _maxTraces = 100;
+
   PromptHookRegistry({this.callPlugin, this.hasPermission, this.logger});
+
+  List<Map<String, dynamic>> tracesToJson({int limit = 50}) {
+    if (limit <= 0) return const <Map<String, dynamic>>[];
+    final List<Map<String, dynamic>> all =
+        _traces.map((Map<String, dynamic> t) => Map<String, dynamic>.from(t)).toList();
+    if (all.length <= limit) return all.reversed.toList(growable: false);
+    return all.sublist(all.length - limit).reversed.toList(growable: false);
+  }
+
+  void clearTraces() => _traces.clear();
+
+  void _recordTrace(Map<String, dynamic> trace) {
+    _traces.add(trace);
+    while (_traces.length > _maxTraces) {
+      _traces.removeAt(0);
+    }
+  }
 
   String _key(String pluginId, String name) => '$pluginId::$name';
 
@@ -138,10 +159,26 @@ class PromptHookRegistry {
     String out = text;
     for (final PromptHook hook in all) {
       if (!hook.matches(stage)) continue;
+      final Map<String, dynamic> base = <String, dynamic>{
+        'time': DateTime.now().toIso8601String(),
+        'stage': stage,
+        'plugin_id': hook.pluginId,
+        'hook': hook.name,
+        'priority': hook.priority,
+      };
       // 插件被禁用/卸载或权限被收回后，旧钩子自动跳过。
       if (hasPermission != null && !hasPermission!(hook.pluginId, 'prompt')) {
+        _recordTrace(<String, dynamic>{
+          ...base,
+          'action': 'skip',
+          'changed': false,
+          'reason': 'permission',
+          'before_len': out.length,
+          'after_len': out.length,
+        });
         continue;
       }
+      final String before = out;
       try {
         final Object? result = await callPlugin!(hook.pluginId, 'prompt.transform',
             <String, dynamic>{
@@ -151,12 +188,52 @@ class PromptHookRegistry {
               'context': context,
             });
         out = _merge(out, result);
+        String? err;
+        if (result is Map && result['error'] != null) {
+          err = Logger.redact(result['error'].toString());
+        }
+        _recordTrace(<String, dynamic>{
+          ...base,
+          'action': _actionOf(result),
+          'changed': out != before,
+          'before_len': before.length,
+          'after_len': out.length,
+          'preview': out.length > 240 ? '${out.substring(0, 240)}…' : out,
+          if (err != null && err.isNotEmpty) 'error': err,
+        });
+        if (err != null && err.isNotEmpty) {
+          logger?.warn('prompt', 'hook ${hook.pluginId}/${hook.name} error: $err');
+        }
       } catch (e) {
-        logger?.warn('prompt',
-            'hook ${hook.pluginId}/${hook.name} failed: ${Logger.redact(e.toString())}');
+        final String msg = Logger.redact(e.toString());
+        logger?.warn('prompt', 'hook ${hook.pluginId}/${hook.name} failed: $msg');
+        _recordTrace(<String, dynamic>{
+          ...base,
+          'action': 'error',
+          'changed': false,
+          'before_len': before.length,
+          'after_len': before.length,
+          'error': msg,
+        });
       }
     }
     return out;
+  }
+
+  static String _actionOf(Object? result) {
+    if (result is String) return result.isEmpty ? 'noop' : 'replace';
+    if (result is Map) {
+      if (result['prompt'] is String) return 'replace';
+      final bool pre = result['prepend'] is String &&
+          (result['prepend'] as String).isNotEmpty;
+      final bool app =
+          result['append'] is String && (result['append'] as String).isNotEmpty;
+      if (pre && app) return 'prepend+append';
+      if (pre) return 'prepend';
+      if (app) return 'append';
+      if (result['error'] != null) return 'error';
+    }
+    return 'noop';
   }
 
   static String _merge(String original, Object? result) {

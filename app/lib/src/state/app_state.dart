@@ -54,6 +54,10 @@ class AppState extends ChangeNotifier {
 
   SecretStore? secrets;
   File? _modelsFile;
+  File? _agentsFile;
+
+  /// 是否在 agents.json 中保存动态子 Agent 的完整上下文（关闭时只保存定义与总结）。
+  bool persistAgentContext = true;
   bool ready = false;
   String initError = '';
 
@@ -130,6 +134,12 @@ class AppState extends ChangeNotifier {
       models = ModelManager(secrets: SecretStoreRef(store));
       _modelsFile = File('${dataDir.path}${Platform.pathSeparator}models.json');
       models.loadFromFile(_modelsFile!);
+      _agentsFile = File('${dataDir.path}${Platform.pathSeparator}agents.json');
+      final String persistCtxEnv =
+          (Platform.environment['FORGEAI_PERSIST_AGENT_CONTEXT'] ?? '1')
+              .toLowerCase();
+      persistAgentContext =
+          persistCtxEnv != '0' && persistCtxEnv != 'false';
 
       // 3) 主控 Agent。
       master = MasterAgent(
@@ -198,7 +208,8 @@ class AppState extends ChangeNotifier {
       // 5) 事件订阅：消息、计划、结果、错误 → 对话流/改动记录。
       bus.subscribe('all').listen(_onMessage);
 
-      // 6) 注册全部角色子 Agent。
+      // 6) 恢复持久化动态子 Agent，并注册全部角色子 Agent。
+      _loadCustomAgents();
       _registerAgents();
 
       // 7) 默认项目（应用目录下 workspace）。
@@ -292,11 +303,89 @@ class AppState extends ChangeNotifier {
       ));
     }
     // 恢复本地动态创建的子 Agent（远端模式下由远端列表接管）。
+    // 切换工作区时重新绑定 CodeTool，避免继续写入旧项目目录。
     if (!isRemote) {
       for (final SubAgent a in _customAgents) {
+        final bool coding = a.role == 'code' || a.role == 'review';
+        a.rebindCodeTool(coding ? codeTool : null);
+        a.toolRegistry = toolRegistry;
+        a.promptHooks ??= promptHooks;
         master.registerSubAgent(a);
       }
     }
+  }
+
+  /// 从数据目录恢复动态子 Agent（定义、继承关系、总结/上下文）。
+  void _loadCustomAgents() {
+    final File? f = _agentsFile;
+    if (f == null || !f.existsSync()) return;
+    try {
+      final Object? decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final Object? rawAgents = decoded['agents'];
+      if (rawAgents is! List) return;
+      const Set<String> reserved = <String>{
+        'sub-code',
+        'sub-review',
+        'sub-search',
+        'sub-terminal',
+        'sub-build',
+        'sub-test',
+      };
+      for (final Object? raw in rawAgents) {
+        if (raw is! Map) continue;
+        final SubAgent? a = SubAgent.fromStorageJson(
+          Map<String, dynamic>.from(raw),
+          bus: bus,
+          models: models,
+          logger: logger,
+          codeTool: null,
+          toolRegistry: toolRegistry,
+          promptHooks: promptHooks,
+        );
+        if (a == null || reserved.contains(a.id)) continue;
+        if (_customAgents.any((SubAgent e) => e.id == a.id)) continue;
+        _customAgents.add(a);
+      }
+      logger.info('agent', '已恢复 ${_customAgents.length} 个本地动态子 Agent');
+    } catch (e) {
+      logger.warn('agent', '恢复本地动态子 Agent 失败: $e');
+    }
+  }
+
+  /// 原子保存动态子 Agent 到数据目录。
+  void _saveCustomAgents() {
+    final File? f = _agentsFile;
+    if (f == null) return;
+    try {
+      if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
+      final File tmp = File('${f.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'version': 1,
+        'include_context': persistAgentContext,
+        'agents': _customAgents
+            .map((SubAgent a) =>
+                a.toStorageJson(includeContext: persistAgentContext))
+            .toList(growable: false),
+      }));
+      tmp.renameSync(f.path);
+    } catch (e) {
+      logger.warn('agent', '保存本地动态子 Agent 失败: $e');
+    }
+  }
+
+  /// 切换是否保存完整上下文（默认保存；关闭后只保存定义、继承关系与总结）。
+  void setPersistAgentContext(bool enabled) {
+    if (persistAgentContext == enabled) return;
+    persistAgentContext = enabled;
+    _saveCustomAgents();
+    _safeNotify();
+  }
+
+  /// 清空提示词钩子调试轨迹并刷新界面。
+  void clearHookTraces() {
+    promptHooks.clearTraces();
+    _safeNotify();
   }
 
   static String _roleDesc(String role) {
@@ -462,6 +551,7 @@ class AppState extends ChangeNotifier {
           role: 'system', title: '执行失败', text: e.toString(), error: true));
     } finally {
       busy = false;
+      _saveCustomAgents();
       _safeNotify();
     }
   }
@@ -579,7 +669,10 @@ class AppState extends ChangeNotifier {
         break;
     }
     if (ok && run && (action == 'resume' || action == 'retry' || action == 'rerun')) {
-      unawaited(master.runQueue().then((_) => _safeNotify()));
+      unawaited(master.runQueue().then((_) {
+        _saveCustomAgents();
+        _safeNotify();
+      }));
     }
     logger.info('ui', '$action $id -> $ok');
     _safeNotify();
@@ -692,6 +785,7 @@ class AppState extends ChangeNotifier {
         inheritMode: (a['inherit_mode'] ?? 'none').toString(),
         inheritedSummary: (a['inherited_summary'] ?? '').toString(),
         selfSummary: (a['summary'] ?? '').toString(),
+        customPrompt: (a['custom_prompt'] ?? '').toString(),
       ));
     }
     final Object? assign = agentsResp['assignments'];
@@ -778,8 +872,50 @@ class AppState extends ChangeNotifier {
     if (parent != null) child.inheritFromParent(parent, mode: inheritMode);
     master.registerSubAgent(child);
     _customAgents.add(child);
+    _saveCustomAgents();
     logger.info('agent',
         'created sub agent $aid role=$role inherit=$inheritMode from=${parent?.id}');
+    _safeNotify();
+    return null;
+  }
+
+  /// 编辑动态子 Agent 的职责描述/额外提示词；返回 null 表示成功。
+  Future<String?> updateSubAgent({
+    required String id,
+    required String description,
+    String customPrompt = '',
+  }) async {
+    final String aid = id.trim();
+    final String desc = description.trim();
+    if (desc.isEmpty) return '请填写职责描述';
+    if (isRemote) {
+      try {
+        final Map<String, dynamic> r = await _remote!.updateAgent(<String, dynamic>{
+          'id': aid,
+          'description': desc,
+          'custom_prompt': customPrompt.trim(),
+        });
+        if (r['ok'] != true) return (r['message'] ?? r['error'] ?? '保存失败').toString();
+        await _reloadRemoteAgents();
+        return null;
+      } catch (e) {
+        return e.toString();
+      }
+    }
+    final int idx = _customAgents.indexWhere((SubAgent a) => a.id == aid);
+    if (idx < 0) return '内置子 Agent 不支持在桌面端编辑';
+    final SubAgent next = _customAgents[idx].copyWith(
+      description: desc,
+      customPrompt: customPrompt.trim(),
+    );
+    _customAgents[idx] = next;
+    final bool coding = next.role == 'code' || next.role == 'review';
+    if (workspace != null && coding) {
+      next.rebindCodeTool(CodeTool(workspace: workspace!, logger: logger));
+    }
+    master.registerSubAgent(next);
+    _saveCustomAgents();
+    logger.info('agent', 'updated sub agent $aid');
     _safeNotify();
     return null;
   }
@@ -800,6 +936,7 @@ class AppState extends ChangeNotifier {
     _customAgents.removeWhere((SubAgent a) => a.id == id);
     final bool removed = master.removeSubAgent(id);
     if (!removed) return '子 Agent 不存在';
+    _saveCustomAgents();
     _safeNotify();
     return null;
   }

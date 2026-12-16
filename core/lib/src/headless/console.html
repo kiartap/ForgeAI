@@ -600,6 +600,24 @@
           <button class="xs" onclick="saveAssignment()">保存分配</button>
         </div>
       </div>
+      <div class="sec">
+        <div class="sec-title"><span>提示词钩子调试</span><button class="xs soft" onclick="loadPromptHooks()">刷新</button></div>
+        <div class="card pad">
+          <div id="promptHooksView"><div class="empty">加载中…</div></div>
+          <div class="field" style="margin-top:10px"><label>预览阶段</label>
+            <select id="hookStage">
+              <option value="system">system · 子 Agent 系统提示词</option>
+              <option value="user">user · 子 Agent 任务输入</option>
+              <option value="plan">plan · 主控规划提示词</option>
+              <option value="summary">summary · 总结提示词</option>
+            </select>
+          </div>
+          <div class="field"><label>测试提示词</label><textarea id="hookPrompt" rows="2" placeholder="输入提示词查看插件钩子的改写结果"></textarea></div>
+          <div class="row"><button class="xs" onclick="previewPromptHooks()">应用钩子测试</button>
+            <button class="xs ghost" onclick="clearPromptHookTraces()">清空记录</button></div>
+          <div id="hookPreview" class="tiny" style="margin-top:8px;color:var(--ink-3)"></div>
+        </div>
+      </div>
     </div>
   </aside>
 
@@ -1248,6 +1266,7 @@ async function loadAgents() {
     if (j.prompt_hooks && j.prompt_hooks.length && $('agentMsg') && !$('agentMsg').textContent) {
       $('agentMsg').textContent = '已启用 ' + j.prompt_hooks.length + ' 个插件提示词钩子';
     }
+    loadPromptHooks();
   } catch (_) {}
 }
 async function createAgent() {
@@ -1284,6 +1303,47 @@ async function saveAssignment() {
   const { r, j } = await post('/api/agents', { role: $('assignRole').value, agent_id: $('assignAgent').value });
   toast(r.ok ? '已保存角色分配' : (j.message || '保存失败'));
   await loadAgents();
+}
+async function loadPromptHooks() {
+  try {
+    const { j } = await api('/api/prompt-hooks');
+    const hooks = j.hooks || [];
+    const traces = j.traces || [];
+    const hookHtml = hooks.length ? hooks.map((h) =>
+      '<div class="tool-row"><span>🪝</span><div style="flex:1"><div class="nm" style="font-family:var(--sans);font-weight:600">' +
+      esc(h.plugin_id) + ' / ' + esc(h.name) + '</div><div class="tiny muted">阶段 ' + esc(h.stage) +
+      ' · 优先级 ' + esc(h.priority) + '</div></div></div>').join('')
+      : '<div class="empty">暂无插件提示词钩子。插件声明 prompt 权限并注册钩子后会显示在这里。</div>';
+    const traceHtml = traces.length ? '<div class="tiny muted" style="margin:8px 0 4px">最近改写记录</div>' +
+      traces.slice(0, 8).map((t) => {
+        const err = t.error ? ' · 错误: ' + esc(t.error) : '';
+        const changed = t.changed ? ' · 已改写' : '';
+        const lens = (t.before_len != null) ? ' (' + t.before_len + '→' + t.after_len + ')' : '';
+        const preview = (t.changed && t.preview) ? '<div class="tiny muted" style="white-space:pre-wrap">' + esc(t.preview) + '</div>' : '';
+        return '<div class="tiny" style="margin-bottom:4px">' + esc(t.stage) + ' · ' + esc(t.plugin_id) + '/' + esc(t.hook) +
+          ' · ' + esc(t.action) + changed + lens + err + preview + '</div>';
+      }).join('')
+      : '<div class="tiny muted" style="margin-top:8px">暂无执行记录（运行任务或应用钩子测试后显示）</div>';
+    $('promptHooksView').innerHTML = hookHtml + traceHtml;
+  } catch (_) {}
+}
+async function previewPromptHooks() {
+  const stage = $('hookStage').value || 'system';
+  const prompt = ($('hookPrompt').value || '').trim() || 'ForgeAI prompt hook preview';
+  $('hookPreview').textContent = '正在应用钩子…';
+  const { j } = await post('/api/prompt-hooks/preview', { stage, prompt });
+  if (j.ok) {
+    $('hookPreview').innerHTML = (j.changed ? '<b>已改写</b>' : '未改动') +
+      '<div style="white-space:pre-wrap;margin-top:4px">' + esc(j.result) + '</div>';
+    await loadPromptHooks();
+  } else {
+    $('hookPreview').textContent = '测试失败：' + (j.message || j.error || '未知错误');
+  }
+}
+async function clearPromptHookTraces() {
+  await post('/api/prompt-hooks/clear', {});
+  toast('已清空提示词钩子记录');
+  await loadPromptHooks();
 }
 
 /* ============================================================

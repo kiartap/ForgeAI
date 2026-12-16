@@ -96,7 +96,7 @@ await p.registerPromptHook(
 );
 ```
 
-钩子返回值：`{'prompt': '完整替换文本'}`、`{'prepend': '前缀'}`、`{'append': '后缀'}`（可同时给出 prepend + append）或纯字符串（完整替换）。返回非法内容 / 抛错 / 超时只跳过该钩子，不影响任务；插件被禁用、卸载或权限被收回后钩子自动失效。`GET /api/prompt-hooks` 可查看当前钩子列表。
+钩子返回值：`{'prompt': '完整替换文本'}`、`{'prepend': '前缀'}`、`{'append': '后缀'}`（可同时给出 prepend + append）或纯字符串（完整替换）。返回非法内容 / 抛错 / 超时只跳过该钩子，不影响任务；插件被禁用、卸载或权限被收回后钩子自动失效。`GET /api/prompt-hooks` 可查看当前钩子列表与最近 50 条执行轨迹（阶段、插件/钩子名、优先级、动作、是否改写、前后长度、结果预览、错误或跳过原因）；`POST /api/prompt-hooks/preview`（`{stage, prompt, context?}`）可在不运行任务的情况下预览钩子效果；`POST /api/prompt-hooks/clear` 清空轨迹。网页控制台与桌面端 Agent 面板都提供钩子与最近改写记录的调试展示。
 
 ## 用 SDK 写插件
 

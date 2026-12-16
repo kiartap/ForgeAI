@@ -16,6 +16,7 @@ import 'dart:convert';
 import '../agents/agent.dart';
 import '../bus/message_bus.dart';
 import '../models/model_client.dart';
+import '../models/model_config.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import 'prompt_hooks.dart';
@@ -30,7 +31,8 @@ class SubAgent extends Agent {
   final List<ToolExecutor> tools;
 
   /// 代码编写工具（可选）：模型生成的文件内容经它落盘。
-  final CodeTool? codeTool;
+  /// 工作区切换时可由宿主通过 [rebindCodeTool] 重新绑定。
+  CodeTool? codeTool;
 
   /// 模型未显式指定文件时的默认目标路径。
   final String? targetPath;
@@ -58,7 +60,7 @@ class SubAgent extends Agent {
   /// 该子 Agent 最近一次生成的总结。
   String selfSummary;
 
-  bool _summaryDirty = false;
+  bool _summaryDirty;
 
   /// 子 Agent 自己的对话上下文（跨任务累积，可被新子 Agent 继承）。
   List<ChatMessage> contextHistory;
@@ -83,7 +85,9 @@ class SubAgent extends Agent {
     this.inheritedSummary = '',
     List<ChatMessage>? contextHistory,
     this.selfSummary = '',
-  })  : contextHistory =
+    bool summaryDirty = false,
+  })  : _summaryDirty = summaryDirty,
+        contextHistory =
             List<ChatMessage>.of(contextHistory ?? const <ChatMessage>[]),
         super(
           id: id,
@@ -95,6 +99,113 @@ class SubAgent extends Agent {
 
   /// 允许继承模式：none / full / summary。
   static const Set<String> inheritModes = <String>{'none', 'full', 'summary'};
+
+  bool get summaryDirty => _summaryDirty;
+
+  /// 工作区切换后重新绑定代码工具，避免继续写入旧项目目录。
+  void rebindCodeTool(CodeTool? tool) {
+    codeTool = tool;
+  }
+
+  /// 复制当前上下文/记忆/继承关系，仅修改职责描述或额外提示词。
+  SubAgent copyWith({String? description, String? customPrompt}) => SubAgent(
+        id: id,
+        role: role,
+        description: description ?? this.description,
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: modelConfigId,
+        tools: tools,
+        codeTool: codeTool,
+        targetPath: targetPath,
+        toolRegistry: toolRegistry,
+        maxToolRounds: maxToolRounds,
+        promptHooks: promptHooks,
+        customPrompt: customPrompt ?? this.customPrompt,
+        inheritFrom: inheritFrom,
+        inheritMode: inheritMode,
+        inheritedSummary: inheritedSummary,
+        contextHistory: contextHistory,
+        selfSummary: selfSummary,
+        summaryDirty: _summaryDirty,
+      );
+
+  /// 持久化格式：包含定义、继承信息、总结与（可选的）完整上下文。
+  Map<String, dynamic> toStorageJson({bool includeContext = true}) =>
+      <String, dynamic>{
+        'id': id,
+        'role': role,
+        'description': description,
+        'model_config_id': modelConfigId,
+        'custom_prompt': customPrompt,
+        'inherit_from': inheritFrom,
+        'inherit_mode': inheritMode,
+        'inherited_summary': inheritedSummary,
+        'self_summary': selfSummary,
+        'summary_dirty': _summaryDirty,
+        if (includeContext)
+          'context_history':
+              contextHistory.map((ChatMessage m) => m.toJson()).toList(),
+      };
+
+  /// 从持久化 JSON 恢复子 Agent；非法数据返回 null。
+  static SubAgent? fromStorageJson(
+    Map<String, dynamic> json, {
+    required MessageBus bus,
+    required ModelManager models,
+    required Logger logger,
+    CodeTool? codeTool,
+    String? targetPath,
+    AgentToolRegistry? toolRegistry,
+    PromptHookRegistry? promptHooks,
+  }) {
+    final String id = (json['id'] ?? '').toString().trim();
+    final String role = (json['role'] ?? '').toString().trim();
+    final String description = (json['description'] ?? '').toString().trim();
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(id) ||
+        role.isEmpty ||
+        description.isEmpty) {
+      return null;
+    }
+    final String rawMode = (json['inherit_mode'] ?? 'none').toString().trim();
+    final String mode = inheritModes.contains(rawMode) ? rawMode : 'none';
+    final Object? rawHistory = json['context_history'];
+    final List<ChatMessage> history = <ChatMessage>[];
+    if (rawHistory is List) {
+      for (final Object? e in rawHistory) {
+        if (e is! Map) continue;
+        try {
+          history.add(ChatMessage.fromJson(Map<dynamic, dynamic>.from(e)));
+        } catch (_) {
+          continue;
+        }
+      }
+    }
+    final String? rawFrom = (json['inherit_from'] as Object?)?.toString().trim();
+    final String? modelId = (json['model_config_id'] as Object?)?.toString();
+    return SubAgent(
+      id: id,
+      role: role,
+      description: description,
+      bus: bus,
+      models: models,
+      logger: logger,
+      modelConfigId:
+          (modelId == null || modelId.trim().isEmpty) ? null : modelId.trim(),
+      codeTool: codeTool,
+      targetPath: targetPath,
+      toolRegistry: toolRegistry,
+      promptHooks: promptHooks,
+      customPrompt: (json['custom_prompt'] ?? '').toString(),
+      inheritFrom: (rawFrom == null || rawFrom.isEmpty) ? null : rawFrom,
+      inheritMode: mode,
+      inheritedSummary: (json['inherited_summary'] ?? '').toString(),
+      contextHistory: trimMessages(history, maxTokens: 60000),
+      selfSummary: (json['self_summary'] ?? '').toString(),
+      summaryDirty: json['summary_dirty'] == true,
+    );
+  }
 
   /// 继承旧子 Agent 的上下文或总结。[mode] 为 full / summary；需调用方先确保
   /// parent.selfSummary 已生成（[ensureSummary]）。
@@ -191,7 +302,12 @@ class SubAgent extends Agent {
   }
 
   void _recordToolHistory(List<ChatMessage> history) {
-    contextHistory = _trimMessages(history);
+    final ModelConfig? cfg =
+        modelConfigId == null ? null : models.get(modelConfigId!);
+    final int window = cfg?.contextWindow ?? 128000;
+    final int reserve = (cfg?.maxTokens ?? 4096) + 4000;
+    final int budget = (window - reserve) < 2000 ? 2000 : window - reserve;
+    contextHistory = trimMessages(history, maxTokens: budget);
     _summaryDirty = true;
     // 立即提供一份本地摘要，模型总结按需刷新（ensureSummary）。
     final String quick = _fallbackSummary();
@@ -207,29 +323,73 @@ class SubAgent extends Agent {
     _recordToolHistory(h);
   }
 
-  static List<ChatMessage> _trimMessages(List<ChatMessage> raw) {
+  /// 粗略 token 估算：ASCII 约 4 字符/token，非 ASCII（中文等）约 1.5 字符/token。
+  static int estimateTokens(String text) {
+    if (text.isEmpty) return 0;
+    int ascii = 0;
+    int other = 0;
+    for (final int r in text.runes) {
+      if (r < 128) {
+        ascii++;
+      } else {
+        other++;
+      }
+    }
+    return ((ascii + 3) ~/ 4) + ((other * 2 + 2) ~/ 3);
+  }
+
+  static int _messageTokens(ChatMessage m) {
+    int total = 6 + estimateTokens(m.content);
+    final List<ToolCall>? calls = m.toolCalls;
+    if (calls != null) {
+      for (final ToolCall c in calls) {
+        total += 8 + estimateTokens(c.name) + estimateTokens(jsonEncode(c.arguments));
+      }
+    }
+    return total;
+  }
+
+  static int _messagesTokens(List<ChatMessage> messages) {
+    int total = 0;
+    for (final ChatMessage m in messages) {
+      total += _messageTokens(m);
+    }
+    return total;
+  }
+
+  /// 按 token 预算裁剪上下文：
+  ///  - 只从 user 边界整轮丢弃，保证 assistant tool_calls 与 tool 结果成对；
+  ///  - 单轮仍超预算时，优先截短非 user 的超长工具结果，保留任务目标。
+  static List<ChatMessage> trimMessages(List<ChatMessage> raw,
+      {required int maxTokens}) {
     if (raw.isEmpty) return <ChatMessage>[];
-    int start = raw.length > 80 ? raw.length - 80 : 0;
-    // 只从 user 消息处截断，保证 assistant tool_calls 与 tool 结果成对。
-    while (start < raw.length && raw[start].role != 'user') {
-      start++;
-    }
-    if (start >= raw.length) start = 0;
-    List<ChatMessage> out = raw.sublist(start);
-    int chars = 0;
-    for (final ChatMessage m in out) {
-      chars += m.content.length;
-    }
-    while (chars > 160000 && out.length > 1) {
-      int next = 1;
-      while (next < out.length && out[next].role != 'user') {
-        next++;
+    final int budget = maxTokens < 512 ? 512 : maxTokens;
+    int firstUser = raw.indexWhere((ChatMessage m) => m.role == 'user');
+    List<ChatMessage> out =
+        firstUser > 0 ? raw.sublist(firstUser) : List<ChatMessage>.of(raw);
+    while (out.length > 1 && _messagesTokens(out) > budget) {
+      int next = -1;
+      for (int i = 1; i < out.length; i++) {
+        if (out[i].role == 'user') {
+          next = i;
+          break;
+        }
       }
-      if (next >= out.length) break;
-      for (int i = 0; i < next; i++) {
-        chars -= out[i].content.length;
-      }
+      if (next < 0) break;
       out = out.sublist(next);
+    }
+    if (_messagesTokens(out) > budget) {
+      for (int i = 0; i < out.length; i++) {
+        if (_messagesTokens(out) <= budget) break;
+        final ChatMessage m = out[i];
+        if (m.role == 'user' || m.content.length <= 600) continue;
+        String c = m.content;
+        while (c.length > 600 && _messagesTokens(out) > budget) {
+          c = c.substring(0, c.length ~/ 2);
+          out[i] = ChatMessage(m.role, '${c}…',
+              toolCalls: m.toolCalls, toolCallId: m.toolCallId);
+        }
+      }
     }
     return List<ChatMessage>.of(out);
   }

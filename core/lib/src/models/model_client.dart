@@ -55,6 +55,27 @@ class ChatMessage {
   factory ChatMessage.toolResult(String callId, String content) =>
       ChatMessage('tool', content, toolCallId: callId);
 
+  /// 从存储 / API JSON 恢复消息（兼容 OpenAI 的 tool_calls 结构）。
+  factory ChatMessage.fromJson(Map<dynamic, dynamic> json) {
+    final Object? rawCalls = json['tool_calls'];
+    List<ToolCall>? calls;
+    if (rawCalls is List) {
+      final List<ToolCall> parsed = rawCalls
+          .whereType<Map>()
+          .map((Map e) => ToolCall.fromJson(Map<dynamic, dynamic>.from(e)))
+          .where((ToolCall t) => t.name.isNotEmpty)
+          .toList(growable: false);
+      if (parsed.isNotEmpty) calls = parsed;
+    }
+    final Object? rawId = json['tool_call_id'];
+    return ChatMessage(
+      (json['role'] ?? 'user').toString(),
+      (json['content'] ?? '').toString(),
+      toolCalls: calls,
+      toolCallId: rawId == null ? null : rawId.toString(),
+    );
+  }
+
   Map<String, dynamic> toJson() {
     final Map<String, dynamic> m = <String, dynamic>{
       'role': role,

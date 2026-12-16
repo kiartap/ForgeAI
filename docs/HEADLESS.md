@@ -61,7 +61,17 @@ dart bin/serve.dart --status
 - `POST /api/cancel`：取消当前队列中全部任务（中止进行中的模型请求/命令）。
 - `GET /api/files/*`、`POST /api/files/*`：列表/读取/写入/新建/重命名/删除/搜索/差异/历史/撤销/回退。
 - `GET/POST /api/models`、`POST /api/models/test`：模型配置（Key 加密存储）与连接测试；配置持久化到数据目录 `models.json`。
-- `GET/POST /api/agents`：子 Agent 列表与角色分配覆盖。
+- `GET /api/agents`：子 Agent 列表（含继承来源/模式、记忆条数、总结、`builtin`）与角色分配覆盖。
+- `POST /api/agents`：支持三类动作：
+  - `{"action":"create","id":"sub-api","role":"code","description":"...","custom_prompt":"...","inherit_mode":"none|summary|full","inherit_from":"sub-code"}` 新建动态子 Agent；
+  - `{"action":"update","id":"sub-api","description":"...","custom_prompt":"..."}` 编辑现有子 Agent（保留上下文与总结）；
+  - `{"action":"delete","id":"sub-api"}` 删除动态子 Agent（至少保留一个）；
+  - 兼容旧的角色分配：`{"role":"code","agent_id":"sub-api"}`。
+- `GET /api/prompt-hooks`：当前插件提示词钩子（阶段/优先级）与最近 50 条执行轨迹。
+- `POST /api/prompt-hooks/preview`：`{stage, prompt, context?}` 在不执行任务的情况下应用钩子，返回原始/改写结果与轨迹。
+- `POST /api/prompt-hooks/clear`：清空钩子调试轨迹。
+- 动态子 Agent 持久化到数据目录 `agents.json`（定义、继承关系、总结；默认含完整上下文，设置 `FORGEAI_PERSIST_AGENT_CONTEXT=0` 可关闭）；重启后自动恢复。
+- 模型配置 `POST /api/models` 支持可选 `context_window`（默认 128000），用于裁剪子 Agent 继承上下文。
 - `/api/plugins*`、`/api/tools`：插件安装/授权/加载/禁用/卸载与已注册工具（内置 + 插件）。
 
 ## 安全默认

@@ -92,6 +92,16 @@ class WebServer {
   /// 可选的网页资源目录（--web-root）。
   String? webRoot;
 
+  /// 数据目录（由 serve.dart 注入）：动态子 Agent 持久化到 agents.json。
+  String? dataDir;
+
+  /// 是否持久化完整对话上下文（关闭时只保存 Agent 定义、继承关系与总结）。
+  bool persistAgentContext = true;
+
+  /// 动态创建/恢复的子 Agent id 集合（只持久化这些，不含内置角色 Agent）。
+  final Set<String> _dynamicAgentIds = <String>{};
+  bool _agentsLoaded = false;
+
   /// 异步需求任务：job id -> 状态。保留最近 50 个。
   final Map<String, _RequirementJob> _jobs = <String, _RequirementJob>{};
   String? _activeJobId;
@@ -118,6 +128,7 @@ class WebServer {
     this.master,
     PermissionPolicy? filePolicy,
     this.onModelsChanged,
+    this.dataDir,
   }) : pluginManager = pluginManager ?? PluginManager() {
     // 工具注册中心：callTool 延迟引用 pluginRunner（构造时尚未赋值，运行时才调用）。
     toolRegistry = AgentToolRegistry(
@@ -187,6 +198,76 @@ class WebServer {
             policy: filePolicy,
             logger: logger,
           ));
+
+  File? _agentsFile() {
+    final String? dir = dataDir;
+    if (dir == null || dir.trim().isEmpty) return null;
+    return File('$dir${Platform.pathSeparator}agents.json');
+  }
+
+  /// 从数据目录恢复动态子 Agent（无头服务重启不丢）。
+  Future<void> loadPersistedAgents() async {
+    if (_agentsLoaded || master == null) return;
+    _agentsLoaded = true;
+    final File? f = _agentsFile();
+    if (f == null || !f.existsSync()) return;
+    try {
+      final Object? decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final Object? list = decoded['agents'];
+      if (list is! List) return;
+      for (final Object? raw in list) {
+        if (raw is! Map) continue;
+        final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+        final String id = (m['id'] ?? '').toString().trim();
+        if (id.isEmpty || master!.subAgents.any((SubAgent a) => a.id == id)) {
+          continue;
+        }
+        final String role = (m['role'] ?? '').toString().trim();
+        final bool coding = role == 'code' || role == 'review';
+        final SubAgent? a = SubAgent.fromStorageJson(
+          m,
+          bus: bus,
+          models: models,
+          logger: logger,
+          codeTool: coding ? codeTool : null,
+          targetPath: coding ? 'generated_output.txt' : null,
+          toolRegistry: toolRegistry,
+          promptHooks: promptHooks,
+        );
+        if (a == null) continue;
+        master!.registerSubAgent(a);
+        _dynamicAgentIds.add(a.id);
+      }
+      logger.info('agent', '已恢复 ${_dynamicAgentIds.length} 个持久化子 Agent');
+    } catch (e) {
+      logger.warn('agent', '恢复持久化子 Agent 失败: ${Logger.redact(e.toString())}');
+    }
+  }
+
+  /// 保存动态子 Agent 定义/继承关系/总结/可选上下文到数据目录（原子写入）。
+  void _saveAgents() {
+    final MasterAgent? m = master;
+    final File? f = _agentsFile();
+    if (m == null || f == null) return;
+    try {
+      final List<Map<String, dynamic>> agents = m.subAgents
+          .where((SubAgent a) => _dynamicAgentIds.contains(a.id))
+          .map((SubAgent a) =>
+              a.toStorageJson(includeContext: persistAgentContext))
+          .toList(growable: false);
+      if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
+      final File tmp = File('${f.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'version': 1,
+        'include_context': persistAgentContext,
+        'agents': agents,
+      }));
+      tmp.renameSync(f.path);
+    } catch (e) {
+      logger.warn('agent', '保存动态子 Agent 失败: ${Logger.redact(e.toString())}');
+    }
+  }
 
   bool get isRunning => _server != null;
 
@@ -440,6 +521,9 @@ class WebServer {
           'assignments': master?.roleAssignments ?? <String, String>{},
           'hook_stages': PromptHookRegistry.allowedStages.toList(growable: false),
           'prompt_hooks': promptHooks.toJsonList(),
+          'hook_traces': promptHooks.tracesToJson(limit: 10),
+          'persisted': _agentsFile() != null,
+          'persist_context': persistAgentContext,
         });
       } else if (path == '/api/agents' && method == 'POST') {
         await _switchAgent(req, res);
@@ -447,7 +531,13 @@ class WebServer {
         _json(res, <String, dynamic>{
           'hooks': promptHooks.toJsonList(),
           'stages': PromptHookRegistry.allowedStages.toList(growable: false),
+          'traces': promptHooks.tracesToJson(limit: 50),
         });
+      } else if (path == '/api/prompt-hooks/preview' && method == 'POST') {
+        await _previewPromptHooks(req, res);
+      } else if (path == '/api/prompt-hooks/clear' && method == 'POST') {
+        promptHooks.clearTraces();
+        _json(res, <String, dynamic>{'ok': true});
       } else if (path == '/api/token' && method == 'POST') {
         final String newToken = await auth.regenerateToken();
         _json(res, <String, dynamic>{
@@ -784,6 +874,7 @@ class WebServer {
       maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 4096,
       timeout: Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (data['max_retries'] as num?)?.toInt() ?? 2,
+      contextWindow: (data['context_window'] as num?)?.toInt() ?? 128000,
     );
     models.register(cfg);
     _applyModelsToAgents();
@@ -1108,6 +1199,8 @@ class WebServer {
     } finally {
       job.finishedAt = DateTime.now();
       if (_activeJobId == job.id) _activeJobId = null;
+      // 任务结束后保存动态子 Agent 的最新上下文与总结。
+      _saveAgents();
     }
   }
 
@@ -1145,6 +1238,10 @@ class WebServer {
         return;
       }
       final bool removed = master!.removeSubAgent(id);
+      if (removed) {
+        _dynamicAgentIds.remove(id);
+        _saveAgents();
+      }
       _json(res, <String, dynamic>{'ok': removed, 'removed': removed});
       return;
     }
@@ -1158,28 +1255,20 @@ class WebServer {
         _json(res, <String, dynamic>{'ok': false, 'error': 'not_found', 'message': 'Agent 不存在'});
         return;
       }
-      final String custom = (data['custom_prompt'] as String?) ?? '';
-      // customPrompt 为 final；通过在运行时替换为新实例并保留上下文/继承关系实现修改。
-      final SubAgent next = SubAgent(
-        id: agent.id,
-        role: agent.role,
-        description: (data['description'] as String?)?.trim().isNotEmpty == true
-            ? (data['description'] as String).trim()
-            : agent.description,
-        bus: bus,
-        models: models,
-        logger: logger,
-        modelConfigId: agent.modelConfigId,
-        codeTool: (agent.role == 'code' || agent.role == 'review') ? codeTool : null,
-        targetPath: (agent.role == 'code' || agent.role == 'review') ? 'generated_output.txt' : null,
-        customPrompt: custom,
-        inheritFrom: agent.inheritFrom,
-        inheritMode: agent.inheritMode,
-        inheritedSummary: agent.inheritedSummary,
-        contextHistory: agent.contextHistory,
-        selfSummary: agent.selfSummary,
+      final String nextDesc = (data['description'] as String?)?.trim() ?? '';
+      if (nextDesc.isEmpty && data['description'] != null) {
+        res.statusCode = 400;
+        _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '职责描述不能为空'});
+        return;
+      }
+      final SubAgent next = agent.copyWith(
+        description: nextDesc.isNotEmpty ? nextDesc : null,
+        customPrompt: data.containsKey('custom_prompt')
+            ? ((data['custom_prompt'] as String?) ?? '')
+            : agent.customPrompt,
       );
       master!.registerSubAgent(next);
+      _saveAgents();
       _json(res, <String, dynamic>{'ok': true, 'agent': next.toJson()});
       return;
     }
@@ -1253,6 +1342,8 @@ class WebServer {
       );
       if (parent != null) child.inheritFromParent(parent, mode: inheritMode);
       master!.registerSubAgent(child);
+      _dynamicAgentIds.add(id);
+      _saveAgents();
       logger.info('agent', 'created sub agent $id role=$role inherit=$inheritMode from=${parent?.id}');
       _json(res, <String, dynamic>{'ok': true, 'agent': child.toJson()});
       return;
@@ -1268,6 +1359,43 @@ class WebServer {
 
     res.statusCode = 400;
     _json(res, <String, dynamic>{'ok': false, 'error': 'invalid_argument', 'message': '未知的 Agent 操作'});
+  }
+
+  Future<void> _previewPromptHooks(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = await _readBody(req);
+    final String stage = ((data['stage'] as String?) ?? 'system').trim();
+    if (stage == '*' || !PromptHookRegistry.allowedStages.contains(stage)) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{
+        'ok': false,
+        'error': 'invalid_argument',
+        'message': 'stage 仅支持 system / user / plan / summary',
+      });
+      return;
+    }
+    final String promptRaw = (data['prompt'] as String?) ?? '';
+    final String original =
+        promptRaw.trim().isEmpty ? 'ForgeAI prompt hook preview' : promptRaw;
+    Map<String, dynamic> context = <String, dynamic>{
+      'agent_id': 'preview',
+      'preview': true,
+    };
+    if (data['context'] is Map) {
+      context = <String, dynamic>{
+        ...context,
+        ...Map<String, dynamic>.from(data['context'] as Map),
+      };
+    }
+    final String result = await promptHooks.apply(stage, original, context: context);
+    _json(res, <String, dynamic>{
+      'ok': true,
+      'stage': stage,
+      'original': original,
+      'result': result,
+      'changed': result != original,
+      'hooks': promptHooks.toJsonList(),
+      'traces': promptHooks.tracesToJson(limit: 10),
+    });
   }
 
   void _json(HttpResponse res, Object data) {

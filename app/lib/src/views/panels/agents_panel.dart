@@ -28,10 +28,32 @@ class AgentsPanel extends StatelessWidget {
             const Expanded(child: _SecTitle('Agent 列表')),
             _SmallBtn(
               label: '新建子 Agent',
-              onTap: () => _showCreateAgentDialog(context, state),
+              onTap: () => _showAgentDialog(context, state),
             ),
           ],
         ),
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                value: state.persistAgentContext,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: (bool? v) =>
+                    state.setPersistAgentContext(v ?? true),
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Expanded(
+              child: Text(
+                '保存完整上下文（重启后恢复；关闭只保存定义与总结）',
+                style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
         ...agents.map((core.SubAgent a) {
           final String? assigned = state.master.roleAssignments[a.role];
           final bool builtin = a.id == 'sub-${a.role}';
@@ -107,6 +129,16 @@ class AgentsPanel extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (!builtin)
+                  IconButton(
+                    tooltip: '编辑子 Agent',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    icon: const Icon(Icons.edit_outlined,
+                        size: 15, color: AppColors.ink4),
+                    onPressed: () =>
+                        _showAgentDialog(context, state, existing: a),
+                  ),
                 if (!builtin)
                   IconButton(
                     tooltip: '删除子 Agent',
@@ -193,20 +225,130 @@ class AgentsPanel extends StatelessWidget {
             }).toList(growable: false),
           ),
         ),
+        const SizedBox(height: 14),
+        Row(
+          children: <Widget>[
+            const Expanded(child: _SecTitle('提示词钩子（调试）')),
+            TextButton(
+              onPressed: state.clearHookTraces,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('清空记录',
+                  style: TextStyle(fontSize: 10.5, color: AppColors.ink3)),
+            ),
+          ],
+        ),
+        _HooksDebugCard(state: state),
       ],
     );
   }
 }
 
-Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async {
-  final TextEditingController idCtrl = TextEditingController();
-  final TextEditingController descCtrl = TextEditingController();
-  final TextEditingController promptCtrl = TextEditingController();
-  String role = 'code';
-  String inheritMode = 'none';
-  String? inheritFrom;
+class _HooksDebugCard extends StatelessWidget {
+  final AppState state;
+  const _HooksDebugCard({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Map<String, dynamic>> hooks = state.promptHooks.toJsonList();
+    final List<Map<String, dynamic>> traces =
+        state.promptHooks.tracesToJson(limit: 6);
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (hooks.isEmpty)
+            const Text(
+              '暂无插件提示词钩子。插件声明 prompt 权限并注册钩子后，会在此显示阶段、优先级与最近改写记录。',
+              style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
+            )
+          else
+            ...hooks.map((Map<String, dynamic> h) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '${h['plugin_id']} / ${h['name']} · 阶段 ${h['stage']} · 优先级 ${h['priority']}',
+                    style: const TextStyle(
+                        fontSize: 10.5, color: AppColors.ink2),
+                  ),
+                )),
+          const SizedBox(height: 8),
+          const Text(
+            '最近改写记录',
+            style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: AppColors.ink4),
+          ),
+          const SizedBox(height: 3),
+          if (traces.isEmpty)
+            const Text('暂无执行记录（运行任务或插件预览后显示）',
+                style: TextStyle(fontSize: 10, color: AppColors.ink4))
+          else
+            ...traces.map((Map<String, dynamic> t) {
+              final String err = (t['error'] ?? '').toString();
+              final String preview = (t['preview'] ?? '').toString();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 5),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '${t['stage']} · ${t['plugin_id']}/${t['hook']} · ${t['action']}'
+                      '${t['changed'] == true ? ' · 已改写' : ''}'
+                      '${t['before_len'] != null ? ' (${t['before_len']}→${t['after_len']})' : ''}'
+                      '${err.isNotEmpty ? ' · 错误: $err' : ''}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: err.isNotEmpty
+                            ? Colors.redAccent
+                            : AppColors.ink3,
+                      ),
+                    ),
+                    if (preview.isNotEmpty && t['changed'] == true)
+                      Text(
+                        preview,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 9.5, color: AppColors.ink4),
+                      ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _showAgentDialog(BuildContext context, AppState state,
+    {core.SubAgent? existing}) async {
+  final bool editing = existing != null;
+  final TextEditingController idCtrl =
+      TextEditingController(text: existing?.id ?? '');
+  final TextEditingController descCtrl =
+      TextEditingController(text: existing?.description ?? '');
+  final TextEditingController promptCtrl =
+      TextEditingController(text: existing?.customPrompt ?? '');
+  String role = existing?.role ?? 'code';
+  String inheritMode = existing?.inheritMode ?? 'none';
+  String? inheritFrom = existing?.inheritFrom;
   String? error;
   final List<core.SubAgent> parents = state.subAgents;
+  if (editing && inheritFrom != null && !parents.any((core.SubAgent a) => a.id == inheritFrom)) {
+    inheritFrom = null;
+    inheritMode = 'none';
+  }
   const List<String> roles = <String>[
     'code',
     'review',
@@ -220,7 +362,8 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
     context: context,
     builder: (BuildContext ctx) => StatefulBuilder(
       builder: (BuildContext ctx, StateSetter setSt) => AlertDialog(
-        title: const Text('新建子 Agent', style: TextStyle(fontSize: 16)),
+        title: Text(editing ? '编辑子 Agent' : '新建子 Agent',
+            style: const TextStyle(fontSize: 16)),
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(
@@ -233,6 +376,7 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                 const SizedBox(height: 4),
                 TextField(
                   controller: idCtrl,
+                  enabled: !editing,
                   decoration: const InputDecoration(
                     hintText: '字母、数字、_、-',
                     isDense: true,
@@ -257,7 +401,9 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                           .map((String r) => DropdownMenuItem<String>(
                               value: r, child: Text(r)))
                           .toList(growable: false),
-                      onChanged: (String? v) => setSt(() => role = v ?? 'code'),
+                      onChanged: editing
+                          ? null
+                          : (String? v) => setSt(() => role = v ?? 'code'),
                     ),
                   ),
                 ),
@@ -286,6 +432,7 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                     border: OutlineInputBorder(),
                   ),
                 ),
+                if (!editing) ...<Widget>[
                 const SizedBox(height: 12),
                 const Text('继承旧子 Agent 的上下文/总结',
                     style: TextStyle(fontSize: 11.5, color: AppColors.ink3)),
@@ -359,6 +506,7 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                   '完整上下文：复制旧子 Agent 的全部对话/工具记忆；仅继承总结：只带旧子 Agent 的压缩总结，上下文更省。',
                   style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
                 ),
+                ],
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -382,14 +530,20 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                       busy = true;
                       error = null;
                     });
-                    final String? err = await state.createSubAgent(
-                      id: idCtrl.text,
-                      role: role,
-                      description: descCtrl.text,
-                      inheritMode: inheritMode,
-                      inheritFrom: inheritFrom,
-                      customPrompt: promptCtrl.text,
-                    );
+                    final String? err = editing
+                        ? await state.updateSubAgent(
+                            id: existing.id,
+                            description: descCtrl.text,
+                            customPrompt: promptCtrl.text,
+                          )
+                        : await state.createSubAgent(
+                            id: idCtrl.text,
+                            role: role,
+                            description: descCtrl.text,
+                            inheritMode: inheritMode,
+                            inheritFrom: inheritFrom,
+                            customPrompt: promptCtrl.text,
+                          );
                     if (!ctx.mounted) return;
                     if (err == null) {
                       Navigator.of(ctx).pop();
@@ -400,7 +554,7 @@ Future<void> _showCreateAgentDialog(BuildContext context, AppState state) async 
                       });
                     }
                   },
-            child: Text(busy ? '创建中…' : '创建'),
+            child: Text(busy ? '保存中…' : (editing ? '保存' : '创建')),
           ),
         ],
       ),

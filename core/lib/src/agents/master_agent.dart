@@ -34,6 +34,15 @@ class Plan {
       };
 }
 
+/// 计划校验结果：规范化后的计划 + 发现的问题（用于让模型重试）。
+class PlanValidationResult {
+  final Plan plan;
+  final List<String> issues;
+  const PlanValidationResult(this.plan, this.issues);
+
+  bool get ok => issues.isEmpty;
+}
+
 class PlanItem {
   final String title;
   final String description;
@@ -159,43 +168,183 @@ class MasterAgent extends Agent {
     }
   }
 
+  static const List<String> allowedRoles = <String>[
+    'code',
+    'review',
+    'search',
+    'terminal',
+    'build',
+    'test',
+  ];
+
+  static const int maxPlanTasks = 30;
+
   /// 从模型输出中解析计划 JSON。容错：无法解析时退化为单个 code 任务。
   Plan parsePlan(String raw) {
+    return validatePlanText(raw).plan;
+  }
+
+  /// 解析并校验/修复计划：
+  ///  - 每个任务必须有标题与自包含描述；
+  ///  - role 只能是指定集合，非法值归一为 code；
+  ///  - depends_on 只保留合法索引、去重、自依赖与环依赖会被移除；
+  ///  - [validateAgents] 为 true 时未知 agent_id 会被清除（由宿主按 role 分配）；
+  ///  - 任务数量上限 [maxPlanTasks]，空计划退化为单个 code 任务。
+  PlanValidationResult validatePlanText(
+    String raw, {
+    String? fallbackRequirement,
+    bool validateAgents = false,
+  }) {
+    final List<String> issues = <String>[];
+    List<PlanItem> parsed = <PlanItem>[];
+    final String fallbackDesc =
+        (fallbackRequirement ?? raw).trim().isEmpty ? '实现需求' : (fallbackRequirement ?? raw).trim();
     try {
       final int start = raw.indexOf('{');
       final int end = raw.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        final String jsonText = raw.substring(start, end + 1);
-        final Map<String, dynamic> obj = jsonDecode(jsonText) as Map<String, dynamic>;
-        final List<dynamic> arr = (obj['tasks'] as List<dynamic>?) ?? <dynamic>[];
-        final List<PlanItem> items = <PlanItem>[];
-        for (final dynamic e in arr) {
-          if (e is! Map) continue;
-          final List<int> deps = ((e['depends_on'] as List<dynamic>?) ?? <dynamic>[])
-              .map((dynamic d) => (d as num).toInt())
-              .toList();
-          final String? agentId = e['agent_id']?.toString().trim();
-          items.add(PlanItem(
-            title: e['title']?.toString() ?? 'task',
-            description: e['description']?.toString() ?? '',
-            role: e['role']?.toString() ?? 'code',
-            agentId: (agentId == null || agentId.isEmpty) ? null : agentId,
-            dependsOn: deps,
-          ));
+      if (start < 0 || end <= start) {
+        issues.add('回复不是合法 JSON 计划');
+      } else {
+        final Object? decoded = jsonDecode(raw.substring(start, end + 1));
+        if (decoded is! Map) {
+          issues.add('计划顶层必须是 JSON 对象');
+        } else {
+          final Object? arr = decoded['tasks'];
+          if (arr is! List || arr.isEmpty) {
+            issues.add('计划缺少非空 tasks 数组');
+          } else {
+            for (final Object? e in arr) {
+              if (e is! Map) {
+                issues.add('tasks 中存在非对象项');
+                continue;
+              }
+              final List<int> deps = <int>[];
+              final Object? rawDeps = e['depends_on'];
+              if (rawDeps is List) {
+                for (final Object? d in rawDeps) {
+                  if (d is num) {
+                    deps.add(d.toInt());
+                  } else {
+                    issues.add('depends_on 含非数字项');
+                  }
+                }
+              } else if (rawDeps != null) {
+                issues.add('depends_on 必须是数组');
+              }
+              final String? agentId = e['agent_id']?.toString().trim();
+              parsed.add(PlanItem(
+                title: (e['title'] ?? '').toString().trim(),
+                description: (e['description'] ?? '').toString().trim(),
+                role: (e['role'] ?? 'code').toString().trim(),
+                agentId:
+                    (agentId == null || agentId.isEmpty) ? null : agentId,
+                dependsOn: deps,
+              ));
+            }
+          }
         }
-        if (items.isNotEmpty) return Plan(items);
       }
     } catch (_) {
-      // 退化到默认计划
+      issues.add('计划 JSON 解析失败');
     }
-    return Plan(<PlanItem>[
-      PlanItem(title: '实现需求', description: raw, role: 'code'),
-    ]);
+
+    if (parsed.length > maxPlanTasks) {
+      issues.add('任务数量超过 $maxPlanTasks 个，已截断');
+      parsed = parsed.sublist(0, maxPlanTasks);
+    }
+    final int n = parsed.length;
+    if (n == 0) {
+      issues.add('已退化为单个 code 任务');
+      return PlanValidationResult(
+        Plan(<PlanItem>[
+          PlanItem(title: '实现需求', description: fallbackDesc, role: 'code'),
+        ]),
+        issues,
+      );
+    }
+
+    final List<String> titles = <String>[];
+    final List<String> descriptions = <String>[];
+    final List<String> roles = <String>[];
+    final List<String?> agentIds = <String?>[];
+    final List<List<int>> rawDeps = <List<int>>[];
+    for (int i = 0; i < n; i++) {
+      final PlanItem item = parsed[i];
+      String title = item.title.isEmpty ? '任务 ${i + 1}' : item.title;
+      if (item.title.isEmpty) issues.add('任务 $i 缺少 title');
+      String desc = item.description.isEmpty ? title : item.description;
+      if (item.description.isEmpty) issues.add('任务 $i 缺少 description');
+      String role = item.role.trim();
+      if (!allowedRoles.contains(role)) {
+        issues.add('任务 $i 的 role "$role" 不合法，已改为 code');
+        role = 'code';
+      }
+      String? agentId = item.agentId;
+      if (agentId != null &&
+          validateAgents &&
+          _subAgents.isNotEmpty &&
+          !_subAgents.containsKey(agentId)) {
+        issues.add('任务 $i 指定的 agent_id "$agentId" 不存在，已清除');
+        agentId = null;
+      }
+      final List<int> cleaned = <int>[];
+      for (final int d in item.dependsOn) {
+        if (d < 0 || d >= n) {
+          issues.add('任务 $i 依赖索引 $d 越界，已移除');
+          continue;
+        }
+        if (cleaned.contains(d)) continue;
+        cleaned.add(d);
+      }
+      titles.add(title);
+      descriptions.add(desc);
+      roles.add(role);
+      agentIds.add(agentId);
+      rawDeps.add(cleaned);
+    }
+
+    // 依赖顺序清理：先到先得，若新增边会形成环则移除该依赖并记录问题。
+    final List<List<int>> deps = List<List<int>>.generate(n, (_) => <int>[]);
+    bool reaches(int from, int target) {
+      final List<int> stack = <int>[from];
+      final Set<int> seen = <int>{};
+      while (stack.isNotEmpty) {
+        final int cur = stack.removeLast();
+        if (cur == target) return true;
+        if (!seen.add(cur)) continue;
+        stack.addAll(deps[cur]);
+      }
+      return false;
+    }
+
+    for (int i = 0; i < n; i++) {
+      for (final int d in rawDeps[i]) {
+        if (d == i || reaches(d, i)) {
+          issues.add('任务 $i 的依赖 $d 形成环/自依赖，已移除');
+          continue;
+        }
+        deps[i].add(d);
+      }
+    }
+
+    final List<PlanItem> normalized = <PlanItem>[];
+    for (int i = 0; i < n; i++) {
+      normalized.add(PlanItem(
+        title: titles[i],
+        description: descriptions[i],
+        role: roles[i],
+        agentId: agentIds[i],
+        dependsOn: deps[i],
+      ));
+    }
+    return PlanValidationResult(Plan(normalized), issues);
   }
 
-  /// 生成计划：优先调用主控模型，失败则用需求文本退化解析。
+  /// 生成计划：优先调用主控模型；计划不合法时带问题反馈重试一次；
+  /// 仍失败则退化为单个 code 任务。
   Future<Plan> makePlan(String requirement) async {
-    String raw = requirement;
+    PlanValidationResult result =
+        validatePlanText(requirement, fallbackRequirement: requirement);
     final String? cid = modelConfigId;
     if (cid != null && models.has(cid)) {
       final StringBuffer agentsInfo = StringBuffer();
@@ -219,26 +368,58 @@ class MasterAgent extends Agent {
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
-      String planPrompt = '请把以下需求拆成 JSON 计划：\n\n$requirement';
+      final String basePrompt = '请把以下需求拆成 JSON 计划：\n\n$requirement';
       if (promptHooks != null) {
         try {
           planSystem = await promptHooks!
               .apply('plan', planSystem, context: <String, dynamic>{'agent_id': id, 'kind': 'plan_system'});
-          planPrompt = await promptHooks!
-              .apply('plan', planPrompt, context: <String, dynamic>{'agent_id': id, 'kind': 'plan_user'});
+          // hook 在请求时对用户提示词统一处理，重试反馈在 hook 之后附加。
         } catch (_) {}
       }
-      try {
-        raw = await models.complete(
-          cid,
-          planPrompt,
-          systemPrompt: planSystem,
-        );
-      } catch (e) {
-        logger.warn(id, 'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
+      Future<PlanValidationResult?> requestPlan(String prompt) async {
+        try {
+          String planPrompt = prompt;
+          if (promptHooks != null) {
+            try {
+              planPrompt = await promptHooks!.apply('plan', planPrompt,
+                  context: <String, dynamic>{'agent_id': id, 'kind': 'plan_user'});
+            } catch (_) {}
+          }
+          final String raw =
+              await models.complete(cid, planPrompt, systemPrompt: planSystem);
+          return validatePlanText(
+            raw,
+            fallbackRequirement: requirement,
+            validateAgents: true,
+          );
+        } catch (e) {
+          logger.warn(id,
+              'makePlan 模型调用失败，使用需求原文: ${Logger.redact(e.toString())}');
+          return null;
+        }
+      }
+
+      final PlanValidationResult? first = await requestPlan(basePrompt);
+      if (first != null) {
+        result = first;
+        if (!first.ok) {
+          logger.warn(id,
+              '计划校验发现问题，反馈模型重试一次: ${first.issues.take(6).join('; ')}');
+          final String feedback = '上一次计划存在以下问题：\n- ${first.issues.take(10).join('\n- ')}\n'
+              '请重新输出完整、合法的 JSON 计划（只输出 JSON，不要解释）。';
+          final PlanValidationResult? second =
+              await requestPlan('$basePrompt\n\n$feedback');
+          if (second != null) {
+            result = second;
+            if (!second.ok) {
+              logger.warn(id,
+                  '计划重试后仍有问题，按已规范化计划执行: ${second.issues.take(6).join('; ')}');
+            }
+          }
+        }
       }
     }
-    final Plan plan = parsePlan(raw);
+    final Plan plan = result.plan;
 
     // 将计划写入任务队列，建立依赖。使用时间戳前缀保证多次提交的 id 唯一。
     final String prefix = 'task-${DateTime.now().microsecondsSinceEpoch}-';

@@ -12,6 +12,9 @@ class ModelConfig {
   final Duration timeout;
   final int maxRetries;
 
+  /// 模型上下文窗口（token），用于裁剪 Agent 继承上下文、避免超窗。
+  final int contextWindow;
+
   const ModelConfig({
     required this.id,
     required this.name,
@@ -22,6 +25,7 @@ class ModelConfig {
     this.maxTokens = 4096,
     this.timeout = const Duration(seconds: 60),
     this.maxRetries = 2,
+    this.contextWindow = 128000,
   });
 
   Map<String, dynamic> toJson({bool includeKeyRef = true}) => <String, dynamic>{
@@ -34,6 +38,7 @@ class ModelConfig {
         'max_tokens': maxTokens,
         'timeout_seconds': timeout.inSeconds,
         'max_retries': maxRetries,
+        'context_window': contextWindow,
       };
 
   factory ModelConfig.fromJson(Map<String, dynamic> json) => ModelConfig(
@@ -46,6 +51,7 @@ class ModelConfig {
         maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 4096,
         timeout: Duration(seconds: (json['timeout_seconds'] as num?)?.toInt() ?? 60),
         maxRetries: (json['max_retries'] as num?)?.toInt() ?? 2,
+        contextWindow: (json['context_window'] as num?)?.toInt() ?? 128000,
       );
 
   ModelConfig copyWith({
@@ -57,6 +63,7 @@ class ModelConfig {
     int? maxTokens,
     Duration? timeout,
     int? maxRetries,
+    int? contextWindow,
   }) =>
       ModelConfig(
         id: id,
@@ -68,5 +75,6 @@ class ModelConfig {
         maxTokens: maxTokens ?? this.maxTokens,
         timeout: timeout ?? this.timeout,
         maxRetries: maxRetries ?? this.maxRetries,
+        contextWindow: contextWindow ?? this.contextWindow,
       );
 }

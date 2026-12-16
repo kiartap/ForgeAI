@@ -79,7 +79,12 @@ Future<void> main(List<String> args) async {
     models: models,
     secrets: diskSecrets,
     onModelsChanged: () => models.saveToFile(modelsFile),
+    dataDir: dataDir.path,
   );
+  final String persistCtxEnv =
+      (Platform.environment['FORGEAI_PERSIST_AGENT_CONTEXT'] ?? '1').toLowerCase();
+  server.persistAgentContext =
+      persistCtxEnv != '0' && persistCtxEnv != 'false';
   // 网页资源目录：未显式指定时，优先使用可执行文件同级的 console.html
   // （便于发布单文件二进制），否则回退到常见仓库路径。
   String? webRoot = opt.webRoot;
@@ -183,6 +188,8 @@ Future<void> main(List<String> args) async {
       targetPath: coding ? 'generated_output.txt' : null,
     ));
   }
+  // 恢复上次持久化的动态子 Agent（定义、继承关系、总结/完整上下文）。
+  await server.loadPersistedAgents();
 
   await server.start();
   pidFile.writeAsStringSync('$pid');
