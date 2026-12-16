@@ -2,13 +2,17 @@ import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
 
-/// 底部输入区：圆角卡片 + 自动增高输入框 + 计划模式/模型标签 + 发送/停止按钮。
+/// DSH 风格输入卡片：28px 大圆角、发丝边框、轻阴影；
+/// 顶部多行输入，底部 + / 计划 / 模型 / 圆形发送按钮。
 class Composer extends StatefulWidget {
   final AppState state;
   final TextEditingController controller;
   final VoidCallback onSubmit;
   final ValueChanged<bool> onTogglePlan;
   final bool planMode;
+  final bool hero;
+  final VoidCallback? onOpenFiles;
+  final VoidCallback? onOpenModels;
 
   const Composer({
     super.key,
@@ -17,6 +21,9 @@ class Composer extends StatefulWidget {
     required this.onSubmit,
     required this.onTogglePlan,
     required this.planMode,
+    this.hero = false,
+    this.onOpenFiles,
+    this.onOpenModels,
   });
 
   @override
@@ -25,13 +32,12 @@ class Composer extends StatefulWidget {
 
 class _ComposerState extends State<Composer> {
   final FocusNode _focus = FocusNode();
-  bool _focused = false;
 
   @override
   void initState() {
     super.initState();
     _focus.addListener(() {
-      if (mounted) setState(() => _focused = _focus.hasFocus);
+      if (mounted) setState(() {});
     });
   }
 
@@ -48,39 +54,33 @@ class _ComposerState extends State<Composer> {
         cfg == null ? '未配置模型' : '${cfg.name} · ${cfg.modelId}';
     final bool busy = widget.state.busy;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(22, 8, 22, 12),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[Color(0x00FFFFFF), Color(0xFFFFFFFF)],
-          stops: <double>[0, 0.7],
-        ),
-      ),
+    return Padding(
+      padding: widget.hero
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(24, 0, 24, 10),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 860),
+          constraints: const BoxConstraints(maxWidth: 760),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+                duration: const Duration(milliseconds: 120),
+                padding: const EdgeInsets.only(top: 8),
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(28),
                   border: Border.all(
-                    color: _focused ? AppColors.accent : AppColors.lineStrong,
-                    width: _focused ? 1.4 : 1,
+                    color: _focus.hasFocus
+                        ? AppColors.ink4.withValues(alpha: 0.55)
+                        : AppColors.lineStrong,
+                    width: _focus.hasFocus ? 1 : 0.7,
                   ),
-                  boxShadow: <BoxShadow>[
+                  boxShadow: const <BoxShadow>[
                     BoxShadow(
-                      color: _focused
-                          ? const Color(0x1A2F54EB)
-                          : const Color(0x14101828),
-                      blurRadius: _focused ? 18 : 16,
-                      offset: const Offset(0, 4),
+                      color: Color(0x0D000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 5),
                     ),
                   ],
                 ),
@@ -90,65 +90,114 @@ class _ComposerState extends State<Composer> {
                     TextField(
                       controller: widget.controller,
                       focusNode: _focus,
-                      minLines: 1,
-                      maxLines: 6,
-                      style: const TextStyle(fontSize: 14, height: 1.55),
+                      minLines: widget.hero ? 2 : 1,
+                      maxLines: widget.hero ? 5 : 7,
+                      style: const TextStyle(
+                          fontSize: 14, height: 1.65, color: AppColors.ink),
                       decoration: const InputDecoration(
                         filled: false,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
-                        hintText: '描述你想要构建的内容…  Enter 发送，Shift+Enter 换行',
-                        contentPadding: EdgeInsets.zero,
+                        hintText: '描述你想要构建的内容, / 调用指令, @ 文件或对话',
+                        hintStyle: TextStyle(color: AppColors.ink4, fontSize: 14),
+                        contentPadding:
+                            EdgeInsets.fromLTRB(14, 2, 14, 4),
                       ),
                       onSubmitted: (_) {
                         if (!busy) widget.onSubmit();
                       },
                     ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: <Widget>[
-                        _ChipButton(
-                          icon: Icons.format_list_bulleted_rounded,
-                          label: '计划模式',
-                          active: widget.planMode,
-                          onTap: () => widget.onTogglePlan(!widget.planMode),
-                        ),
-                        const SizedBox(width: 6),
-                        _ChipButton(
-                          icon: Icons.memory_rounded,
-                          label: modelLabel,
-                          active: false,
-                          onTap: () {},
-                        ),
-                        const Spacer(),
-                        if (busy)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: Text(
-                              '执行中…',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: AppColors.accent.withValues(alpha: 0.85),
-                                fontWeight: FontWeight.w500,
-                              ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 2, 8, 8),
+                      child: Row(
+                        children: <Widget>[
+                          _RoundIconButton(
+                            icon: Icons.add_rounded,
+                            tooltip: '文件',
+                            onTap: widget.onOpenFiles ?? () {},
+                          ),
+                          const SizedBox(width: 8),
+                          _ChipButton(
+                            icon: Icons.format_list_bulleted_rounded,
+                            label: '计划',
+                            active: widget.planMode,
+                            onTap: () =>
+                                widget.onTogglePlan(!widget.planMode),
+                          ),
+                          const Spacer(),
+                          Flexible(
+                            child: _ChipButton(
+                              icon: Icons.memory_rounded,
+                              label: modelLabel,
+                              active: false,
+                              onTap: widget.onOpenModels ?? () {},
                             ),
                           ),
-                        _SendButton(
-                          busy: busy,
-                          onTap: busy ? widget.state.cancelAll : widget.onSubmit,
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          _SendButton(
+                            busy: busy,
+                            onTap: busy
+                                ? widget.state.cancelAll
+                                : widget.onSubmit,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'Enter 发送 · Shift+Enter 换行 · 修改文件前自动版本快照',
-                style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
-              ),
+              const SizedBox(height: 5),
+              if (busy)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    const Text('执行中…',
+                        style:
+                            TextStyle(fontSize: 11.5, color: AppColors.ink3)),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      onTap: widget.state.cancelAll,
+                      child: const Text('停止',
+                          style: TextStyle(
+                              fontSize: 11.5, color: AppColors.ink2)),
+                    ),
+                  ],
+                )
+              else
+                const Text(
+                  'Enter 发送 · Shift+Enter 换行',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
+                ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  const _RoundIconButton(
+      {required this.icon, required this.tooltip, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: AppColors.sidebar,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 32,
+            height: 32,
+            child: Icon(icon, size: 17, color: AppColors.ink),
           ),
         ),
       ),
@@ -172,31 +221,28 @@ class _ChipButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: active ? AppColors.accentSoft : Colors.white,
-      borderRadius: BorderRadius.circular(999),
+      color: active ? AppColors.bgActive : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: AppColors.bgHover,
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-                color: active ? AppColors.accentLine : AppColors.line),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(icon,
-                  size: 13,
-                  color: active ? AppColors.accent : AppColors.ink3),
+              Icon(icon, size: 14, color: AppColors.ink2),
               const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  color: active ? AppColors.accent : AppColors.ink3,
+              Flexible(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.ink2,
+                  ),
                 ),
               ),
             ],
@@ -215,16 +261,17 @@ class _SendButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: busy ? '取消当前任务' : '发送',
+      message: busy ? '停止生成' : '发送消息',
       child: Material(
-        color: busy ? AppColors.err : AppColors.accent,
-        borderRadius: BorderRadius.circular(10),
+        color: AppColors.ink,
+        shape: const CircleBorder(),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          customBorder: const CircleBorder(),
+          hoverColor: AppColors.accentHover,
           onTap: onTap,
           child: SizedBox(
-            width: 34,
-            height: 34,
+            width: 32,
+            height: 32,
             child: Icon(
               busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
               size: 17,

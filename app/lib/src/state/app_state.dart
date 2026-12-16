@@ -55,6 +55,8 @@ class AppState extends ChangeNotifier {
   SecretStore? secrets;
   File? _modelsFile;
   File? _agentsFile;
+  File? _turnsFile;
+  Timer? _turnsSaveTimer;
 
   /// 是否在 agents.json 中保存动态子 Agent 的完整上下文（关闭时只保存定义与总结）。
   bool persistAgentContext = true;
@@ -135,6 +137,8 @@ class AppState extends ChangeNotifier {
       _modelsFile = File('${dataDir.path}${Platform.pathSeparator}models.json');
       models.loadFromFile(_modelsFile!);
       _agentsFile = File('${dataDir.path}${Platform.pathSeparator}agents.json');
+      _turnsFile = File('${dataDir.path}${Platform.pathSeparator}turns.json');
+      _loadTurns();
       final String persistCtxEnv =
           (Platform.environment['FORGEAI_PERSIST_AGENT_CONTEXT'] ?? '1')
               .toLowerCase();
@@ -232,11 +236,69 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _turnsSaveTimer?.cancel();
+    _saveTurns();
     super.dispose();
   }
 
   void _safeNotify() {
+    _scheduleSaveTurns();
     if (!_disposed) notifyListeners();
+  }
+
+  /// 桌面端会话持久化：退出/重启后恢复对话记录。
+  void _loadTurns() {
+    final File? f = _turnsFile;
+    turns.clear();
+    if (f == null || !f.existsSync()) return;
+    try {
+      final Object? decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final Object? list = decoded['turns'];
+      if (list is! List) return;
+      for (final Object? raw in list) {
+        if (raw is! Map) continue;
+        final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+        turns.add(ChatTurn(
+          role: (m['role'] ?? 'ai').toString(),
+          title: (m['title'] ?? '').toString(),
+          text: (m['text'] ?? '').toString(),
+          error: m['error'] == true,
+          files: (m['files'] as List?)?.map((dynamic e) => e.toString()).toList(),
+          time: DateTime.tryParse((m['time'] ?? '').toString()),
+        ));
+      }
+    } catch (_) {
+      turns.clear();
+    }
+  }
+
+  void _scheduleSaveTurns() {
+    _turnsSaveTimer?.cancel();
+    _turnsSaveTimer = Timer(const Duration(milliseconds: 400), _saveTurns);
+  }
+
+  void _saveTurns() {
+    final File? f = _turnsFile;
+    if (f == null) return;
+    try {
+      if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
+      final File tmp = File('${f.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'version': 1,
+        'turns': turns
+            .map((ChatTurn t) => <String, dynamic>{
+                  'role': t.role,
+                  'title': t.title,
+                  'text': t.text,
+                  'error': t.error,
+                  'files': t.files,
+                  'time': t.time.toIso8601String(),
+                })
+            .toList(growable: false),
+      }));
+      tmp.renameSync(f.path);
+    } catch (_) {}
   }
 
   void _ensureDefaultProject() {
@@ -574,6 +636,7 @@ class AppState extends ChangeNotifier {
     turns.clear();
     lastPlan = null;
     changeLog.clear();
+    _saveTurns();
     _safeNotify();
   }
 

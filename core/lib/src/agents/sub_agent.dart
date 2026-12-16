@@ -84,7 +84,7 @@ class SubAgent extends Agent {
     this.codeTool,
     this.targetPath,
     this.toolRegistry,
-    this.maxToolRounds = 8,
+    this.maxToolRounds = 24,
     this.promptHooks,
     this.customPrompt = '',
     this.inheritFrom,
@@ -617,9 +617,13 @@ class SubAgent extends Agent {
         return '你是代码审查 Agent。阅读项目文件，审查代码的正确性、安全性与可维护性，'
             '指出具体问题并给出可执行的修改建议；若任务要求，可直接用 fs.write 修改文件。';
       case 'code':
-        return '你是代码编写 Agent。只完成 description 中要求的任务，不要探索无关文件。'
+        return '你是代码编写 Agent，目标是一次交付完整、可直接运行的高质量成果。'
+            '只围绕 description 完成任务，但设计、实现、自测要一次做到位，不要交半成品。'
             '需要修改或新建文件时必须调用 fs.write / fs.create 真正写入磁盘（不是只回复文本），'
-            '必要时用 terminal.run 验证；完成并确认写入成功后，直接用一段简短文字说明修改结果，不要再调用工具。'
+            '大文件一次写完整，禁止用 TODO、占位符或“其余略”省略关键内容；'
+            '涉及界面/动画/交互的任务，要主动做出精致细节、完整状态与可操作控件，而不是最简骨架。'
+            '写完后用 terminal.run 做语法检查或运行验证，发现报错立即修复重新验证；'
+            '完成并确认写入成功后，用简短文字说明改动与验证结果，不要再调用工具。'
             '通用规则：先读后改、最小改动、不编造未看到的文件内容；如继承了旧上下文请结合当前任务判断，不要机械重复旧结论。';
       default:
         return '你是 ForgeAI 子 Agent，负责「$role」类型任务。只完成 description 中要求的任务，'

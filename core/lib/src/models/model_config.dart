@@ -35,7 +35,7 @@ class ModelConfig {
     required this.apiKeyRef,
     required this.modelId,
     this.temperature = 0.2,
-    this.maxTokens = 4096,
+    this.maxTokens = 8192,
     this.timeout = const Duration(seconds: 60),
     this.maxRetries = 2,
     int contextWindow = ModelContextCatalog.defaultContextWindow,
@@ -91,7 +91,7 @@ class ModelConfig {
       apiKeyRef: json['api_key_ref'] as String? ?? '',
       modelId: json['model_id'] as String? ?? '',
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.2,
-      maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 4096,
+      maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 8192,
       timeout: Duration(seconds: (json['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (json['max_retries'] as num?)?.toInt() ?? 2,
       contextWindow: (json['context_window'] as num?)?.toInt() ??

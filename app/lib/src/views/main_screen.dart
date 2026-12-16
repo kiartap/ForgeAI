@@ -5,6 +5,7 @@ import 'package:forgeai_core/forgeai_core.dart';
 import '../state/app_state.dart';
 import '../state/update_service.dart';
 import '../theme.dart';
+import '../widgets/brand.dart';
 import 'panels/agents_panel.dart';
 import 'panels/changes_panel.dart';
 import 'panels/conversation_panel.dart';
@@ -12,16 +13,13 @@ import 'panels/file_panel.dart';
 import 'panels/models_panel.dart';
 import 'panels/plan_panel.dart';
 import 'panels/plugins_panel.dart';
-import 'panels/task_panel.dart';
 import 'settings_dialog.dart';
 import 'widgets/composer.dart';
 import 'widgets/sidebar.dart';
-import 'widgets/status_bar.dart';
-import 'widgets/top_bar.dart';
 
-/// 主界面：三栏工作台（浅色）。
-/// 侧栏（导航/工作区） + 中栏（顶栏 / 会话 / 任务条 / 输入区） + 右侧 Dock
-/// （文件 / 计划 / 改动 / 插件 / 模型 / Agent），底部状态栏。
+/// 主界面：DSH 风格灰白工作台。
+/// 左侧栏（280px，可折叠为 56px 图标轨）+ 中间会话流 / Hero 大输入框
+/// + 右侧滑出面板（文件 / 计划 / 模型 / 子 Agent / 插件）。
 class MainScreen extends StatefulWidget {
   final AppState state;
   const MainScreen({super.key, required this.state});
@@ -32,7 +30,8 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   final TextEditingController _requirement = TextEditingController();
-  bool _showRight = true;
+  final FocusNode _inputFocus = FocusNode();
+  bool _showRight = false;
   bool _collapsed = false;
   bool _planMode = false;
   bool _startupUpdateChecked = false;
@@ -51,6 +50,7 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _requirement.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -64,7 +64,6 @@ class _MainScreenState extends State<MainScreen> {
     try {
       tag = await UpdateService.checkLatest();
     } catch (_) {
-      // 启动检查失败静默处理，不影响正常使用。
       return;
     }
     if (!mounted) return;
@@ -78,10 +77,10 @@ class _MainScreenState extends State<MainScreen> {
       builder: (BuildContext ctx) => AlertDialog(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Row(
           children: <Widget>[
-            Icon(Icons.system_update_alt, color: AppColors.accent, size: 20),
+            Icon(Icons.system_update_alt, color: AppColors.ink, size: 20),
             SizedBox(width: 8),
             Text('发现新版本', style: TextStyle(fontSize: 15)),
           ],
@@ -131,7 +130,7 @@ class _MainScreenState extends State<MainScreen> {
       builder: (BuildContext ctx) => AlertDialog(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('正在更新', style: TextStyle(fontSize: 15)),
         content: SizedBox(
           width: 340,
@@ -142,7 +141,8 @@ class _MainScreenState extends State<MainScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const LinearProgressIndicator(minHeight: 4),
+                  const LinearProgressIndicator(
+                      minHeight: 4, color: AppColors.ink),
                   const SizedBox(height: 12),
                   Text(
                     message,
@@ -186,7 +186,6 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  /// 危险操作确认弹窗（覆盖 / 删除文件）。
   Future<bool> _confirmDialog(String path, String op, String detail) async {
     if (!mounted) return false;
     final bool? ok = await showDialog<bool>(
@@ -194,7 +193,7 @@ class _MainScreenState extends State<MainScreen> {
       builder: (BuildContext ctx) => AlertDialog(
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Row(
           children: <Widget>[
             Icon(Icons.warning_amber_rounded, color: AppColors.warn, size: 20),
@@ -213,23 +212,20 @@ class _MainScreenState extends State<MainScreen> {
                 padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
                   color: AppColors.warnSoft,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: const Color(0xFFF5E2C4)),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFF0DFC2)),
                 ),
-                child: Text(
-                  detail,
-                  style: const TextStyle(
-                      fontSize: 12.5, color: Color(0xFF7C4A08)),
-                ),
+                child: Text(detail,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: Color(0xFF7C4A08))),
               ),
               const SizedBox(height: 8),
               Text(
                 '操作：$op · 路径：$path',
                 style: const TextStyle(
-                  fontSize: 11.5,
-                  color: AppColors.ink3,
-                  fontFamily: 'monospace',
-                ),
+                    fontSize: 11.5,
+                    color: AppColors.ink3,
+                    fontFamily: 'monospace'),
               ),
             ],
           ),
@@ -259,8 +255,12 @@ class _MainScreenState extends State<MainScreen> {
 
   void _openDock(String tab) {
     setState(() {
-      _dockTab = tab;
-      _showRight = true;
+      if (_showRight && _dockTab == tab) {
+        _showRight = false;
+      } else {
+        _dockTab = tab;
+        _showRight = true;
+      }
     });
   }
 
@@ -272,6 +272,15 @@ class _MainScreenState extends State<MainScreen> {
     });
   }
 
+  String get _conversationTitle {
+    final ChatTurn? first = _s.turns
+        .where((ChatTurn t) => t.role == 'user' && t.text.trim().isNotEmpty)
+        .firstOrNull;
+    if (first == null) return '新会话';
+    final String clean = first.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return clean.length > 40 ? '${clean.substring(0, 40)}…' : clean;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -281,39 +290,33 @@ class _MainScreenState extends State<MainScreen> {
         if (_s.initError.isNotEmpty) return _error(_s.initError);
         return Scaffold(
           backgroundColor: AppColors.bg,
-          body: Column(
+          body: Stack(
             children: <Widget>[
-              Expanded(
-                child: Row(
-                  children: <Widget>[
-                    Sidebar(
-                      state: _s,
-                      collapsed: _collapsed,
-                      activeTab: _dockTab,
-                      showRight: _showRight,
-                      onOpenDock: _openDock,
-                      onToggleCollapse: () =>
-                          setState(() => _collapsed = !_collapsed),
-                      onNewSession: () {
-                        _s.clearConversation();
-                        _requirement.clear();
-                        setState(() {});
-                      },
-                      onOpenSettings: () => showDialog<void>(
-                        context: context,
-                        builder: (_) => SettingsDialog(state: _s),
-                      ),
+              Row(
+                children: <Widget>[
+                  Sidebar(
+                    state: _s,
+                    collapsed: _collapsed,
+                    activeTab: _dockTab,
+                    showRight: _showRight,
+                    onOpenDock: _openDock,
+                    onToggleCollapse: () =>
+                        setState(() => _collapsed = !_collapsed),
+                    onNewSession: () {
+                      _s.clearConversation();
+                      _requirement.clear();
+                      setState(() {});
+                      _inputFocus.requestFocus();
+                    },
+                    onOpenSettings: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => SettingsDialog(state: _s),
                     ),
-                    Expanded(child: _centerColumn()),
-                    if (_showRight) ...<Widget>[
-                      const VerticalDivider(
-                          width: 1, thickness: 1, color: AppColors.line),
-                      SizedBox(width: 420, child: _dock()),
-                    ],
-                  ],
-                ),
+                  ),
+                  Expanded(child: _centerColumn()),
+                ],
               ),
-              StatusBar(state: _s),
+              if (_showRight) _rightPanel(),
             ],
           ),
         );
@@ -322,161 +325,282 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _centerColumn() {
-    final List<Task> tasks = _s.tasks;
+    final bool empty = _s.turns.isEmpty;
     return Column(
       children: <Widget>[
-        TopBar(
-          state: _s,
-          onRefresh: () => setState(() {}),
-        ),
+        _centerHeader(),
         Expanded(
-          child: ChatView(
-            state: _s,
-            onOpenFile: _openFileFromChat,
-            onUseSuggestion: (String text) {
-              _requirement.text = text;
-              _requirement.selection =
-                  TextSelection.collapsed(offset: text.length);
-              setState(() {});
-            },
-          ),
-        ),
-        if (tasks.isNotEmpty)
-          Container(
-            height: 140,
-            decoration: const BoxDecoration(
-              color: AppColors.bgSubtle,
-              border: Border(top: BorderSide(color: AppColors.line)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 7, 14, 3),
-                  child: Row(
-                    children: <Widget>[
-                      const Icon(Icons.layers_outlined,
-                          size: 13, color: AppColors.ink4),
-                      const SizedBox(width: 6),
-                      const Text(
-                        '后台任务',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.ink4,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${tasks.length}',
-                        style: const TextStyle(
-                            fontSize: 11, color: AppColors.ink4),
-                      ),
-                    ],
-                  ),
+          child: empty
+              ? _hero()
+              : ChatView(
+                  state: _s,
+                  onOpenFile: _openFileFromChat,
                 ),
-                Expanded(child: TaskPanel(state: _s)),
-              ],
-            ),
-          ),
-        Composer(
-          state: _s,
-          controller: _requirement,
-          onSubmit: _submit,
-          planMode: _planMode,
-          onTogglePlan: (bool v) {
-            setState(() => _planMode = v);
-            if (v) _openDock('plan');
-          },
         ),
+        if (!empty)
+          Composer(
+            state: _s,
+            controller: _requirement,
+            onSubmit: _submit,
+            planMode: _planMode,
+            onTogglePlan: (bool v) {
+              setState(() => _planMode = v);
+              if (v) {
+                _dockTab = 'plan';
+                _showRight = true;
+                setState(() {});
+              }
+            },
+            onOpenFiles: () => _openDock('files'),
+            onOpenModels: () => _openDock('models'),
+          ),
       ],
     );
   }
 
-  Widget _dock() {
-    const List<Map<String, String>> tabs = <Map<String, String>>[
-      <String, String>{'id': 'files', 'label': '文件'},
-      <String, String>{'id': 'plan', 'label': '计划'},
-      <String, String>{'id': 'changes', 'label': '改动'},
-      <String, String>{'id': 'plugins', 'label': '插件'},
-      <String, String>{'id': 'models', 'label': '模型'},
-      <String, String>{'id': 'agents', 'label': 'Agent'},
-    ];
-
-    return Container(
-      color: Colors.white,
-      child: Column(
-        children: <Widget>[
-          Container(
-            height: 52,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: const BoxDecoration(
-              color: AppColors.sidebar,
-              border: Border(bottom: BorderSide(color: AppColors.line)),
+  Widget _centerHeader() {
+    return SizedBox(
+      height: 48,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: <Widget>[
+            if (_collapsed)
+              _headerButton(Icons.view_sidebar_outlined, '展开侧栏',
+                  () => setState(() => _collapsed = false)),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                _conversationTitle,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, color: AppColors.ink3),
+              ),
             ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: tabs.map((Map<String, String> t) {
-                        final bool active = _dockTab == t['id'];
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                          child: Material(
-                            color: active ? Colors.white : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: () => setState(() => _dockTab = t['id']!),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 7),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: active
-                                        ? AppColors.line
-                                        : Colors.transparent,
-                                  ),
-                                ),
-                                child: Text(
-                                  t['label']!,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: active
-                                        ? FontWeight.w600
-                                        : FontWeight.w400,
-                                    color: active
-                                        ? AppColors.ink
-                                        : AppColors.ink3,
-                                  ),
-                                ),
-                              ),
+            _headerButton(Icons.edit_outlined, '新会话', () {
+              _s.clearConversation();
+              _requirement.clear();
+              setState(() {});
+            }),
+            _headerButton(
+              Icons.folder_outlined,
+              '文件',
+              () => _openDock('files'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _headerButton(IconData icon, String tooltip, VoidCallback onTap) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: AppColors.bgHover,
+        onTap: onTap,
+        child: SizedBox(
+          width: 32,
+          height: 32,
+          child: Icon(icon, size: 17, color: AppColors.ink2),
+        ),
+      ),
+    );
+  }
+
+  Widget _hero() {
+    final Project? active = _s.projects.active;
+    final String wsLabel =
+        active == null ? (_s.isRemote ? _s.remoteUrl : '未打开项目') : active.rootPath;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  const BrandTile(size: 30),
+                  const SizedBox(width: 10),
+                  const Text(
+                    '探索未至之境',
+                    style: TextStyle(
+                      fontSize: 26,
+                      height: 32 / 26,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.ink,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Container(
+                    margin: const EdgeInsets.only(top: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: AppColors.sidebar,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppColors.lineStrong, width: 0.6),
+                    ),
+                    child: const Text(
+                      'ForgeAI',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                        color: AppColors.ink3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    hoverColor: AppColors.bgHover,
+                    onTap: () => _openDock('files'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(Icons.folder_open_outlined,
+                              size: 15, color: AppColors.ink2),
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 480),
+                            child: Text(
+                              wsLabel,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 13, color: AppColors.ink3),
                             ),
                           ),
-                        );
-                      }).toList(growable: false),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-                IconButton(
-                  onPressed: () => setState(() => _showRight = false),
-                  tooltip: '收起面板',
-                  icon: const Icon(Icons.close_rounded,
-                      size: 17, color: AppColors.ink3),
-                  splashRadius: 16,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 30, height: 30),
-                  padding: EdgeInsets.zero,
+              ),
+              const SizedBox(height: 6),
+              Composer(
+                state: _s,
+                controller: _requirement,
+                onSubmit: _submit,
+                planMode: _planMode,
+                hero: true,
+                onTogglePlan: (bool v) {
+                  setState(() => _planMode = v);
+                  if (v) _openDock('plan');
+                },
+                onOpenFiles: () => _openDock('files'),
+                onOpenModels: () => _openDock('models'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _rightPanel() {
+    final double w = MediaQuery.of(context).size.width;
+    final double width = (w * 0.42).clamp(380.0, 520.0);
+    return Positioned(
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: width,
+      child: Material(
+        color: Colors.white,
+        elevation: 0,
+        child: Container(
+          decoration: const BoxDecoration(
+            border: Border(left: BorderSide(color: AppColors.line, width: 0.6)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                  color: Color(0x14000000), blurRadius: 24, offset: Offset(-6, 0)),
+            ],
+          ),
+          child: Column(
+            children: <Widget>[
+              _dockHeader(),
+              if (_dockTab == 'plan' || _dockTab == 'changes')
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+                  child: Row(
+                    children: <Widget>[
+                      _tabButton('plan', '计划'),
+                      _tabButton('changes', '改动'),
+                    ],
+                  ),
                 ),
-              ],
+              Expanded(child: _dockBody()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tabButton(String id, String label) {
+    final bool active = _dockTab == id;
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => setState(() => _dockTab = id),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: active ? AppColors.bgActive : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+              color: active ? AppColors.ink : AppColors.ink3,
             ),
           ),
-          Expanded(child: _dockBody()),
-        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _dockHeader() {
+    const Map<String, String> titles = <String, String>{
+      'files': '文件',
+      'plan': '计划与改动',
+      'changes': '计划与改动',
+      'plugins': '插件',
+      'models': '模型',
+      'agents': '子 Agent',
+    };
+    return SizedBox(
+      height: 48,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
+        child: Row(
+          children: <Widget>[
+            Text(
+              titles[_dockTab] ?? '',
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+            ),
+            const Spacer(),
+            _headerButton(Icons.close_rounded, '关闭面板', () {
+              setState(() => _showRight = false);
+            }),
+          ],
+        ),
       ),
     );
   }
@@ -515,14 +639,14 @@ class _MainScreenState extends State<MainScreen> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             SizedBox(
-              width: 28,
-              height: 28,
+              width: 24,
+              height: 24,
               child: CircularProgressIndicator(
-                strokeWidth: 2.6,
-                color: AppColors.accent,
+                strokeWidth: 2.2,
+                color: AppColors.ink3,
               ),
             ),
-            SizedBox(height: 16),
+            SizedBox(height: 14),
             Text('正在加载 ForgeAI…',
                 style: TextStyle(fontSize: 12.5, color: AppColors.ink3)),
           ],
@@ -541,11 +665,10 @@ class _MainScreenState extends State<MainScreen> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               const Icon(Icons.error_outline_rounded,
-                  size: 36, color: AppColors.err),
+                  size: 34, color: AppColors.err),
               const SizedBox(height: 12),
               const Text('初始化失败',
-                  style: TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w600)),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
               const SizedBox(height: 6),
               SelectableText(
                 message,

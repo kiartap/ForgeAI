@@ -38,6 +38,7 @@ import '../tools/logger.dart';
 import '../workspace/workspace.dart';
 import '../workspace/code_tool.dart';
 import 'server_config.dart';
+import 'session_store.dart';
 import 'token_auth.dart';
 
 class WebServer {
@@ -104,7 +105,11 @@ class WebServer {
   bool _agentsLoaded = false;
 
   /// 异步需求任务：job id -> 状态。保留最近 50 个。
+  /// 会话持久化（消息 + 最近任务快照），刷新/重启不丢对话。
+  late final SessionStore sessionStore = SessionStore(dataDir: dataDir);
+
   final Map<String, _RequirementJob> _jobs = <String, _RequirementJob>{};
+  final Map<String, String> _jobSessions = <String, String>{};
   String? _activeJobId;
   static const int _maxJobs = 50;
 
@@ -290,6 +295,7 @@ class WebServer {
   }
 
   Future<void> stop() async {
+    sessionStore.save();
     await _server?.close(force: true);
     _server = null;
     logger.info('web', 'headless server stopped');
@@ -464,6 +470,29 @@ class WebServer {
         final String pluginId = data['plugin_id'] as String? ?? '';
         final int removed = toolRegistry.unregister(pluginId, data['name'] as String?);
         _json(res, <String, dynamic>{'ok': true, 'removed': removed});
+      } else if (path == '/api/sessions' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'sessions': sessionStore.summaries(),
+          'active_job_id': _activeJobId,
+        });
+      } else if (path == '/api/sessions' && method == 'POST') {
+        final Map<String, dynamic> body = await _readBody(req);
+        final String title = (body['title'] ?? '新会话').toString();
+        final Map<String, dynamic> session = sessionStore.create(title: title);
+        _json(res, <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
+      } else if (path == '/api/session' && method == 'GET') {
+        final String id = req.uri.queryParameters['id'] ?? '';
+        final Map<String, dynamic>? session = sessionStore.get(id);
+        if (session == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'session_not_found', 'id': id});
+        } else {
+          _json(res, <String, dynamic>{'ok': true, 'session': _sessionJson(session)});
+        }
+      } else if (path == '/api/session' && method == 'DELETE') {
+        final String id = req.uri.queryParameters['id'] ?? '';
+        final bool ok = sessionStore.delete(id);
+        _json(res, <String, dynamic>{'ok': ok});
       } else if (path == '/api/messages') {
         _json(res, <String, dynamic>{
           'messages': bus.history
@@ -882,7 +911,7 @@ class WebServer {
       apiKeyRef: keyRef,
       modelId: modelId,
       temperature: (data['temperature'] as num?)?.toDouble() ?? 0.2,
-      maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 4096,
+      maxTokens: (data['max_tokens'] as num?)?.toInt() ?? 8192,
       timeout: Duration(seconds: (data['timeout_seconds'] as num?)?.toInt() ?? 60),
       maxRetries: (data['max_retries'] as num?)?.toInt() ?? 2,
       contextWindow: ctxWindow,
@@ -1141,6 +1170,8 @@ class WebServer {
     final String requirement = (data['requirement'] as String?) ?? '';
     final bool planMode = (data['plan_mode'] as bool?) ?? false;
     final bool sync = (data['sync'] as bool?) ?? false;
+    final String? requestedSession =
+        (data['session_id'] as String?)?.trim();
     if (requirement.isEmpty) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'empty_requirement'});
@@ -1159,14 +1190,23 @@ class WebServer {
 
     final DateTime now = DateTime.now();
     final String jobId = 'job-${now.microsecondsSinceEpoch}';
+    // 会话持久化：首次提交自动建会话，刷新网页后能恢复对话。
+    final Map<String, dynamic> session =
+        sessionStore.ensure(requestedSession, title: requirement);
+    final String sessionId = session['id'] as String;
+    sessionStore.appendMessage(sessionId, role: 'user', content: requirement);
     final _RequirementJob job = _RequirementJob(
       id: jobId,
       requirement: requirement,
       planMode: planMode,
       startedAt: now,
+      sessionId: sessionId,
     );
     _jobs[jobId] = job;
+    _jobSessions[jobId] = sessionId;
     _activeJobId = jobId;
+    sessionStore.setJob(sessionId, jobId,
+        snapshot: job.toJson(master!.queue.tasks));
     // 保留最近的任务记录。
     while (_jobs.length > _maxJobs) {
       _jobs.remove(_jobs.keys.first);
@@ -1179,12 +1219,16 @@ class WebServer {
       _json(res, <String, dynamic>{
         'ok': true,
         'job_id': jobId,
+        'session_id': sessionId,
         'state': job.state,
       });
       return;
     }
     await runner;
-    _json(res, job.toJson(master!.queue.tasks));
+    _json(res, <String, dynamic>{
+      ...job.toJson(master!.queue.tasks),
+      'session_id': sessionId,
+    });
   }
 
   Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
@@ -1214,6 +1258,22 @@ class WebServer {
       if (_activeJobId == job.id) _activeJobId = null;
       // 任务结束后保存动态子 Agent 的最新上下文与总结。
       _saveAgents();
+      // 同时写入会话快照与助手回复，刷新页面/重启服务后仍可恢复。
+      final String? sid = job.sessionId ?? _jobSessions[job.id];
+      if (sid != null) {
+        final Map<String, dynamic> snapshot = job.toJson(master.queue.tasks);
+        sessionStore.appendMessage(
+          sid,
+          role: 'assistant',
+          content: _jobReplyText(job),
+          extra: <String, dynamic>{
+            'job_id': job.id,
+            'job_state': job.state,
+            'changes': _jobChanges(job),
+          },
+        );
+        sessionStore.setJob(sid, job.id, snapshot: snapshot);
+      }
     }
   }
 
@@ -1434,6 +1494,95 @@ class WebServer {
     return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>ForgeAI</title></head>'
         '<body><h2>ForgeAI 无头控制台</h2><p>网页资源未找到，请用 --web-root 指定 core/lib/src/headless 目录。</p></body></html>';
   }
+
+Map<String, dynamic> _sessionJson(Map<String, dynamic> session) {
+  final Map<String, dynamic> copy = <String, dynamic>{
+    ...session,
+    'messages': List<Map<String, dynamic>>.from(
+        (session['messages'] as List? ?? <dynamic>[])
+            .whereType<Map>()
+            .map((Map m) => Map<String, dynamic>.from(m))),
+  };
+  final String? jobId = session['job_id']?.toString();
+  if (jobId != null) {
+    final _RequirementJob? live = _jobs[jobId];
+    if (live != null) {
+      copy['job'] = live.toJson(master?.queue.tasks);
+      copy['job_state'] = live.state;
+    }
+  }
+  return copy;
+}
+
+List<Map<String, dynamic>> _jobChanges(_RequirementJob job) {
+  final List<Map<String, dynamic>> changes = <Map<String, dynamic>>[];
+  job.results.forEach((String _, AgentResult r) {
+    final Map out = r.output is Map ? r.output as Map : <dynamic, dynamic>{};
+    final Object? applied = out['applied'];
+    if (applied is Map && applied['edits'] is List) {
+      for (final Object? e in applied['edits'] as List) {
+        if (e is Map && e['ok'] == true) {
+          changes.add(<String, dynamic>{
+            'path': e['path']?.toString() ?? '',
+            'diff': e['diff'] is List ? (e['diff'] as List).length : 0,
+          });
+        }
+      }
+    }
+    final Object? toolOutput = out['tool_output'];
+    if (toolOutput is Map && toolOutput['tools_used'] is List) {
+      for (final Object? u in toolOutput['tools_used'] as List) {
+        if (u is Map &&
+            u['ok'] == true &&
+            (u['name'] == 'fs.write' || u['name'] == 'fs.create') &&
+            u['result'] is Map) {
+          final Map result = u['result'] as Map;
+          if (result['path'] != null) {
+            changes.add(<String, dynamic>{
+              'path': result['path'].toString(),
+              'diff': result['diff_lines'] is num
+                  ? (result['diff_lines'] as num).toInt()
+                  : 0,
+            });
+          }
+        }
+      }
+    }
+  });
+  return changes;
+}
+
+String _jobReplyText(_RequirementJob job) {
+  if (job.state == 'cancelled') return '任务已取消。';
+  if (job.state == 'failed') return '执行失败：${job.error ?? '未知错误'}';
+  final List<String> lines = <String>[];
+  final List tasks = job.plan?.toJson()['tasks'] as List? ?? <dynamic>[];
+  if (tasks.isNotEmpty) {
+    final List<String> plan = tasks
+        .whereType<Map>()
+        .map((Map t) => '${t['title'] ?? '任务'}[${t['role'] ?? ''}]')
+        .toList(growable: false);
+    lines.add('已拆解为 ${tasks.length} 个任务：${plan.join(' → ')}');
+  }
+  final Map<String, String> titles = <String, String>{
+    for (final Task t in master!.queue.tasks) t.id: t.title,
+  };
+  job.results.forEach((String id, AgentResult r) {
+    final String title = titles[id] ?? id;
+    if (r.error != null && r.error!.isNotEmpty) {
+      lines.add('✗ $title：${r.error}');
+      return;
+    }
+    String text = '';
+    if (r.output is Map && (r.output as Map)['model_output'] != null) {
+      text = r.output['model_output'].toString().trim();
+    }
+    if (text.length > 500) text = '${text.substring(0, 500)}…';
+    lines.add(text.isEmpty ? '✓ $title 已完成' : '✓ $title：$text');
+  });
+  return lines.isEmpty ? '任务已完成。' : lines.join('\n');
+}
+
 }
 
 /// 待二次确认的文件操作。确认令牌一次性，确认后立即移除。
@@ -1454,6 +1603,7 @@ class _PendingFileOp {
 }
 
 /// 一次异步需求执行。
+
 class _RequirementJob {
   final String id;
   final String requirement;
@@ -1467,12 +1617,14 @@ class _RequirementJob {
   String? error;
   final DateTime startedAt;
   DateTime? finishedAt;
+  final String? sessionId;
 
   _RequirementJob({
     required this.id,
     required this.requirement,
     required this.planMode,
     required this.startedAt,
+    this.sessionId,
   }) : state = 'running';
 
   Map<String, dynamic> toSummaryJson() => <String, dynamic>{
