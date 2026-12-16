@@ -41,7 +41,7 @@ class StatusBar extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            busy ? '执行中' : '空闲',
+            busy ? '执行中' : (state.isRemote ? '远程 · 空闲' : '空闲'),
             style: const TextStyle(fontSize: 11, color: AppColors.ink3),
           ),
           const SizedBox(width: 14),
@@ -58,13 +58,13 @@ class StatusBar extends StatelessWidget {
           ],
           const Spacer(),
           Text(
-            '工具 ${state.toolRegistry.count} · 插件 ${state.pluginManager.all.length}',
+            '工具 ${state.toolCount} · 插件 ${state.pluginCount}',
             style: const TextStyle(fontSize: 11, color: AppColors.ink4),
           ),
           const SizedBox(width: 12),
-          const Text(
-            '数据目录 ~/ForgeAI/data',
-            style: TextStyle(fontSize: 10.5, color: AppColors.ink4),
+          Text(
+            state.isRemote ? '远端 ${state.remoteHost}' : '数据目录 ~/ForgeAI/data',
+            style: const TextStyle(fontSize: 10.5, color: AppColors.ink4),
           ),
         ],
       ),

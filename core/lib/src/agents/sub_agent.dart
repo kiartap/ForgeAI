@@ -116,6 +116,7 @@ class SubAgent extends Agent {
       return _cancelled(task, sw, configId);
     }
 
+    final bool hasTools = toolRegistry != null && toolRegistry!.count > 0;
     // 1) 有模型：调用模型生成结果（带工具时走 function calling 回路）。
     if (configId != null && models.has(configId)) {
       final String prompt = const JsonEncoder.withIndent('  ').convert(context);
@@ -127,7 +128,6 @@ class SubAgent extends Agent {
           ..writeln(codeSys);
       }
       final String baseSystem = sys.toString();
-      final bool hasTools = toolRegistry != null && toolRegistry!.count > 0;
       try {
         if (hasTools) {
           // 工具回路：把工具作为 function calling 定义提交，模型可多轮调用。
@@ -163,14 +163,32 @@ class SubAgent extends Agent {
     // 2) 代码工具：把模型输出真正落盘（仅当模型未通过工具写文件、且输出含文件块时）。
     // 若模型已通过工具回路（fs.write/fs.create 等）操作文件，则不再走文本块落盘，
     // 避免把最终答复误写进默认目标文件。
-    if (modelOutput != null &&
+    bool wroteViaTools = false;
+    final Object? usedTools = toolOutput is Map ? toolOutput['tools_used'] : null;
+    if (usedTools is List) {
+      for (final Object? t in usedTools) {
+        if (t is Map &&
+            t['ok'] == true &&
+            (t['name'] == 'fs.write' || t['name'] == 'fs.create')) {
+          wroteViaTools = true;
+        }
+      }
+    }
+    // 启用了工具回路时只接受显式文件块（<<<FILE:...>>> / ```path），
+    // 不把普通最终答复兜底写进默认目标文件；未启用工具时维持原兜底行为。
+    final bool hasExplicitBlocks = modelOutput != null &&
         codeTool != null &&
-        toolOutput == null &&
-        !(cancel?.isCancelled ?? false)) {
+        codeTool!.parseEdits(modelOutput).isNotEmpty;
+    final bool shouldApplyCodeTool = modelOutput != null &&
+        codeTool != null &&
+        !wroteViaTools &&
+        !(cancel?.isCancelled ?? false) &&
+        (hasTools ? hasExplicitBlocks : true);
+    if (shouldApplyCodeTool) {
       try {
         final Map<String, dynamic> r = await codeTool!.apply(
           modelOutput,
-          targetPath: targetPath,
+          targetPath: hasTools ? null : targetPath,
           reason: 'agent:$role',
         );
         // 只有确实写入了文件才附带结果；未找到文件块且无默认目标时返回 applied=0。

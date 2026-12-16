@@ -117,7 +117,7 @@ class _MainScreenState extends State<MainScreen> {
     final String text = _requirement.text.trim();
     if (text.isEmpty || _s.busy) return;
     _requirement.clear();
-    _s.submitRequirement(text);
+    _s.submitRequirement(text, planMode: _planMode);
   }
 
   void _openDock(String tab) {

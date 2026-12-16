@@ -56,36 +56,38 @@ class TaskPanel extends StatelessWidget {
                   ],
                 ),
               ),
-              _ActionIcon(
-                icon: Icons.pause_rounded,
-                tooltip: '暂停',
-                enabled: t.state == core.TaskState.running,
-                onTap: () => state.controlTask('pause', t.id, run: false),
-              ),
-              _ActionIcon(
-                icon: Icons.play_arrow_rounded,
-                tooltip: '继续',
-                enabled: t.state == core.TaskState.waiting,
-                onTap: () => state.controlTask('resume', t.id),
-              ),
-              _ActionIcon(
-                icon: Icons.stop_circle_outlined,
-                tooltip: '取消',
-                enabled: !t.isTerminal,
-                onTap: () => state.controlTask('cancel', t.id, run: false),
-              ),
-              _ActionIcon(
-                icon: Icons.replay_rounded,
-                tooltip: '重试',
-                enabled: t.state == core.TaskState.failed,
-                onTap: () => state.controlTask('retry', t.id),
-              ),
-              _ActionIcon(
-                icon: Icons.refresh_rounded,
-                tooltip: '重新执行',
-                enabled: true,
-                onTap: () => state.controlTask('rerun', t.id),
-              ),
+              if (!state.isRemote) ...<Widget>[
+                _ActionIcon(
+                  icon: Icons.pause_rounded,
+                  tooltip: '暂停',
+                  enabled: t.state == core.TaskState.running,
+                  onTap: () => state.controlTask('pause', t.id, run: false),
+                ),
+                _ActionIcon(
+                  icon: Icons.play_arrow_rounded,
+                  tooltip: '继续',
+                  enabled: t.state == core.TaskState.waiting,
+                  onTap: () => state.controlTask('resume', t.id),
+                ),
+                _ActionIcon(
+                  icon: Icons.stop_circle_outlined,
+                  tooltip: '取消',
+                  enabled: !t.isTerminal,
+                  onTap: () => state.controlTask('cancel', t.id, run: false),
+                ),
+                _ActionIcon(
+                  icon: Icons.replay_rounded,
+                  tooltip: '重试',
+                  enabled: t.state == core.TaskState.failed,
+                  onTap: () => state.controlTask('retry', t.id),
+                ),
+                _ActionIcon(
+                  icon: Icons.refresh_rounded,
+                  tooltip: '重新执行',
+                  enabled: true,
+                  onTap: () => state.controlTask('rerun', t.id),
+                ),
+              ],
             ],
           ),
         );

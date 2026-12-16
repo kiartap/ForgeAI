@@ -1,6 +1,10 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -12,6 +16,109 @@ struct _MyApplication {
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
 // Called when first Flutter frame received.
+
+// ── 窗口几何持久化 + 图标 ───────────────────────────────────────────
+static std::string window_state_path() {
+  const char* xdg = g_getenv("XDG_CONFIG_HOME");
+  const char* home = g_getenv("HOME");
+  std::string base;
+  if (xdg && *xdg) {
+    base = xdg;
+  } else {
+    base = std::string(home ? home : ".") + "/.config";
+  }
+  return base + "/ForgeAI/window.conf";
+}
+
+static void save_window_geometry(GtkWindow* window) {
+  if (!window) return;
+  int w = 0, h = 0, x = 0, y = 0;
+  gtk_window_get_size(window, &w, &h);
+  gtk_window_get_position(window, &x, &y);
+  if (w < 400 || h < 300) return;  // 最小化/异常状态不写入
+  std::string path = window_state_path();
+  std::string dir = path.substr(0, path.find_last_of('/'));
+  g_mkdir_with_parents(dir.c_str(), 0755);
+  FILE* f = std::fopen(path.c_str(), "w");
+  if (!f) return;
+  GdkWindow* gw = gtk_widget_get_window(GTK_WIDGET(window));
+  int maximized = (gw && (gdk_window_get_state(gw) & GDK_WINDOW_STATE_MAXIMIZED)) ? 1 : 0;
+  std::fprintf(f, "x=%d\ny=%d\nw=%d\nh=%d\nmaximized=%d\n", x, y, w, h, maximized);
+  std::fclose(f);
+}
+
+static void load_window_geometry(int* x, int* y, int* w, int* h, int* maximized) {
+  *x = -1; *y = -1; *w = 1360; *h = 860; *maximized = 0;
+  std::string path = window_state_path();
+  g_autofree gchar* contents = nullptr;
+  if (!g_file_get_contents(path.c_str(), &contents, nullptr, nullptr)) return;
+  g_auto(GStrv) lines = g_strsplit(contents, "\n", -1);
+  for (int i = 0; lines[i]; i++) {
+    g_auto(GStrv) kv = g_strsplit(lines[i], "=", 2);
+    if (!kv[0] || !kv[1]) continue;
+    int v = atoi(kv[1]);
+    if (g_strcmp0(kv[0], "x") == 0) *x = v;
+    else if (g_strcmp0(kv[0], "y") == 0) *y = v;
+    else if (g_strcmp0(kv[0], "w") == 0) *w = v;
+    else if (g_strcmp0(kv[0], "h") == 0) *h = v;
+    else if (g_strcmp0(kv[0], "maximized") == 0) *maximized = v;
+  }
+  if (*w < 980) *w = 980;
+  if (*h < 640) *h = 640;
+}
+
+static gboolean on_window_delete(GtkWidget* widget, GdkEvent* event, gpointer data) {
+  save_window_geometry(GTK_WINDOW(widget));
+  return FALSE;
+}
+
+static guint g_pending_save = 0;
+
+static gboolean save_geometry_timeout(gpointer data) {
+  g_pending_save = 0;
+  GtkWindow* window = GTK_WINDOW(data);
+  if (gtk_widget_get_window(GTK_WIDGET(window))) {
+    GdkWindowState state = gdk_window_get_state(gtk_widget_get_window(GTK_WIDGET(window)));
+    if (!(state & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_ICONIFIED))) {
+      save_window_geometry(window);
+    }
+  }
+  g_object_unref(window);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean on_configure(GtkWidget* widget, GdkEventConfigure* event, gpointer data) {
+  if (g_pending_save) {
+    g_source_remove(g_pending_save);
+    g_pending_save = 0;
+  }
+  g_pending_save = g_timeout_add(700, save_geometry_timeout, g_object_ref(widget));
+  return FALSE;
+}
+
+static void apply_app_icon(GtkWindow* window) {
+  g_autofree gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
+  if (!exe) return;
+  std::string dir(exe);
+  size_t slash = dir.find_last_of('/');
+  if (slash != std::string::npos) dir = dir.substr(0, slash);
+  const char* rels[] = {
+      "/data/flutter_assets/assets/icon/app_icon_128.png",
+      "/../share/forgeai/data/flutter_assets/assets/icon/app_icon_128.png",
+  };
+  for (const char* rel : rels) {
+    std::string p = dir + rel;
+    if (!g_file_test(p.c_str(), G_FILE_TEST_EXISTS)) continue;
+    g_autoptr(GError) err = nullptr;
+    g_autoptr(GdkPixbuf) pix = gdk_pixbuf_new_from_file(p.c_str(), &err);
+    if (pix) {
+      gtk_window_set_icon(window, pix);
+      return;
+    }
+  }
+}
+
+
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
@@ -22,7 +129,19 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 1280, 720);
+  int wx, wy, ww, wh, maximized;
+  load_window_geometry(&wx, &wy, &ww, &wh, &maximized);
+  gtk_window_set_default_size(window, ww, wh);
+  if (wx >= 0 && wy >= 0) gtk_window_move(window, wx, wy);
+
+  GdkGeometry hints;
+  hints.min_width = 980;
+  hints.min_height = 640;
+  gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
+  apply_app_icon(window);
+  g_signal_connect(window, "delete-event", G_CALLBACK(on_window_delete), nullptr);
+  g_signal_connect(window, "configure-event", G_CALLBACK(on_configure), nullptr);
+  if (maximized) gtk_window_maximize(window);
 
   // If you want to use a header bar, uncomment the following lines.
   // Header bars are commonly used in GNOME based desktop environments and
@@ -33,7 +152,7 @@ static void my_application_activate(GApplication* application) {
   // gtk_header_bar_set_show_close_button(header_bar, TRUE);
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
-  gtk_window_set_title(window, "forgeai_app");
+  gtk_window_set_title(window, "ForgeAI");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -43,7 +162,7 @@ static void my_application_activate(GApplication* application) {
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
-  gdk_rgba_parse(&background_color, "#000000");
+  gdk_rgba_parse(&background_color, "#FFFFFF");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));

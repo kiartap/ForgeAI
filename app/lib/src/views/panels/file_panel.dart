@@ -1,12 +1,10 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
 import '../../state/app_state.dart';
 import '../../theme.dart';
 import 'terminal_panel.dart';
 
-/// 文件面板：文件树 + 语法高亮预览 + 编辑保存 + 差异/历史/撤销 + 日志。
+/// 文件面板：递归懒加载文件树 + 高亮/编辑切换视图 + 确认保存 + 差异/历史/撤销 + 日志。
 class FilePanel extends StatefulWidget {
   final AppState state;
   final String? initialPath;
@@ -25,19 +23,31 @@ class FilePanel extends StatefulWidget {
 
 class _FilePanelState extends State<FilePanel> {
   final TextEditingController _editor = TextEditingController();
-  String _cwd = '';
+  final List<Map<String, dynamic>> _root = <Map<String, dynamic>>[];
+  final Map<String, List<Map<String, dynamic>>> _children =
+      <String, List<Map<String, dynamic>>>{};
+  final Set<String> _expanded = <String>{};
+  final Set<String> _loading = <String>{};
+  bool _treeLoading = false;
+  String? _treeError;
+
   String? _selected;
   String _original = '';
   bool _editing = false;
+  bool _saving = false;
   List<Map<String, dynamic>> _diffLines = <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _history = <Map<String, dynamic>>[];
   String? _hint;
+  bool _hintError = false;
+  bool _wasRemote = false;
 
   AppState get _s => widget.state;
 
   @override
   void initState() {
     super.initState();
+    _wasRemote = _s.isRemote;
+    _loadTree();
     if (widget.initialPath != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _open(widget.initialPath!));
     }
@@ -46,6 +56,18 @@ class _FilePanelState extends State<FilePanel> {
   @override
   void didUpdateWidget(covariant FilePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_s.isRemote != _wasRemote) {
+      _wasRemote = _s.isRemote;
+      _selected = null;
+      _editing = false;
+      _original = '';
+      _editor.clear();
+      _diffLines = <Map<String, dynamic>>[];
+      _history = <Map<String, dynamic>>[];
+      _hint = null;
+      _expanded.clear();
+      _loadTree();
+    }
     if (widget.initialPath != null && widget.initialPath != oldWidget.initialPath) {
       _open(widget.initialPath!);
       widget.onPathConsumed?.call();
@@ -58,108 +80,198 @@ class _FilePanelState extends State<FilePanel> {
     super.dispose();
   }
 
-  core.Workspace? get _ws => _s.workspace;
+  void _setHint(String? text, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _hint = text;
+      _hintError = error;
+    });
+  }
 
-  List<Map<String, dynamic>> _list() {
-    final core.Workspace? ws = _ws;
-    if (ws == null) return <Map<String, dynamic>>[];
+  /// 从项目根重新加载目录树（已展开的目录会重新拉取）。
+  Future<void> _loadTree() async {
+    if (!mounted) return;
+    setState(() {
+      _treeLoading = true;
+      _treeError = null;
+    });
     try {
-      final List<FileSystemEntity> entries = ws.repo.list(_cwd);
-      entries.sort((FileSystemEntity a, FileSystemEntity b) {
-        final bool da = a is Directory;
-        final bool db = b is Directory;
-        if (da != db) return da ? -1 : 1;
-        return a.path.compareTo(b.path);
-      });
-      return entries.map((FileSystemEntity e) {
-        final String name = e.path.replaceAll('\\', '/').split('/').last;
-        final String rel = _cwd.isEmpty ? name : '$_cwd/$name';
-        return <String, dynamic>{
-          'name': name,
-          'path': rel,
-          'is_dir': e is Directory,
-        };
-      }).toList(growable: false);
+      final List<Map<String, dynamic>> root = await _s.fsList('');
+      _root
+        ..clear()
+        ..addAll(root);
+      _children.clear();
+      final List<String> dirs = _expanded.toList();
+      for (final String dir in dirs) {
+        try {
+          _children[dir] = await _s.fsList(dir);
+        } catch (_) {
+          _expanded.remove(dir);
+        }
+      }
+      if (!mounted) return;
+      setState(() => _treeLoading = false);
     } catch (e) {
-      return <Map<String, dynamic>>[];
+      if (!mounted) return;
+      setState(() {
+        _treeLoading = false;
+        _treeError = _errText(e);
+      });
     }
   }
 
-  void _open(String path) {
-    final core.Workspace? ws = _ws;
-    if (ws == null) return;
-    // 目录：进入目录
-    final String abs = ws.repo.resolve(path);
-    if (FileSystemEntity.isDirectorySync(abs)) {
-      setState(() {
-        _cwd = path;
-        _selected = null;
-        _editor.clear();
-        _diffLines = <Map<String, dynamic>>[];
-        _history = <Map<String, dynamic>>[];
-      });
+  String _errText(Object e) {
+    final String raw = e.toString();
+    return raw.replaceFirst(RegExp(r'^\w*Exception:?\s*'), '');
+  }
+
+  Future<void> _toggleDir(String path) async {
+    if (_expanded.contains(path)) {
+      setState(() => _expanded.remove(path));
       return;
     }
+    setState(() {
+      _expanded.add(path);
+      _loading.add(path);
+    });
     try {
-      final String content = ws.repo.read(path);
+      final List<Map<String, dynamic>> items = await _s.fsList(path);
+      _children[path] = items;
+    } catch (e) {
+      _expanded.remove(path);
+      _setHint('无法打开目录：${_errText(e)}', error: true);
+    } finally {
+      _loading.remove(path);
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 展开 path 的所有父目录并定位文件（文件树逐级显示）。
+  Future<void> _reveal(String path) async {
+    final List<String> parts = path.split('/').where((String p) => p.isNotEmpty).toList();
+    if (parts.length <= 1) return;
+    final List<String> dirs = <String>[];
+    for (int i = 1; i < parts.length; i++) {
+      dirs.add(parts.sublist(0, i).join('/'));
+    }
+    for (final String dir in dirs) {
+      if (!_expanded.contains(dir)) {
+        try {
+          _children[dir] = await _s.fsList(dir);
+        } catch (_) {
+          break;
+        }
+        _expanded.add(dir);
+      } else if (!_children.containsKey(dir)) {
+        try {
+          _children[dir] = await _s.fsList(dir);
+        } catch (_) {}
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _open(String path) async {
+    final String clean = path.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+    if (clean.isEmpty) return;
+    await _reveal(clean);
+    try {
+      final String content = await _s.fsRead(clean);
+      if (!mounted) return;
       setState(() {
-        _selected = path;
+        _selected = clean;
         _original = content;
         _editor.text = content;
         _editing = false;
         _diffLines = <Map<String, dynamic>>[];
         _history = <Map<String, dynamic>>[];
         _hint = null;
+        _hintError = false;
       });
     } catch (e) {
-      setState(() => _hint = '无法读取：$e');
+      _setHint('无法读取：${_errText(e)}', error: true);
     }
   }
 
   Future<void> _save() async {
-    final core.Workspace? ws = _ws;
-    if (ws == null || _selected == null) return;
+    final String? path = _selected;
+    if (path == null || _saving) return;
+    setState(() => _saving = true);
     try {
-      await ws.writeFile(_selected!, _editor.text,
-          reason: 'ui-edit', confirmed: true);
+      // 本地与远程都会在覆盖已有文件前弹出确认框。
+      await _s.fsWrite(path, _editor.text);
+      if (!mounted) return;
       setState(() {
         _original = _editor.text;
-        _hint = '已保存（自动生成版本快照）';
         _editing = false;
+        _saving = false;
+        _hint = '已保存（自动生成版本快照）';
+        _hintError = false;
       });
     } catch (e) {
-      setState(() => _hint = '保存失败：$e');
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _hint = '保存失败：${_errText(e)}';
+        _hintError = true;
+      });
     }
   }
 
-  void _showDiff() {
-    final core.Workspace? ws = _ws;
-    if (ws == null) return;
-    setState(() {
-      _diffLines = ws.diffText(_original, _editor.text);
-      _history = <Map<String, dynamic>>[];
-    });
-  }
-
-  void _showHistory() {
-    final core.Workspace? ws = _ws;
-    if (ws == null || _selected == null) return;
-    setState(() {
-      _history = ws.history(_selected!);
-      _diffLines = <Map<String, dynamic>>[];
-    });
-  }
-
-  void _undo() {
-    final core.Workspace? ws = _ws;
-    if (ws == null || _selected == null) return;
-    final String? content = ws.undo(_selected!);
-    if (content == null) {
-      setState(() => _hint = '没有可撤销的历史版本');
-      return;
+  Future<void> _showDiff() async {
+    if (_selected == null) return;
+    try {
+      final List<Map<String, dynamic>> lines =
+          await _s.fsDiff(_original, _editor.text);
+      if (!mounted) return;
+      setState(() {
+        _diffLines = lines;
+        _history = <Map<String, dynamic>>[];
+        _hintError = false;
+      });
+    } catch (e) {
+      _setHint('差异计算失败：${_errText(e)}', error: true);
     }
-    _open(_selected!);
-    setState(() => _hint = '已撤销到上一版本');
+  }
+
+  Future<void> _showHistory() async {
+    final String? path = _selected;
+    if (path == null) return;
+    try {
+      final List<Map<String, dynamic>> list = await _s.fsHistory(path);
+      if (!mounted) return;
+      setState(() {
+        _history = list;
+        _diffLines = <Map<String, dynamic>>[];
+        _hintError = false;
+      });
+    } catch (e) {
+      _setHint('读取历史失败：${_errText(e)}', error: true);
+    }
+  }
+
+  Future<void> _undo() async {
+    final String? path = _selected;
+    if (path == null) return;
+    try {
+      final String? content = await _s.fsUndo(path);
+      if (content == null) {
+        _setHint('没有可撤销的历史版本');
+        return;
+      }
+      if (!mounted) return;
+      if (_s.isRemote) {
+        await _open(path);
+      }
+      if (!mounted) return;
+      setState(() {
+        _hint = '已撤销到上一版本';
+        _hintError = false;
+      });
+      if (!_s.isRemote) await _open(path);
+    } catch (e) {
+      _setHint('撤销失败：${_errText(e)}', error: true);
+    }
   }
 
   Future<void> _newFile() async {
@@ -194,22 +306,52 @@ class _FilePanelState extends State<FilePanel> {
     );
     if (path == null || path.isEmpty) return;
     try {
-      _ws?.createFile(path, '');
-      _open(path);
+      await _s.fsCreate(path);
+      await _loadTree();
+      await _open(path);
+      _setHint('已创建 $path');
     } catch (e) {
-      setState(() => _hint = '创建失败：$e');
+      _setHint('创建失败：${_errText(e)}', error: true);
     }
+  }
+
+  List<Widget> _buildTreeRows(List<Map<String, dynamic>> entries, int depth) {
+    final List<Widget> rows = <Widget>[];
+    for (final Map<String, dynamic> e in entries) {
+      final bool dir = e['is_dir'] == true;
+      final String path = (e['path'] ?? '').toString();
+      final bool open = dir && _expanded.contains(path);
+      rows.add(_TreeRow(
+        key: ValueKey<String>('tree-$path'),
+        icon: dir
+            ? (open ? Icons.folder_open_rounded : Icons.folder_outlined)
+            : Icons.description_outlined,
+        iconColor: dir ? AppColors.warn : AppColors.ink3,
+        label: (e['name'] ?? path).toString(),
+        depth: depth,
+        expandable: dir,
+        expanded: open,
+        loading: _loading.contains(path),
+        selected: _selected == path,
+        onTap: () => dir ? _toggleDir(path) : _open(path),
+      ));
+      if (dir && open) {
+        final List<Map<String, dynamic>>? kids = _children[path];
+        if (kids == null) {
+          rows.add(_TreePlaceholder(text: '加载中…', depth: depth + 1));
+        } else if (kids.isEmpty) {
+          rows.add(_TreePlaceholder(text: '空目录', depth: depth + 1));
+        } else {
+          rows.addAll(_buildTreeRows(kids, depth + 1));
+        }
+      }
+    }
+    return rows;
   }
 
   @override
   Widget build(BuildContext context) {
-    final core.Workspace? ws = _ws;
-    if (ws == null) {
-      return const Center(
-        child: Text('请先打开项目', style: TextStyle(color: AppColors.ink3)),
-      );
-    }
-    final List<Map<String, dynamic>> entries = _list();
+    final List<Widget> treeRows = _buildTreeRows(_root, 0);
 
     return Column(
       children: <Widget>[
@@ -218,15 +360,7 @@ class _FilePanelState extends State<FilePanel> {
             padding: const EdgeInsets.all(14),
             children: <Widget>[
               _header('项目文件', <Widget>[
-                if (_cwd.isNotEmpty)
-                  _MiniBtn(
-                    label: '返回',
-                    onTap: () {
-                      final List<String> parts = _cwd.split('/');
-                      parts.removeLast();
-                      setState(() => _cwd = parts.join('/'));
-                    },
-                  ),
+                _MiniBtn(label: '刷新', onTap: _loadTree),
                 _MiniBtn(label: '新建文件', onTap: _newFile),
               ]),
               const SizedBox(height: 8),
@@ -237,48 +371,48 @@ class _FilePanelState extends State<FilePanel> {
                   border: Border.all(color: AppColors.line),
                 ),
                 padding: const EdgeInsets.all(4),
-                child: entries.isEmpty
-                    ? const Padding(
-                        padding: EdgeInsets.all(18),
-                        child: Center(
-                          child: Text('空目录',
-                              style: TextStyle(
-                                  fontSize: 12, color: AppColors.ink4)),
-                        ),
-                      )
-                    : Column(
-                        children: entries.map((Map<String, dynamic> e) {
-                          final bool dir = e['is_dir'] == true;
-                          return _TreeRow(
-                            icon: dir
-                                ? Icons.folder_outlined
-                                : Icons.description_outlined,
-                            iconColor: dir ? AppColors.warn : AppColors.ink3,
-                            label: '${e['name']}',
-                            selected: _selected == e['path'],
-                            onTap: () => _open('${e['path']}'),
-                          );
-                        }).toList(growable: false),
-                      ),
+                child: _treeLoading && _root.isEmpty
+                    ? const _TreePlaceholder(text: '加载中…', depth: 0)
+                    : _treeError != null
+                        ? _TreePlaceholder(text: _treeError!, depth: 0)
+                        : treeRows.isEmpty
+                            ? const _TreePlaceholder(text: '空目录', depth: 0)
+                            : Column(children: treeRows),
               ),
               if (_hint != null) ...<Widget>[
                 const SizedBox(height: 8),
-                Text(_hint!,
-                    style: const TextStyle(fontSize: 11.5, color: AppColors.ink3)),
+                Text(
+                  _hint!,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: _hintError ? AppColors.err : AppColors.ink3,
+                  ),
+                ),
               ],
               const SizedBox(height: 14),
               _header(_selected ?? '未选择文件', <Widget>[
-                if (_selected != null && _editing)
-                  _MiniBtn(label: '保存修改', primary: true, onTap: _save),
+                if (_selected != null && _editing) ...<Widget>[
+                  _MiniBtn(
+                      label: _saving ? '保存中…' : '保存修改',
+                      primary: true,
+                      onTap: _saving ? null : _save),
+                  _MiniBtn(
+                      label: '取消编辑',
+                      onTap: () => setState(() {
+                            _editing = false;
+                            _editor.text = _original;
+                          })),
+                ],
                 if (_selected != null && !_editing)
                   _MiniBtn(
-                      label: '编辑', onTap: () => setState(() => _editing = true)),
-                if (_selected != null)
-                  _MiniBtn(label: '差异', onTap: _showDiff),
-                if (_selected != null)
-                  _MiniBtn(label: '历史', onTap: _showHistory),
-                if (_selected != null)
-                  _MiniBtn(label: '撤销', onTap: _undo),
+                      label: '编辑',
+                      onTap: () => setState(() {
+                            _editor.text = _original;
+                            _editing = true;
+                          })),
+                if (_selected != null) _MiniBtn(label: '差异', onTap: _showDiff),
+                if (_selected != null) _MiniBtn(label: '历史', onTap: _showHistory),
+                if (_selected != null) _MiniBtn(label: '撤销', onTap: _undo),
               ]),
               const SizedBox(height: 8),
               if (_selected == null)
@@ -300,6 +434,7 @@ class _FilePanelState extends State<FilePanel> {
                   controller: _editor,
                   maxLines: null,
                   minLines: 12,
+                  onChanged: (_) => setState(() {}),
                   style: const TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 12,
@@ -324,7 +459,7 @@ class _FilePanelState extends State<FilePanel> {
                   child: SingleChildScrollView(
                     child: SelectableText.rich(
                       TextSpan(
-                        children: core.DartHighlighter.tokenize(_editor.text)
+                        children: core.DartHighlighter.tokenize(_original)
                             .map((core.CodeToken t) => TextSpan(
                                   text: t.text,
                                   style: TextStyle(
@@ -461,17 +596,44 @@ class _FilePanelState extends State<FilePanel> {
   }
 }
 
+class _TreePlaceholder extends StatelessWidget {
+  final String text;
+  final int depth;
+  const _TreePlaceholder({required this.text, required this.depth});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(left: 10 + depth * 14.0, top: 7, bottom: 7),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(text,
+            style: const TextStyle(fontSize: 11.5, color: AppColors.ink4)),
+      ),
+    );
+  }
+}
+
 class _TreeRow extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final String label;
+  final int depth;
+  final bool expandable;
+  final bool expanded;
+  final bool loading;
   final bool selected;
   final VoidCallback onTap;
 
   const _TreeRow({
+    super.key,
     required this.icon,
     required this.iconColor,
     required this.label,
+    this.depth = 0,
+    this.expandable = false,
+    this.expanded = false,
+    this.loading = false,
     required this.selected,
     required this.onTap,
   });
@@ -486,11 +648,29 @@ class _TreeRow extends StatelessWidget {
         hoverColor: AppColors.bgHover,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          padding: EdgeInsets.only(
+              left: 4 + depth * 14.0, right: 8, top: 6.5, bottom: 6.5),
           child: Row(
             children: <Widget>[
+              SizedBox(
+                width: 16,
+                child: expandable
+                    ? (loading
+                        ? const SizedBox(
+                            width: 10,
+                            height: 10,
+                            child: CircularProgressIndicator(strokeWidth: 1.4))
+                        : Icon(
+                            expanded
+                                ? Icons.expand_more_rounded
+                                : Icons.chevron_right_rounded,
+                            size: 15,
+                            color: AppColors.ink4,
+                          ))
+                    : null,
+              ),
               Icon(icon, size: 15, color: iconColor),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   label,
@@ -498,6 +678,7 @@ class _TreeRow extends StatelessWidget {
                   style: TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 12,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                     color: selected ? AppColors.accent : AppColors.ink2,
                   ),
                 ),
@@ -512,9 +693,9 @@ class _TreeRow extends StatelessWidget {
 
 class _MiniBtn extends StatelessWidget {
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final bool primary;
-  const _MiniBtn({required this.label, required this.onTap, this.primary = false});
+  const _MiniBtn({required this.label, this.onTap, this.primary = false});
 
   @override
   Widget build(BuildContext context) {

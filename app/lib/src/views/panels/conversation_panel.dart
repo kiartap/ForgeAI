@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
+import '../../widgets/brand.dart';
+import '../../widgets/markdown_view.dart';
 
 /// 会话区：空状态 Hero + 消息气泡流。
 class ChatView extends StatefulWidget {
@@ -78,23 +80,7 @@ class _HeroView extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  gradient: kBrandGradient,
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: const <BoxShadow>[
-                    BoxShadow(
-                      color: Color(0x402F54EB),
-                      blurRadius: 26,
-                      offset: Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child:
-                    const Icon(Icons.auto_awesome, color: Colors.white, size: 26),
-              ),
+              const BrandTile(size: 58),
               const SizedBox(height: 18),
               const Text(
                 '把需求交给 Agent',
@@ -251,8 +237,8 @@ class _TurnBubble extends StatelessWidget {
     final Widget avatar = Container(
       width: 30,
       height: 30,
+      clipBehavior: turn.role == 'ai' ? Clip.antiAlias : Clip.none,
       decoration: BoxDecoration(
-        gradient: turn.role == 'ai' ? kBrandGradient : null,
         color: turn.role == 'ai'
             ? null
             : isSystem
@@ -267,7 +253,7 @@ class _TurnBubble extends StatelessWidget {
       ),
       alignment: Alignment.center,
       child: turn.role == 'ai'
-          ? const Icon(Icons.auto_awesome, size: 14, color: Colors.white)
+          ? const BrandTile(size: 30)
           : Text(
               isUser ? '我' : '!',
               style: TextStyle(
@@ -348,14 +334,21 @@ class _TurnBubble extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        SelectableText(
-                          turn.text.isEmpty ? '…' : turn.text,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            height: 1.65,
+                        if (isUser)
+                          SelectableText(
+                            turn.text.isEmpty ? '…' : turn.text,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              height: 1.65,
+                              color: textColor,
+                            ),
+                          )
+                        else
+                          MarkdownView(
+                            text: turn.text.isEmpty ? '…' : turn.text,
                             color: textColor,
+                            fontSize: 13.5,
                           ),
-                        ),
                         if (turn.files.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 8),

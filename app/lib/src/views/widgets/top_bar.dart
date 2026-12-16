@@ -39,12 +39,18 @@ class TopBar extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                const Icon(Icons.folder_outlined,
-                    size: 14, color: AppColors.ink4),
+                Icon(
+                    state.isRemote
+                        ? Icons.cloud_outlined
+                        : Icons.folder_outlined,
+                    size: 14,
+                    color: state.isRemote ? AppColors.ok : AppColors.ink4),
                 const SizedBox(width: 7),
                 Flexible(
                   child: Text(
-                    project?.name ?? '未打开项目',
+                    state.isRemote
+                        ? '远程 · ${state.remoteHost}'
+                        : (project?.name ?? '未打开项目'),
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                         fontSize: 12, color: AppColors.ink2),

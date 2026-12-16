@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
+import '../../widgets/brand.dart';
 
 /// 左侧栏：品牌、新建会话、工作区导航、项目列表、设置入口。
 class Sidebar extends StatelessWidget {
@@ -73,7 +74,7 @@ class Sidebar extends StatelessWidget {
                   icon: Icons.extension_outlined,
                   label: '插件与工具',
                   collapsed: collapsed,
-                  badge: '${state.toolRegistry.count}',
+                  badge: '${state.toolCount}',
                   active: showRight && activeTab == 'plugins',
                   onTap: () => onOpenDock('plugins'),
                 ),
@@ -93,7 +94,14 @@ class Sidebar extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 if (!collapsed) const _SectionLabel('工作区'),
-                if (!collapsed)
+                if (!collapsed && state.isRemote)
+                  _ProjectItem(
+                    name: '远程 · ${state.remoteHost}',
+                    path: state.remoteUrl,
+                    active: true,
+                    onTap: () {},
+                  ),
+                if (!collapsed && !state.isRemote)
                   ...state.projects.all.map((p) => _ProjectItem(
                         name: p.name,
                         path: p.rootPath,
@@ -147,15 +155,7 @@ class Sidebar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: <Widget>[
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              gradient: kBrandGradient,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(Icons.auto_awesome, size: 15, color: Colors.white),
-          ),
+          const BrandTile(size: 28),
           if (!collapsed) ...<Widget>[
             const SizedBox(width: 9),
             const Text(

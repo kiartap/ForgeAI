@@ -23,6 +23,98 @@ class _PluginsPanelState extends State<PluginsPanel> {
     super.dispose();
   }
 
+  Widget _remoteView(AppState s) {
+    final List<Map<String, dynamic>> plugins = s.remotePlugins;
+    final List<Map<String, dynamic>> tools = s.remoteTools;
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Expanded(child: _SecTitle('远端插件（只读）')),
+            _SmallBtn(label: '刷新', onTap: () => s.refreshRemotePlugins()),
+          ],
+        ),
+        const Text(
+          '远程模式下插件由服务端管理，新增/授权请在服务端或网页控制台操作。',
+          style: TextStyle(fontSize: 11.5, color: AppColors.ink4),
+        ),
+        const SizedBox(height: 8),
+        if (plugins.isEmpty)
+          const _EmptyBox('远端尚未安装插件')
+        else
+          ...plugins.map((Map<String, dynamic> p) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        const Icon(Icons.extension_outlined,
+                            size: 15, color: AppColors.ink3),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            '${p['name'] ?? p['id']}  v${p['version'] ?? ''}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        Text('${p['phase'] ?? ''}',
+                            style: const TextStyle(
+                                fontSize: 11, color: AppColors.ink3)),
+                      ],
+                    ),
+                    if (((p['permissions'] as List?) ?? <dynamic>[]).isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 5),
+                      Text(
+                        ((p['permissions'] as List?) ?? <dynamic>[])
+                            .map((dynamic e) => e.toString())
+                            .join(' · '),
+                        style: const TextStyle(
+                            fontSize: 11, color: AppColors.ink4),
+                      ),
+                    ],
+                  ],
+                ),
+              )),
+        const SizedBox(height: 16),
+        _SecTitle('远端工具（${tools.length}）'),
+        if (tools.isEmpty)
+          const _EmptyBox('远端暂无已注册工具')
+        else
+          ...tools.map((Map<String, dynamic> t) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text('${t['name'] ?? ''}',
+                          style: const TextStyle(
+                              fontFamily: 'monospace', fontSize: 11.5)),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        '${t['description'] ?? ''}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 11, color: AppColors.ink4),
+                      ),
+                    ),
+                  ],
+                ),
+              )),
+      ],
+    );
+  }
+
   Future<void> _install() async {
     final String raw = _manifest.text.trim();
     if (raw.isEmpty) {
@@ -41,6 +133,7 @@ class _PluginsPanelState extends State<PluginsPanel> {
   @override
   Widget build(BuildContext context) {
     final AppState s = widget.state;
+    if (s.isRemote) return _remoteView(s);
     final List<core.PluginState> plugins = s.pluginManager.all;
     final List<core.RegisteredTool> tools = s.toolRegistry.all;
 

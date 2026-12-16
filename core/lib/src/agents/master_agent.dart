@@ -97,6 +97,9 @@ class MasterAgent extends Agent {
     _subAgents[agent.id] = agent;
   }
 
+  /// 清空已注册子 Agent（切换本地/远程连接时重建）。
+  void clearSubAgents() => _subAgents.clear();
+
   List<SubAgent> get subAgents => _subAgents.values.toList(growable: false);
 
   /// 队列是否正在执行。

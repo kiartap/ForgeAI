@@ -1,8 +1,35 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+
+
+namespace {
+std::wstring WindowIniPath() {
+  wchar_t appdata[MAX_PATH] = {0};
+  if (GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH) == 0) return L"";
+  std::wstring dir = std::wstring(appdata) + L"\\ForgeAI";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\window.ini";
+}
+
+void SaveWindowPlacement(HWND hwnd) {
+  if (!IsWindow(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd)) return;
+  RECT r;
+  if (!GetWindowRect(hwnd, &r)) return;
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w < 400 || h < 300) return;
+  std::wstring ini = WindowIniPath();
+  if (ini.empty()) return;
+  wchar_t buf[32];
+  wsprintfW(buf, L"%d", (int)r.left); WritePrivateProfileStringW(L"window", L"x", buf, ini.c_str());
+  wsprintfW(buf, L"%d", (int)r.top); WritePrivateProfileStringW(L"window", L"y", buf, ini.c_str());
+  wsprintfW(buf, L"%d", w); WritePrivateProfileStringW(L"window", L"w", buf, ini.c_str());
+  wsprintfW(buf, L"%d", h); WritePrivateProfileStringW(L"window", L"h", buf, ini.c_str());
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -64,6 +91,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    case WM_GETMINMAXINFO: {
+      MINMAXINFO* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      info->ptMinTrackSize.x = 980;
+      info->ptMinTrackSize.y = 640;
+      return 0;
+    }
+    case WM_EXITSIZEMOVE:
+      SaveWindowPlacement(hwnd);
+      break;
+    case WM_DESTROY:
+      SaveWindowPlacement(hwnd);
       break;
   }
 

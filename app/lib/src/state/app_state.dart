@@ -8,10 +8,12 @@
 ///  - 模型配置持久化到数据目录 models.json（只存 apiKeyRef，不存明文）。
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:forgeai_core/forgeai_core.dart';
+import 'remote_client.dart';
 
 /// 对话流中的一条消息。
 class ChatTurn {
@@ -65,6 +67,34 @@ class AppState extends ChangeNotifier {
   ServerConfig headlessConfig = ServerConfig();
   bool headlessRunning = false;
   String? headlessTokenHint;
+
+  // ── 连接模式：本地 或 远端/局域网无头服务 ───────────────────────
+  RemoteClient? _remote;
+  bool remoteMode = false;
+  bool remoteConnected = false;
+  String remoteUrl = '';
+  String remoteError = '';
+  File? _remoteConfigFile;
+  List<Map<String, dynamic>> remotePlugins = <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> remoteTools = <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> remoteModelsJson = <Map<String, dynamic>>[];
+  List<Task> _remoteTasks = <Task>[];
+  ChatTurn? _remotePending;
+  bool _remotePolling = false;
+  String? _remoteJobId;
+
+  bool get isRemote => remoteMode && remoteConnected && _remote != null;
+  String get remoteHost {
+    try {
+      final Uri u = Uri.parse(remoteUrl);
+      if (u.hasPort) return '${u.host}:${u.port}';
+      return u.host;
+    } catch (_) {
+      return remoteUrl;
+    }
+  }
+  int get toolCount => isRemote ? remoteTools.length : toolRegistry.count;
+  int get pluginCount => isRemote ? remotePlugins.length : pluginManager.all.length;
 
   AppState() : projects = ProjectManager(logger: Logger()) {
     _init();
@@ -155,6 +185,10 @@ class AppState extends ChangeNotifier {
       // 7) 默认项目（应用目录下 workspace）。
       _ensureDefaultProject();
 
+      _remoteConfigFile =
+          File('${dataDir.path}${Platform.pathSeparator}remote.json');
+      await _restoreRemote(store);
+
       ready = true;
       notifyListeners();
     } catch (e) {
@@ -223,6 +257,7 @@ class AppState extends ChangeNotifier {
       'build',
       'test'
     ];
+    master.clearSubAgents();
     for (final String role in roles) {
       final bool coding = role == 'code' || role == 'review';
       master.registerSubAgent(SubAgent(
@@ -371,9 +406,13 @@ class AppState extends ChangeNotifier {
   }
 
   /// 提交需求：后台执行，不阻塞 UI；期间可取消。
-  Future<void> submitRequirement(String requirement) async {
+  Future<void> submitRequirement(String requirement, {bool planMode = false}) async {
     final String text = requirement.trim();
     if (text.isEmpty || busy) return;
+    if (isRemote) {
+      await _submitRemote(text, planMode: planMode);
+      return;
+    }
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
     _safeNotify();
@@ -403,6 +442,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> cancelAll() async {
+    if (isRemote) {
+      try {
+        await _remote!.cancel();
+      } catch (e) {
+        remoteError = '取消失败：$e';
+      }
+      _safeNotify();
+      return;
+    }
     master.queue.cancelAll();
     _safeNotify();
   }
@@ -420,6 +468,22 @@ class AppState extends ChangeNotifier {
     required String modelId,
     required String apiKey,
   }) async {
+    if (isRemote) {
+      final Map<String, dynamic> r = await _remote!.configureModel(
+        <String, dynamic>{
+          'name': '默认模型',
+          'base_url': baseUrl,
+          'model_id': modelId,
+          'api_key': apiKey,
+        },
+      );
+      if (r['ok'] != true) {
+        throw RemoteException((r['message'] ?? r['error'] ?? '保存失败').toString());
+      }
+      await _reloadRemoteModels();
+      _safeNotify();
+      return;
+    }
     await models.configure(
       id: 'default',
       name: '默认模型',
@@ -432,6 +496,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> testModel() async {
+    if (isRemote) {
+      try {
+        final Map<String, dynamic> r = await _remote!.testModel();
+        return r['ok'] == true;
+      } catch (_) {
+        return false;
+      }
+    }
     final ModelConfig? cfg = models.get('default');
     if (cfg == null) return false;
     return models.client.testConnection(cfg);
@@ -446,13 +518,19 @@ class AppState extends ChangeNotifier {
     return content;
   }
 
-  List<Task> get tasks => master.queue.tasks;
+  List<Task> get tasks => isRemote ? _remoteTasks : master.queue.tasks;
 
   List<SubAgent> get subAgents => master.subAgents;
 
   void assignAgent(String role, String agentId) {
     master.roleAssignments[role] = agentId;
     _safeNotify();
+    if (isRemote) {
+      unawaited(_remote!.assignAgent(role, agentId).catchError((Object e) {
+        remoteError = '分配失败：$e';
+        _safeNotify();
+      }));
+    }
   }
 
   /// 单任务控制：pause / resume / cancel / retry / rerun。
@@ -481,6 +559,469 @@ class AppState extends ChangeNotifier {
     logger.info('ui', '$action $id -> $ok');
     _safeNotify();
     return ok;
+  }
+
+  // ── 连接模式：本地 / 远程无头服务 ───────────────────────────────
+
+  File _remoteJsonFile() {
+    final Directory dataDir =
+        Directory('${_baseDir()}${Platform.pathSeparator}data');
+    if (!dataDir.existsSync()) dataDir.createSync(recursive: true);
+    return File('${dataDir.path}${Platform.pathSeparator}remote.json');
+  }
+
+  Future<void> _restoreRemote(SecretStore store) async {
+    try {
+      final File f = _remoteConfigFile ?? _remoteJsonFile();
+      if (!f.existsSync()) return;
+      final Object? decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final String url = (decoded['url'] ?? '').toString();
+      final bool active = decoded['active'] == true;
+      remoteUrl = url;
+      if (url.isEmpty || !active) return;
+      final String token = await store.getDecrypted('remote/token') ?? '';
+      if (token.isEmpty) return;
+      await connectRemote(url, token);
+    } catch (e) {
+      remoteError = '自动连接远程服务失败：$e';
+      remoteMode = false;
+      remoteConnected = false;
+      _remote?.close();
+      _remote = null;
+    }
+  }
+
+  /// 连接远程 ForgeAI 无头服务：登录、拉取模型/Agent/插件/工具并切换为远程模式。
+  Future<void> connectRemote(String url, String token) async {
+    final String normalized = RemoteClient.normalizeUrl(url);
+    if (normalized.isEmpty) throw RemoteException('请填写服务地址');
+    final RemoteClient client = RemoteClient(normalized);
+    await client.login(token);
+    final Map<String, dynamic> modelsResp = await client.getJson('/api/models');
+    final Map<String, dynamic> agentsResp = await client.agents();
+    final Map<String, dynamic> toolsResp = await client.tools();
+    final Map<String, dynamic> pluginsResp = await client.plugins();
+
+    _remote?.close();
+    _remote = client;
+    remoteUrl = normalized;
+    remoteMode = true;
+    remoteConnected = true;
+    remoteError = '';
+    _remoteTasks = <Task>[];
+
+    remoteModelsJson = ((modelsResp['models'] as List?) ?? <dynamic>[])
+        .whereType<Map>()
+        .map((Map e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+    _applyRemoteModels();
+
+    master.roleAssignments.clear();
+    master.clearSubAgents();
+    final List<dynamic> agentsList = (agentsResp['agents'] as List?) ?? <dynamic>[];
+    for (final Object? a in agentsList) {
+      if (a is! Map) continue;
+      final String id = (a['id'] ?? '').toString();
+      final String role = (a['role'] ?? '').toString();
+      if (id.isEmpty || role.isEmpty) continue;
+      master.registerSubAgent(SubAgent(
+        id: id,
+        role: role,
+        description: (a['description'] ?? '').toString(),
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: (a['model_config_id'] ?? 'default').toString(),
+      ));
+    }
+    final Object? assign = agentsResp['assignments'];
+    if (assign is Map) {
+      assign.forEach((Object? k, Object? v) {
+        if (k != null && v != null) master.roleAssignments[k.toString()] = v.toString();
+      });
+    }
+
+    remoteTools = ((toolsResp['tools'] as List?) ?? <dynamic>[])
+        .whereType<Map>()
+        .map((Map e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+    remotePlugins = ((pluginsResp['plugins'] as List?) ?? <dynamic>[])
+        .whereType<Map>()
+        .map((Map e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+
+    // 持久化连接（Token 加密存储，明文不落盘）。
+    try {
+      final SecretStore? store = secrets;
+      if (store != null) await store.setEncrypted('remote/token', token);
+      final File f = _remoteConfigFile ?? _remoteJsonFile();
+      f.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'url': normalized,
+        'active': true,
+      }));
+    } catch (e) {
+      logger.warn('remote', '保存连接配置失败：$e');
+    }
+    logger.info('remote', '已连接 $normalized');
+    _safeNotify();
+  }
+
+  void _applyRemoteModels() {
+    models.loadFromJsonString('[]');
+    for (final Map<String, dynamic> m in remoteModelsJson) {
+      try {
+        final ModelConfig cfg = ModelConfig.fromJson(m);
+        if (cfg.id.isEmpty) continue;
+        models.register(ModelConfig(
+          id: cfg.id,
+          name: cfg.name,
+          baseUrl: cfg.baseUrl,
+          apiKeyRef: 'remote/${cfg.id}/key',
+          modelId: cfg.modelId,
+          temperature: cfg.temperature,
+          maxTokens: cfg.maxTokens,
+          timeout: cfg.timeout,
+          maxRetries: cfg.maxRetries,
+        ));
+      } catch (_) {
+        continue;
+      }
+    }
+  }
+
+  Future<void> _reloadRemoteModels() async {
+    final RemoteClient? c = _remote;
+    if (c == null || !remoteConnected) return;
+    final Map<String, dynamic> modelsResp = await c.getJson('/api/models');
+    remoteModelsJson = ((modelsResp['models'] as List?) ?? <dynamic>[])
+        .whereType<Map>()
+        .map((Map e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
+    _applyRemoteModels();
+  }
+
+  /// 断开远程服务，恢复本地工作区模式。
+  Future<void> disconnectRemote() async {
+    _remote?.close();
+    _remote = null;
+    remoteMode = false;
+    remoteConnected = false;
+    remoteError = '';
+    _remoteTasks = <Task>[];
+    _remotePending = null;
+    _remotePolling = false;
+    _remoteJobId = null;
+    busy = false;
+    master.roleAssignments.clear();
+    if (ready && workspace != null) _registerAgents();
+    if (_modelsFile != null) models.loadFromFile(_modelsFile!);
+    try {
+      final File f = _remoteConfigFile ?? _remoteJsonFile();
+      f.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'url': remoteUrl,
+        'active': false,
+      }));
+    } catch (_) {}
+    logger.info('remote', '已断开，切回本地模式');
+    _safeNotify();
+  }
+
+  Future<void> refreshRemotePlugins() async {
+    final RemoteClient? c = _remote;
+    if (c == null || !isRemote) return;
+    try {
+      final Map<String, dynamic> toolsResp = await c.tools();
+      final Map<String, dynamic> pluginsResp = await c.plugins();
+      remoteTools = ((toolsResp['tools'] as List?) ?? <dynamic>[])
+          .whereType<Map>()
+          .map((Map e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+      remotePlugins = ((pluginsResp['plugins'] as List?) ?? <dynamic>[])
+          .whereType<Map>()
+          .map((Map e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+      _safeNotify();
+    } catch (e) {
+      remoteError = '刷新失败：$e';
+      _safeNotify();
+    }
+  }
+
+  // ── 远端需求执行（异步任务 + 轮询） ─────────────────────────────
+
+  Future<void> _submitRemote(String text, {bool planMode = false}) async {
+    turns.add(ChatTurn(role: 'user', text: text));
+    busy = true;
+    _remoteTasks = <Task>[];
+    final ChatTurn pending =
+        ChatTurn(role: 'ai', title: 'ForgeAI · 执行中', text: '正在提交到远端…');
+    _remotePending = pending;
+    turns.add(pending);
+    logger.info('remote', '提交需求到 $remoteHost');
+    _safeNotify();
+    try {
+      final Map<String, dynamic> r =
+          await _remote!.submitRequirement(text, planMode: planMode);
+      if (r['status'] == 202 && r['job_id'] != null) {
+        _remoteJobId = r['job_id'].toString();
+      } else if (r['ok'] == true && r['id'] != null) {
+        _remoteJobId = r['id'].toString();
+        _applyRemoteJob(r, finalPass: true);
+        return;
+      } else {
+        throw RemoteException((r['message'] ?? r['error'] ?? '提交失败').toString());
+      }
+      _remotePolling = true;
+      while (_remotePolling && !_disposed) {
+        final Map<String, dynamic> j = await _remote!.job(_remoteJobId!);
+        if (!_disposed && j['ok'] != true) {
+          throw RemoteException((j['message'] ?? j['error'] ?? '查询任务失败').toString());
+        }
+        final String state = (j['state'] ?? '').toString();
+        _applyRemoteJob(j, finalPass: state != 'running');
+        if (state != 'running') break;
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      }
+    } catch (e) {
+      _removeRemotePending();
+      turns.add(ChatTurn(
+          role: 'system', title: '执行失败', text: e.toString(), error: true));
+      busy = false;
+      _remotePolling = false;
+      _safeNotify();
+    }
+  }
+
+  void _removeRemotePending() {
+    if (_remotePending != null) {
+      turns.remove(_remotePending);
+      _remotePending = null;
+    }
+  }
+
+  void _applyRemoteJob(Map<String, dynamic> j, {required bool finalPass}) {
+    final Object? plan = j['plan'];
+    if (plan is Map) lastPlan = Map<String, dynamic>.from(plan);
+
+    final List<Task> mapped = <Task>[];
+    final List<dynamic> rawTasks = (j['tasks'] as List?) ?? <dynamic>[];
+    final Map<String, String> titleById = <String, String>{};
+    for (final Object? raw in rawTasks) {
+      if (raw is! Map) continue;
+      final String id = (raw['id'] ?? '').toString();
+      final String title = (raw['title'] ?? id).toString();
+      titleById[id] = title;
+      final Task t = Task(
+        id: id,
+        title: title,
+        description: (raw['description'] ?? '').toString(),
+        role: (raw['role'] ?? '').toString(),
+        dependsOn: ((raw['depends_on'] as List?) ?? <dynamic>[])
+            .map((dynamic e) => e.toString())
+            .toList(growable: false),
+      );
+      t.state = (raw['state'] ?? 'pending').toString();
+      t.error = raw['error']?.toString();
+      mapped.add(t);
+    }
+    _remoteTasks = mapped;
+
+    if (!finalPass && _remotePending != null) {
+      final int done = mapped.where((Task t) => t.state == 'done').length;
+      final StringBuffer sb = StringBuffer();
+      if (mapped.isEmpty) {
+        sb.write('正在规划任务…');
+      } else {
+        sb.write('正在执行 $done/${mapped.length} 个任务\n');
+        for (final Task t in mapped) {
+          final String mark = t.state == 'done'
+              ? '✓'
+              : t.state == 'failed'
+                  ? '✗'
+                  : t.state == 'running'
+                      ? '▸'
+                      : '·';
+          sb.write('\n- $mark ${t.title}（${t.role} · ${t.state}）');
+        }
+      }
+      _remotePending!.text = sb.toString();
+      _safeNotify();
+      return;
+    }
+    if (!finalPass) return;
+
+    _removeRemotePending();
+    final String state = (j['state'] ?? '').toString();
+    if (state == 'cancelled') {
+      turns.add(ChatTurn(role: 'system', title: '已取消', text: '任务已取消。'));
+    } else if (state == 'failed') {
+      turns.add(ChatTurn(
+          role: 'system',
+          title: '执行失败',
+          text: (j['error'] ?? '未知错误').toString(),
+          error: true));
+    } else {
+      final Object? results = j['results'];
+      int produced = 0;
+      if (results is Map && results.isNotEmpty) {
+        // 按任务顺序输出；未在 tasks 中的结果排在后面。
+        final List<String> ids = <String>[
+          ...mapped.map((Task t) => t.id).where(results.containsKey),
+          ...results.keys.map((dynamic k) => k.toString()).where(
+              (String k) => !mapped.any((Task t) => t.id == k)),
+        ];
+        for (final String id in ids) {
+          final Object? rr = results[id];
+          if (rr is! Map) continue;
+          final Map<String, dynamic> r = Map<String, dynamic>.from(rr);
+          final Map<String, dynamic> out = r['output'] is Map
+              ? Map<String, dynamic>.from(r['output'] as Map)
+              : <String, dynamic>{};
+          final String text = (out['model_output'] ?? '').toString().trim();
+          final List<String> files = <String>[];
+          final Object? applied = r['applied'] ?? out['applied'];
+          if (applied is Map && applied['edits'] is List) {
+            for (final Object? e in applied['edits'] as List) {
+              if (e is Map && e['ok'] == true && e['path'] != null) {
+                files.add(e['path'].toString());
+                _recordChange(e['path'].toString(),
+                    ((e['diff'] as List?) ?? <dynamic>[]).length);
+              }
+            }
+          }
+          final Object? toolOut = out['tool_output'];
+          if (toolOut is Map && toolOut['tools_used'] is List) {
+            for (final Object? t in toolOut['tools_used'] as List) {
+              if (t is Map &&
+                  t['ok'] == true &&
+                  (t['name'] == 'fs.write' || t['name'] == 'fs.create')) {
+                final Object? res = t['result'];
+                if (res is Map && res['path'] != null) {
+                  files.add(res['path'].toString());
+                  _recordChange(res['path'].toString(),
+                      (res['diff_lines'] as num?)?.toInt() ?? 0);
+                }
+              }
+            }
+          }
+          final String title = titleById[id] ?? id;
+          final String rState = (r['state'] ?? 'done').toString();
+          if (r['error'] != null) {
+            turns.add(ChatTurn(
+                role: 'system',
+                title: '$title 执行失败',
+                text: r['error'].toString(),
+                error: true,
+                files: files));
+          } else {
+            turns.add(ChatTurn(
+              role: 'ai',
+              title: '$title · $rState',
+              text: text.isEmpty ? (files.isEmpty ? '已完成' : '已写入文件') : text,
+              files: files,
+            ));
+          }
+          produced++;
+        }
+      }
+      if (produced == 0) {
+        turns.add(ChatTurn(role: 'ai', title: 'ForgeAI', text: '需求已执行完成。'));
+      }
+    }
+    busy = false;
+    _remotePolling = false;
+    _remoteJobId = null;
+    logger.info('remote', '任务结束：$state');
+    _safeNotify();
+  }
+
+  // ── 统一文件操作（本地 Workspace / 远程 API 双后端） ────────────
+
+  Future<List<Map<String, dynamic>>> fsList(String dir) async {
+    if (isRemote) return _remote!.listFiles(dir);
+    final Workspace? ws = workspace;
+    if (ws == null) return <Map<String, dynamic>>[];
+    final List<FileSystemEntity> entries = ws.repo.list(dir);
+    entries.sort((FileSystemEntity a, FileSystemEntity b) {
+      final bool da = a is Directory;
+      final bool db = b is Directory;
+      if (da != db) return da ? -1 : 1;
+      return a.path.compareTo(b.path);
+    });
+    return entries.map((FileSystemEntity e) {
+      final String name = e.path.replaceAll('\\', '/').split('/').last;
+      final String rel = dir.isEmpty ? name : '$dir/$name';
+      return <String, dynamic>{'name': name, 'path': rel, 'is_dir': e is Directory};
+    }).toList(growable: false);
+  }
+
+  Future<String> fsRead(String path) async {
+    if (isRemote) return _remote!.readFile(path);
+    final Workspace? ws = workspace;
+    if (ws == null) throw StateError('请先打开项目');
+    return ws.repo.read(path);
+  }
+
+  /// 写文件：本地/远程覆盖已有文件都必须经过确认弹窗。
+  Future<void> fsWrite(String path, String content) async {
+    if (isRemote) {
+      Map<String, dynamic> r = await _remote!.writeFile(path, content);
+      if (r['status'] == 409 && r['confirm_token'] != null) {
+        final String detail = (r['message'] ?? '覆盖已有文件: $path').toString();
+        final Future<bool> Function(String, String, String)? cb = confirmDialog;
+        final bool ok = cb == null ? false : await cb(path, 'overwrite', detail);
+        if (!ok) throw RemoteException('覆盖文件未获用户确认: $path');
+        r = await _remote!.confirmFile(r['confirm_token'].toString());
+        if (r['ok'] != true) {
+          throw RemoteException((r['message'] ?? r['error'] ?? '确认失败').toString());
+        }
+        return;
+      }
+      if (r['ok'] != true) {
+        throw RemoteException((r['message'] ?? r['error'] ?? '保存失败').toString());
+      }
+      return;
+    }
+    final Workspace? ws = workspace;
+    if (ws == null) throw StateError('请先打开项目');
+    // confirmed 默认 false：覆盖已有文件时走 requestConfirm → UI 弹窗确认。
+    await ws.writeFile(path, content, reason: 'ui-edit');
+    _safeNotify();
+  }
+
+  Future<void> fsCreate(String path) async {
+    if (isRemote) {
+      await _remote!.createFile(path);
+      return;
+    }
+    final Workspace? ws = workspace;
+    if (ws == null) throw StateError('请先打开项目');
+    ws.createFile(path, '');
+    _safeNotify();
+  }
+
+  Future<String?> fsUndo(String path) async {
+    if (isRemote) {
+      final Map<String, dynamic> r = await _remote!.undo(path);
+      if (r['ok'] != true) return null;
+      return r['restored'] == true ? '' : null;
+    }
+    final String? content = workspace?.undo(path);
+    _safeNotify();
+    return content;
+  }
+
+  Future<List<Map<String, dynamic>>> fsHistory(String path) async {
+    if (isRemote) return _remote!.history(path);
+    return workspace?.history(path) ?? <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> fsDiff(String before, String after) async {
+    if (isRemote) return _remote!.diff(before, after);
+    final Workspace? ws = workspace;
+    if (ws == null) return <Map<String, dynamic>>[];
+    return ws.diffText(before, after);
   }
 
   /// 插件列表安装与生命周期（简单封装）。
