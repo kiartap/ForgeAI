@@ -543,7 +543,8 @@ install_docker_mode() {
 
   step "启动容器（首次会拉取镜像或本地构建，可能需要几分钟）…"
   local pulled=0
-  if "${DOCKER_CMD[@]}" compose pull >/dev/null 2>&1; then
+  # 必须在安装目录执行，确保 docker compose 读取同目录的 .env（FORGEAI_TOKEN 等）
+  if (cd "$FORGEAI_HOME" && "${DOCKER_CMD[@]}" compose pull) >/dev/null 2>&1; then
     pulled=1
     ok "已拉取镜像 ghcr.io/kiartap/forgeai:latest"
   else
@@ -558,7 +559,7 @@ install_docker_mode() {
       rm -rf "$FORGEAI_HOME/src"
       git clone --depth 1 "https://github.com/${FORGEAI_REPO}.git" "$FORGEAI_HOME/src" || die "克隆仓库失败，无法本地构建镜像"
     fi
-    "${DOCKER_CMD[@]}" compose build || die "本地构建镜像失败"
+    (cd "$FORGEAI_HOME" && "${DOCKER_CMD[@]}" compose build) || die "本地构建镜像失败"
   fi
   (cd "$FORGEAI_HOME" && "${DOCKER_CMD[@]}" compose up -d --remove-orphans) || die "启动容器失败"
 
