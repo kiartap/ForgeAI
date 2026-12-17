@@ -29,6 +29,7 @@ import '../runtime/activity_merge.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../plugins/mcp_client.dart';
+import '../agents/self_config_tools.dart';
 import '../plugins/mcp_config.dart';
 import '../plugins/plugin.dart';
 import '../plugins/plugin_host.dart';
@@ -232,9 +233,21 @@ class WebServer {
       unawaited(_bootstrapMcp());
     }
     this.filePolicy = filePolicy ?? PermissionPolicy();
-    // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
+    // 读写与终端能力默认开启：Agent 需要自己干活、自己装工具。
+    // 危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
     this.filePolicy.grant(Permission.write);
+    this.filePolicy.grant(Permission.terminal);
+    // 自我配置工具：技能 / MCP / 环境装着走，模型遇到缺口能自己补。
+    registerSelfConfigTools(
+      toolRegistry,
+      policy: this.filePolicy,
+      skills: _skills,
+      mcp: mcp,
+      mcpStore: mcpStore,
+      reloadMcp: _bootstrapMcp,
+      dataDir: dataDir,
+    );
   }
 
   /// 启动时连接 mcp.json 中启用的 server。失败只记日志，不影响主服务。

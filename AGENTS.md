@@ -1,7 +1,7 @@
 # ForgeAI — Agent 工作约定
 
-给在本仓库里工作的 AI Agent（ForgeAI 自身、Codex、Claude Code、Cursor 等）看的项目说明。
-README.md 是给人看的，本文件是给 Agent 看的：**命令、边界、易踩的坑**。
+本文件是 ForgeAI 运行时自动注入给每个 Agent 的项目说明：**命令、边界、易踩的坑**。
+README.md 是给人看的；这里只写当前项目里真实成立的事实，不写给别的工具看的迁移说明。
 
 ## 目录职责
 
@@ -34,7 +34,7 @@ cd headless && dart bin/serve.dart --host 127.0.0.1 --port 8899 \
 1. **改完必须跑测试**：`core` 任何改动都要过 `dart test`；失败就修到过，不许注释掉用例。
 2. **不引第三方依赖到 core**：`core` 只允许 `crypto`。需要新能力就自己写（参考 `repo_map.dart`）。
 3. **路径必须真实**：写文件前用 `fs.list` 确认父目录存在；`path` 是项目内相对路径（如 `lib/src/x.dart`），不要写绝对路径。
-4. **安全边界**：所有文件访问走 `FileRepository`/`Workspace`（含 symlink 逃逸校验），不要直接 `File()` 绕过去；`terminal.run` 只在项目根内执行。
+4. **安全边界**：所有文件访问走 `FileRepository`/`Workspace`（含 symlink 逃逸校验），不要直接 `File()` 绕过去；`terminal.run` 默认在项目根内执行，确有必要可用 `cwd`/绝对路径（权限已放开），但不要动项目外的用户数据。
 5. **模型调用**：统一走 `ModelClient`（带重试/超时/取消/流式），不要自己发 HTTP。
 6. **UI 改动两处都要看**：桌面端 `app/` 与网页端 `console.html` 是两套实现，只改一边会被用户发现。
 7. **不要提交临时文件**：`_probe.dart`、`/tmp` 下的脚本、测试数据都不进仓库。
@@ -43,3 +43,4 @@ cd headless && dart bin/serve.dart --host 127.0.0.1 --port 8899 \
 
 - 系统提示词里的「项目结构」由 `RepoMapBuilder` 生成（按任务相关度排序的文件 + 顶层符号）。
 - 更早对话被压缩后会以摘要形式注入；摘要丢了具体文件名时，用 `fs.search` 重新确认，不要凭印象写路径。
+- 上面的规则和结构每次都由宿主实时生成，不要往本文件里写"交接给下一个 Agent"的临时状态。

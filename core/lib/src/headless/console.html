@@ -2045,7 +2045,8 @@ function renderEnvPanel(body) {
   const ok = tools.filter((t) => t.ok).length;
   const missing = tools.filter((t) => !t.ok);
   let html = '<div class="panel-section"><div class="sec-title">环境自检 · ' + ok + '/' + tools.length + ' 可用</div>' +
-    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 跑命令用的就是这个环境。缺命令时它会在工具结果里收到“缺什么、怎么绕、怎么装”的提示，不再瞎试探。额外目录会插到 PATH 最前面，静态二进制丢进去就能用，不需要 root。</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 跑命令用的就是这个环境。缺命令时它会在工具结果里收到“缺什么、怎么绕、怎么装”的提示，不再瞎试探。额外目录会插到 PATH 最前面，静态二进制丢进去就能用，不需要 root。' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 自己也有 <b class="mono">env.list / env.install</b>：缺什么它会自己查、自己装（装不动就换替代命令），不用你手动补。</div>' +
     '<div class="settings-about-row"><span>包管理器</span><b class="mono">' + esc(env.pm || '未识别') + '</b></div>' +
     '<div class="settings-about-row"><span>可放二进制</span><b class="mono" style="word-break:break-all;text-align:right">' + esc(env.binDir || '（需 --data-dir）') + '</b></div>' +
     '<div class="form-actions" style="margin-top:9px">' +

@@ -366,6 +366,17 @@ class Toolchain {
         ];
     }
     try {
+      // 运行镜像构建后清过 apt 列表，装包前先同步一次索引（失败不致命）。
+      if (pm == 'apt-get') {
+        try {
+          await Process.run(
+            cmd.first == 'sudo' ? 'sudo' : 'apt-get',
+            cmd.first == 'sudo' ? <String>['apt-get', 'update'] : <String>['update'],
+            environment: <String, String>{'DEBIAN_FRONTEND': 'noninteractive'},
+            includeParentEnvironment: true,
+          ).timeout(const Duration(minutes: 2));
+        } catch (_) {}
+      }
       final ProcessResult r = await Process.run(
         cmd.first,
         cmd.skip(1).toList(),

@@ -13,6 +13,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'agent.dart';
+import 'self_config_tools.dart';
 import 'sub_agent.dart';
 import 'prompt_hooks.dart';
 import '../bus/message_bus.dart';
@@ -569,6 +570,10 @@ class MasterAgent extends Agent {
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
+      planSystem = '$planSystem\n\n'
+          '拆任务时按真实能力规划：子 Agent 可以自己装命令、自己写技能、自己接 MCP，'
+          '所以环境缺工具不是拆掉这一步的理由，写进任务让它自扩即可。\n'
+          '$selfConfigGuide';
       // 项目规约 + 仓库结构：拆任务时就知道有哪些模块、文件该落在哪。
       if (contextProvider != null) {
         try {

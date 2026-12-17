@@ -98,6 +98,7 @@ bash scripts/update.sh --force    # 强制重装当前最新版本
 - **浅色工作台 UI**：桌面端与网页端统一白灰分层设计，使用深墨蓝「F / 铁砧」应用图标；聊天支持 Markdown（标题/列表/加粗/行内代码/代码块）；文件树支持递归懒加载展开；文件区采用高亮/编辑切换式视图，覆盖保存统一走确认弹窗。
 - **桌面端连接远程服务**：设置中可切换到远端/局域网无头服务（地址 + 访问 Token，Token 加密保存在本机），共用远端工作区的文件、模型、Agent 分配与需求执行；桌面端支持版本检查与一键更新（只替换程序目录，`~/ForgeAI` 数据不丢）；窗口标题、默认/最小尺寸与位置尺寸记忆（Linux GTK / Windows Win32 原生实现）。
 - **环境自检与工具链**：宿主启动时探测 `git / curl / wget / unzip / tar / xz / file / python3 / node / npm / rg / jq / make / gcc / ffmpeg`，网页端「设置 → 环境」一眼看到缺什么、版本多少；缺失命令时 `terminal.run` 的结果里直接带 `hint`（例如「没有 unzip 就用 `python3 -m zipfile -e`」「apt-get install -y unzip」），模型不会再拿同一条命令反复撞。额外目录与数据目录 `bin/` 会插到 PATH 最前面，静态二进制丢进去即可用，不需要 root；识别到 apt / apk / dnf 时可一键安装缺失命令。Docker 镜像已内置上述常用工具（含 python3、nodejs、ripgrep、gcc），并提供 `/data/bin` 兜底。
+- **Agent 自我扩展（给 AI 自己用的工具）**：内置 9 个元工具——`env.list` / `env.install` 让 Agent 自己查环境、自己装命令（apt / apk / dnf，无 root 时回落 `/data/bin`），`skill.list/read/save` 让它把摸索出的流程写成项目技能、下轮自动带上，`mcp.list/add/remove` 让它用一行命令给当前项目接一个 stdio MCP server 并立即重连，`self.status` 用来排查「我为什么干不了这件事」。这些工具受 `PermissionPolicy` 约束（读 read / 写 write / 装包 terminal），全部落在项目 `.forgeai/` 或数据目录，可查可回滚；Docker 镜像给 `forgeai` 配了免密 sudo，容器里也能真的装包。
 - **双编译模式**：Docker（隔离 + 资源限制）与原生（复用系统工具 + 一键安装脚本），统一返回 stdout/stderr/exitCode/状态。
 - **插件系统**：manifest 声明权限，插件仅通过 JSON-RPC 桥访问宿主能力，未授权不能碰文件/网络/终端；崩溃隔离；插件工具可被模型调用。
 - **计划模式（三档）**：输入框「计划」芯片可选「直接执行 / 计划后确认 / 计划后自动应用」。计划档下改文件只算 diff 不落盘，任务结束出计划卡（文件、`+/-`、可展开 diff、应用 / 放弃），应用后可一键「撤销本次」；自动档跑完直接落盘，同样保留撤销。

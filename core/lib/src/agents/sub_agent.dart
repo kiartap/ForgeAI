@@ -21,6 +21,7 @@ import '../models/model_config.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import 'prompt_hooks.dart';
+import 'self_config_tools.dart';
 import '../rpc/message_schema.dart';
 import '../runtime/cancellation.dart';
 import '../tools/logger.dart';
@@ -710,6 +711,15 @@ class SubAgent extends Agent {
     if (configId != null && models.has(configId)) {
       String prompt = const JsonEncoder.withIndent('  ').convert(context);
       final StringBuffer sys = StringBuffer(rolePrompt(role));
+      sys
+        ..writeln()
+        ..writeln('执行准则：')
+        ..writeln('- 先确认现状再动手：不确定文件/命令/路径就先 fs.list / fs.search / env.list，禁止凭印象编造。')
+        ..writeln('- 同一个命令或写法连续失败两次就换思路，不要原样重试；读 stderr 的真实报错再决定下一步。')
+        ..writeln('- 缺能力不要停在"做不到"：见下方自我扩展，自己补工具、补命令、补技能。')
+        ..writeln('- 交付前自测：能跑就跑、能编译就编译，把实际输出写进汇报，不要把"应该可以"当结果。')
+        ..writeln()
+        ..writeln(selfConfigGuide);
       if (description.trim().isNotEmpty) {
         sys
           ..writeln()
@@ -725,7 +735,7 @@ class SubAgent extends Agent {
         sys
           ..writeln()
           ..writeln(
-              '你继承了 ${inheritFrom ?? '旧子 Agent'} 的总结（仅作背景参考，当前任务与它冲突时以当前任务为准）：')
+              '上游任务留下的结论（背景参考；与当前任务或现场核实结果冲突时，以当前任务为准）：')
           ..writeln(inheritedSummary.trim());
       }
       if (contextSummary.trim().isNotEmpty) {

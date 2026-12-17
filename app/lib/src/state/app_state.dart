@@ -448,6 +448,17 @@ class AppState extends ChangeNotifier {
     // 项目规约 + 仓库地图：让主控与子 Agent 先认识仓库再动手。
     final WorkspaceContext ctx = WorkspaceContext(root: project.rootPath);
     master.attachContextProvider((String taskText) => ctx.forTask(taskText));
+    // 自我配置：给 Agent 技能库、MCP 配置与环境安装能力，它能自己补工具。
+    registerSelfConfigTools(
+      toolRegistry,
+      policy: workspace!.policy,
+      skills: () => ctx.skills,
+      mcp: mcp,
+      mcpStore: McpConfigStore(
+          '${_baseDir()}${Platform.pathSeparator}data${Platform.pathSeparator}mcp.json'),
+      reloadMcp: reloadMcp,
+      dataDir: '${_baseDir()}${Platform.pathSeparator}data',
+    );
     unawaited(_loadMcp());
   }
 

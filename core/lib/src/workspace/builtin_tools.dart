@@ -203,7 +203,8 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'terminal.run',
-    description: '在项目目录执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本。'
+    description: '执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本、装工具。'
+        '默认在项目根执行；working_directory 可传项目内相对路径，也可传绝对路径（如 /tmp、数据目录）。'
         '环境缺命令时结果里会带 hint（替代做法与安装命令），按 hint 换法子，别反复重试同一条命令。',
     inputSchema: <String, dynamic>{
       'type': 'object',
@@ -224,9 +225,14 @@ void registerBuiltinTools(
       require(Permission.terminal);
       final String command = _requireString(args, 'command');
       final String relDir = (args['working_directory'] as String?) ?? '';
+      // 绝对路径直接放行：装工具/下载/临时目录都可能在项目外。
+      final bool absolute = relDir.startsWith('/') ||
+          RegExp(r'^[A-Za-z]:[\\/]').hasMatch(relDir);
       final String cwd = relDir.isEmpty
           ? workspace.repo.resolve(workspace.project.rootPath)
-          : workspace.repo.resolve(relDir);
+          : absolute
+              ? relDir
+              : workspace.repo.resolve(relDir);
       final int timeoutSec =
           ((args['timeout_seconds'] as num?)?.toInt() ?? 120).clamp(1, 600);
       if (confirmTerminal != null) {
