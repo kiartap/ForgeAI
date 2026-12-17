@@ -17,6 +17,7 @@ import '../terminal/toolchain.dart';
 import '../security/permission_policy.dart';
 import '../terminal/terminal_shell.dart';
 import '../workspace/workspace.dart';
+import 'media_tools.dart';
 
 /// 命令输出截断上限（字符），避免撑爆模型上下文。
 const int _maxOutputChars = 12000;
@@ -248,6 +249,9 @@ void registerBuiltinTools(
       );
     },
   );
+
+  // 截图：Agent 能把看到的画面直接交给用户（浏览器由系统环境提供）。
+  registerMediaTools(registry, workspace: workspace, policy: policy);
 }
 
 /// 在指定目录执行 shell 命令，统一返回 stdout/stderr/exit_code（支持超时与取消）。

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import '../theme.dart';
 
@@ -7,11 +9,15 @@ class MarkdownView extends StatelessWidget {
   final String text;
   final Color color;
   final double fontSize;
+
+  /// 项目根：回复里的 `![x](相对路径)` 按它解析成本地图片。
+  final String? rootPath;
   const MarkdownView({
     super.key,
     required this.text,
     this.color = AppColors.ink,
     this.fontSize = 13.5,
+    this.rootPath,
   });
 
   @override
@@ -29,6 +35,7 @@ class MarkdownView extends StatelessWidget {
   }
 
   Widget _buildBlock(_Block b) {
+    if (b.image != null) return _buildImage(b);
     if (b.code != null) {
       return Container(
         width: double.infinity,
@@ -108,6 +115,46 @@ class MarkdownView extends StatelessWidget {
     return line;
   }
 
+  /// 图片块：项目内相对路径直接读本地文件，加载失败给出可读提示。
+  Widget _buildImage(_Block b) {
+    final String raw = b.image!.trim();
+    final String rel = raw.replaceFirst(RegExp(r'^\./'), '');
+    final String? root = rootPath;
+    if (RegExp(r'^https?:', caseSensitive: false).hasMatch(rel) || root == null) {
+      return _imagePlaceholder('图片：$rel');
+    }
+    final File file = File('$root/$rel');
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      constraints: const BoxConstraints(maxHeight: 380),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.line),
+        color: AppColors.bgMuted,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Image.file(
+        file,
+        fit: BoxFit.contain,
+        errorBuilder: (BuildContext c, Object e, StackTrace? st) =>
+            _imagePlaceholder('图片没找到：$rel'),
+      ),
+    );
+  }
+
+  Widget _imagePlaceholder(String text) => Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.line),
+          color: AppColors.bgMuted,
+        ),
+        child: Text(text,
+            style: const TextStyle(
+                fontSize: 12, color: AppColors.ink3, fontFamily: 'monospace')),
+      );
+
   static List<_Block> _parse(String src) {
     final List<String> lines = src.replaceAll('\r\n', '\n').split('\n');
     final List<_Block> out = <_Block>[];
@@ -149,6 +196,13 @@ class MarkdownView extends StatelessWidget {
         if (out.isNotEmpty && !out.last.blank && out.last.code == null) {
           out.add(_Block(blank: true));
         }
+        continue;
+      }
+      final RegExpMatch? img =
+          RegExp(r'^!\[([^\]]*)\]\(([^)\s]+)\)$').firstMatch(trim);
+      if (img != null) {
+        flushPara();
+        out.add(_Block(image: img.group(2), text: img.group(1) ?? ''));
         continue;
       }
       final RegExpMatch? h = RegExp(r'^(#{1,4})\s+(.*)$').firstMatch(trim);
@@ -222,6 +276,7 @@ class MarkdownView extends StatelessWidget {
 class _Block {
   final String text;
   final String? code;
+  final String? image;
   final bool heading;
   final int level;
   final bool bullet;
@@ -230,6 +285,7 @@ class _Block {
   _Block({
     this.text = '',
     this.code,
+    this.image,
     this.heading = false,
     this.level = 0,
     this.bullet = false,

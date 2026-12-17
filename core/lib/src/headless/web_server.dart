@@ -447,6 +447,8 @@ class WebServer {
         await _handleFiles(req, res, 'rename');
       } else if (path == '/api/files/delete' && method == 'POST') {
         await _handleFiles(req, res, 'delete');
+      } else if (path == '/api/files/blob' && method == 'GET') {
+        await _handleBlob(req, res);
       } else if (path == '/api/files/search' && method == 'GET') {
         await _handleFiles(req, res, 'search');
       } else if (path == '/api/files/diff' && method == 'POST') {
@@ -968,6 +970,87 @@ class WebServer {
     } catch (_) {
       return <String, dynamic>{};
     }
+  }
+
+  /// 二进制资源出口：图片、HTML、PDF 等直接回原始字节。
+  ///
+  /// 网页端把回复里的 `![x](相对路径)` 改写成本接口地址；
+  /// HTML 走 CSP sandbox，脚本能跑但拿不到同源 cookie / DOM。
+  Future<void> _handleBlob(HttpRequest req, HttpResponse res) async {
+    final Map<String, dynamic> data = <String, dynamic>{};
+    req.uri.queryParameters.forEach((String k, String v) => data[k] = v);
+    final FileRepository? repo = _repoFor(data);
+    if (repo == null) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'no_project'});
+      return;
+    }
+    final String path = (data['path'] as String?) ?? '';
+    if (path.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'invalid_argument', 'message': '缺少 path'});
+      return;
+    }
+    final File file;
+    try {
+      file = File(repo.resolve(path));
+    } on FileAccessException catch (e) {
+      res.statusCode = 403;
+      _json(res, <String, dynamic>{'error': 'forbidden', 'message': e.message});
+      return;
+    }
+    if (!file.existsSync() || file is Directory) {
+      res.statusCode = 404;
+      _json(res, <String, dynamic>{'error': 'not_found', 'path': path});
+      return;
+    }
+    final String ext = path.contains('.')
+        ? path.split('.').last.toLowerCase()
+        : '';
+    const Map<String, String> types = <String, String>{
+      'png': 'image/png',
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'gif': 'image/gif',
+      'webp': 'image/webp',
+      'svg': 'image/svg+xml',
+      'ico': 'image/x-icon',
+      'html': 'text/html; charset=utf-8',
+      'htm': 'text/html; charset=utf-8',
+      'css': 'text/css; charset=utf-8',
+      'js': 'text/javascript; charset=utf-8',
+      'json': 'application/json; charset=utf-8',
+      'pdf': 'application/pdf',
+      'mp4': 'video/mp4',
+      'webm': 'video/webm',
+      'woff2': 'font/woff2',
+      'ttf': 'font/ttf',
+      'txt': 'text/plain; charset=utf-8',
+      'md': 'text/plain; charset=utf-8',
+    };
+    final bool isHtml = ext == 'html' || ext == 'htm';
+    res.headers.set('Content-Type', types[ext] ?? 'application/octet-stream');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    res.headers.set('Cache-Control', 'no-store');
+    // 允许被工作台同源 iframe 内嵌（默认响应头是 DENY）。
+    res.headers.set('X-Frame-Options', 'SAMEORIGIN');
+    if (isHtml) {
+      // HTML 预览：允许脚本与表单，但用 opaque origin 隔离，读不到宿主的登录态。
+      res.headers.set('Content-Security-Policy',
+          "sandbox allow-scripts allow-forms allow-popups allow-modals allow-orientation-lock; frame-ancestors 'self'");
+    } else {
+      res.headers.set('Content-Security-Policy', "frame-ancestors 'self'");
+    }
+    if (data['download'] == '1') {
+      final String name = path.split(RegExp(r'[\\/]')).last;
+      res.headers.set('Content-Disposition', 'attachment; filename="$name"');
+    }
+    try {
+      await res.addStream(file.openRead());
+    } catch (e) {
+      logger.warn('files', '读取 $path 失败: ${Logger.redact(e.toString())}');
+    }
+    await res.close();
   }
 
   Future<void> _handleFiles(

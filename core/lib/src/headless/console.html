@@ -200,6 +200,41 @@
   .file-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: var(--radius-sm); border: .5px solid var(--border-l2);
     background: var(--sidebar-fill); color: var(--label-secondary); font-size: 12px; cursor: pointer; }
   .file-chip:hover { background: var(--active); color: var(--label-primary); }
+  /* 回复内嵌图片 */
+  .md-img { display: block; max-width: 100%; margin: 8px 0; border-radius: 10px; border: .5px solid var(--border-l2);
+    background: var(--sidebar-fill); cursor: zoom-in; }
+  /* 回复里的 HTML 预览卡 */
+  .md-preview { display: inline-flex; align-items: center; gap: 6px; margin: 6px 0; padding: 6px 10px; border-radius: var(--radius-md);
+    border: .5px solid var(--border-l2); background: var(--sidebar-fill); color: var(--label-primary); font: inherit; font-size: 12.5px;
+    cursor: pointer; transition: background .15s, border-color .15s; }
+  .md-preview:hover { background: var(--active); }
+  .md-preview-name { font-family: var(--mono); font-size: 12px; }
+  .md-preview-act { color: var(--label-tertiary); }
+  .md-link { color: var(--label-primary); text-decoration: underline; text-decoration-color: var(--border-l2); }
+  /* 内嵌预览面板 */
+  .artifact { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+    background: rgba(16, 18, 22, .38); backdrop-filter: blur(6px); }
+  .artifact.hidden { display: none; }
+  .artifact-box { width: min(1180px, 94vw); height: min(88vh, 900px); display: flex; flex-direction: column;
+    background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.24);
+    border: .5px solid var(--border-l2); }
+  .artifact-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: .5px solid var(--border-l2); }
+  .artifact-path { font-family: var(--mono); font-size: 12px; color: var(--label-secondary); max-width: 44%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artifact-seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--sidebar-fill); border: .5px solid var(--border-l2); }
+  .artifact-seg button { border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--label-secondary);
+    padding: 3px 9px; border-radius: 6px; cursor: pointer; }
+  .artifact-seg button.active { background: #fff; color: var(--label-primary); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .artifact-stage { flex: 1; display: flex; align-items: center; justify-content: center; background: #f2f3f5; overflow: auto; padding: 12px; }
+  .artifact-stage iframe { width: 100%; height: 100%; border: 0; border-radius: 8px; background: #fff;
+    box-shadow: 0 2px 10px rgba(0,0,0,.06); transition: width .22s ease; }
+  .artifact-stage iframe.tablet { width: 834px; }
+  .artifact-stage iframe.phone { width: 390px; }
+  /* 图片灯箱 */
+  .lightbox { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 12, 16, .78); backdrop-filter: blur(3px); cursor: zoom-out; }
+  .lightbox.hidden { display: none; }
+  .lightbox img { max-width: 94vw; max-height: 92vh; border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
   .live-job { border: .5px solid var(--border-l2); border-radius: var(--radius-lg); padding: 12px 14px; background: rgb(252, 253, 254); display: flex; flex-direction: column; gap: 8px; }
   .live-job .head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--label-secondary); }
   .job-task { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--label-secondary); }
@@ -542,6 +577,25 @@
 <div id="modalRoot"></div>
 <div id="toast"></div>
 
+  <div class="artifact hidden" id="artifact">
+    <div class="artifact-box">
+      <div class="artifact-head">
+        <span class="artifact-path" id="artifactPath"></span>
+        <div class="spacer"></div>
+        <div class="artifact-seg" id="artifactSeg">
+          <button data-w="pc" class="active">桌面</button>
+          <button data-w="tablet">平板</button>
+          <button data-w="phone">手机</button>
+        </div>
+        <button class="icon-btn sm" id="artifactReload" title="刷新" data-icon="refresh"></button>
+        <button class="icon-btn sm" id="artifactOpen" title="新窗口打开" data-icon="open"></button>
+        <button class="icon-btn sm" id="artifactClose" title="关闭" data-icon="x"></button>
+      </div>
+      <div class="artifact-stage" id="artifactStage"><iframe id="artifactFrame" sandbox="allow-scripts allow-forms allow-popups allow-modals" referrerpolicy="no-referrer"></iframe></div>
+    </div>
+  </div>
+  <div class="lightbox hidden" id="lightbox"><img id="lightboxImg" alt=""></div>
+
 <script>
 /* ============================================================
    ForgeAI Console — UI ported from DeepSeek Harness AppFrame /
@@ -559,6 +613,7 @@ const ICONS = {
   plugin: '<path d="M14 4a2 2 0 1 1 4 0v3h-4Z"/><path d="M18 10h3a2 2 0 1 1 0 4h-3Z"/><path d="M10 20a2 2 0 1 1-4 0v-3h4Z"/><path d="M6 14H3a2 2 0 1 1 0-4h3Z"/><rect x="6" y="7" width="12" height="10" rx="2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  open: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M12 19V5M6 11l6-6 6 6"/>',
@@ -923,13 +978,41 @@ async function restoreInitialSession() {
 /* ============================================================
    Chat rendering / markdown
    ============================================================ */
+// 项目内相对路径 -> 二进制出口地址。外链原样返回。
+function blobUrl(p) {
+  const s = String(p || '').trim();
+  if (/^(https?:|data:|blob:)/i.test(s)) return s;
+  let rel = s.replace(/^\.\//, '');
+  try { rel = decodeURIComponent(rel); } catch (e) {}
+  return '/api/files/blob?path=' + encodeURIComponent(rel);
+}
+function isHtmlPath(p) {
+  return /\.html?$/i.test(String(p || '').trim().split('?')[0]);
+}
+// HTML 文件在回复里渲染成一张可点的预览卡（内嵌 iframe）
+function previewCard(path) {
+  const name = String(path).split('/').pop();
+  return '<button class="md-preview" data-preview="' + esc(path) + '">' +
+    icon('file', 13) + '<span class="md-preview-name">' + esc(name) + '</span>' +
+    '<span class="md-preview-act">预览</span></button>';
+}
 function mdInline(s) {
   let out = '', last = 0, m;
-  const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
+  // ![alt](src) | [text](href) | `code` | **bold**
+  const re = /!\[([^\]\n]*)\]\(([^)\s]+)\)|\[([^\]\n]+)\]\(([^)\s]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
   while ((m = re.exec(s)) !== null) {
     out += esc(s.slice(last, m.index));
-    if (m[1] !== undefined) out += '<code class="inline">' + esc(m[1]) + '</code>';
-    else out += '<b>' + esc(m[2]) + '</b>';
+    if (m[2] !== undefined) {
+      out += '<img class="md-img" src="' + esc(blobUrl(m[2])) + '" data-full="' + esc(blobUrl(m[2])) +
+        '" alt="' + esc(m[1] || '') + '" loading="lazy">';
+    } else if (m[4] !== undefined) {
+      if (isHtmlPath(m[4])) out += previewCard(m[4]);
+      else out += '<a class="md-link" href="' + esc(blobUrl(m[4])) + '" target="_blank" rel="noopener">' + esc(m[3]) + '</a>';
+    } else if (m[5] !== undefined) {
+      out += '<code class="inline">' + esc(m[5]) + '</code>';
+    } else {
+      out += '<b>' + esc(m[6]) + '</b>';
+    }
     last = re.lastIndex;
   }
   return out + esc(s.slice(last));
@@ -987,7 +1070,7 @@ function renderChat() {
     })();
     const chips = uniqChanges.length
       ? '<div class="file-chips">' + uniqChanges.map((c) =>
-          '<span class="file-chip" data-open-file="' + esc(c.path) + '">' + icon('file', 12) + esc(c.path) + ' <b>+' + esc(c.diff || 0) + ' 行</b></span>').join('') + '</div>'
+          '<span class="file-chip" data-open-file="' + esc(c.path) + '">' + icon('file', 12) + esc(c.path) + ' <b>+' + esc(c.diff || 0) + ' 行</b>' + (isHtmlPath(c.path) ? '<span class="chip-preview" data-preview="' + esc(c.path) + '">预览</span>' : '') + '</span>').join('') + '</div>'
       : '';
     const acts = Array.isArray(m.activities) && m.activities.length
       ? renderActsHtml(m.activities, false) : '';
@@ -1003,6 +1086,7 @@ function renderChat() {
   else if (state.job && state.job.state !== 'running') inner.insertAdjacentHTML('beforeend', renderPlanCard());
   bindPlanActions();
   inner.querySelectorAll('[data-open-file]').forEach((el) => el.onclick = () => openFileAndShow(el.dataset.openFile));
+  bindArtifactTriggers(inner);
   placeComposer();
   renderPlanCount();
   scrollChat();
@@ -2374,7 +2458,56 @@ async function saveComposerModel(patch) {
     else toast(j.message || '保存模型设置失败');
   } catch (e) { toast('保存模型设置失败'); }
 }
+/* ── 内嵌预览：HTML 页面 / 截图 ───────────────────────────── */
+function artifactFrameEl() { return $('artifactFrame'); }
+function setArtifactWidth(w) {
+  const f = artifactFrameEl();
+  f.classList.remove('tablet', 'phone');
+  if (w === 'tablet') f.classList.add('tablet');
+  else if (w === 'phone') f.classList.add('phone');
+  document.querySelectorAll('#artifactSeg button').forEach((b) => b.classList.toggle('active', b.dataset.w === w));
+}
+function openArtifact(path) {
+  if (!path) return;
+  state.artifact = path;
+  $('artifactPath').textContent = path;
+  artifactFrameEl().src = blobUrl(path) + '&v=' + Date.now();
+  $('artifact').classList.remove('hidden');
+  setArtifactWidth('pc');
+}
+function closeArtifact() {
+  $('artifact').classList.add('hidden');
+  artifactFrameEl().src = 'about:blank';
+  state.artifact = null;
+}
+function openLightbox(src) {
+  if (!src) return;
+  $('lightboxImg').src = src;
+  $('lightbox').classList.remove('hidden');
+}
+function bindArtifactTriggers(root) {
+  (root || document).querySelectorAll('[data-preview]').forEach((el) => {
+    el.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openArtifact(el.dataset.preview); };
+  });
+  (root || document).querySelectorAll('img.md-img').forEach((el) => {
+    el.onclick = () => openLightbox(el.dataset.full || el.src);
+  });
+}
+function bindArtifactUI() {
+  $('artifactClose').onclick = closeArtifact;
+  $('artifact').onclick = (e) => { if (e.target === $('artifact')) closeArtifact(); };
+  $('artifactReload').onclick = () => { if (state.artifact) artifactFrameEl().src = blobUrl(state.artifact) + '&v=' + Date.now(); };
+  $('artifactOpen').onclick = () => { if (state.artifact) window.open(blobUrl(state.artifact), '_blank', 'noopener'); };
+  document.querySelectorAll('#artifactSeg button').forEach((b) => { b.onclick = () => setArtifactWidth(b.dataset.w); });
+  $('lightbox').onclick = () => $('lightbox').classList.add('hidden');
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('lightbox').classList.contains('hidden')) { $('lightbox').classList.add('hidden'); return; }
+    if (!$('artifact').classList.contains('hidden')) closeArtifact();
+  });
+}
 function bindUI() {
+  bindArtifactUI();
   document.querySelectorAll('[data-mark]').forEach((el) => { el.innerHTML = MARK; });
   document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon, 16); });
   $('collapseBtn').onclick = () => {
@@ -2415,5 +2548,6 @@ loadModels = async function () {
 bindUI();
 boot();
 </script>
+
 </body>
 </html>

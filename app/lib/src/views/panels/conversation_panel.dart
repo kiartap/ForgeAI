@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
@@ -86,6 +88,7 @@ class _ChatViewState extends State<ChatView> {
                 child: _TurnBubble(
                   turn: turns[i],
                   onOpenFile: widget.onOpenFile,
+                  rootPath: widget.state.workspace?.project.rootPath,
                 ),
               ),
             );
@@ -270,8 +273,10 @@ class _TaskActivitiesPanel extends StatelessWidget {
 class _TurnBubble extends StatelessWidget {
   final ChatTurn turn;
   final ValueChanged<String> onOpenFile;
+  final String? rootPath;
 
-  const _TurnBubble({required this.turn, required this.onOpenFile});
+  const _TurnBubble(
+      {required this.turn, required this.onOpenFile, this.rootPath});
 
   @override
   Widget build(BuildContext context) {
@@ -334,6 +339,7 @@ class _TurnBubble extends StatelessWidget {
             text: turn.text.isEmpty ? '…' : turn.text,
             color: textColor,
             fontSize: 14,
+            rootPath: rootPath,
           ),
           if (turn.files.isNotEmpty)
             Padding(
@@ -345,6 +351,9 @@ class _TurnBubble extends StatelessWidget {
                     .map((String f) => _FileChip(
                           path: f,
                           onTap: () => onOpenFile(f),
+                          onPreview: _isHtml(f) && rootPath != null
+                              ? () => _openHtml(rootPath!, f)
+                              : null,
                         ))
                     .toList(growable: false),
               ),
@@ -355,10 +364,33 @@ class _TurnBubble extends StatelessWidget {
   }
 }
 
+/// 是否是可以在浏览器里看的页面。
+bool _isHtml(String path) {
+  final String p = path.toLowerCase().split('?').first;
+  return p.endsWith('.html') || p.endsWith('.htm');
+}
+
+/// 桌面端没有内嵌浏览器内核：用系统默认浏览器打开（网页端则是内嵌预览）。
+Future<void> _openHtml(String root, String rel) async {
+  final String abs = '$root/$rel';
+  try {
+    if (Platform.isMacOS) {
+      await Process.start('open', <String>[abs]);
+    } else if (Platform.isWindows) {
+      await Process.start('cmd', <String>['/c', 'start', '', abs]);
+    } else {
+      await Process.start('xdg-open', <String>[abs]);
+    }
+  } catch (_) {
+    // 打不开就算了，不打断对话。
+  }
+}
+
 class _FileChip extends StatelessWidget {
   final String path;
   final VoidCallback onTap;
-  const _FileChip({required this.path, required this.onTap});
+  final VoidCallback? onPreview;
+  const _FileChip({required this.path, required this.onTap, this.onPreview});
 
   @override
   Widget build(BuildContext context) {
@@ -388,6 +420,14 @@ class _FileChip extends StatelessWidget {
                   color: AppColors.ink2,
                 ),
               ),
+              if (onPreview != null) ...<Widget>[
+                const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: onPreview,
+                  child: const Text('预览',
+                      style: TextStyle(fontSize: 11, color: AppColors.ink3)),
+                ),
+              ],
             ],
           ),
         ),

@@ -31,3 +31,5 @@ forgeai_data/
 # 系统
 .DS_Store
 Thumbs.db
+# Agent 截图产物（项目内，不纳入版本管理）
+.forgeai/shots/

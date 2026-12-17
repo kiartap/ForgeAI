@@ -74,6 +74,7 @@ export 'src/terminal/terminal_shell.dart';
 export 'src/workspace/workspace.dart';
 export 'src/workspace/code_tool.dart';
 export 'src/workspace/builtin_tools.dart';
+export 'src/workspace/media_tools.dart';
 
 // Runtime (cancellation / execution control)
 export 'src/runtime/cancellation.dart';

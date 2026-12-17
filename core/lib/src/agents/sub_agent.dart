@@ -26,6 +26,7 @@ import '../rpc/message_schema.dart';
 import '../runtime/cancellation.dart';
 import '../tools/logger.dart';
 import '../workspace/code_tool.dart';
+import '../workspace/media_tools.dart';
 
 class SubAgent extends Agent {
   final ModelManager models;
@@ -719,7 +720,9 @@ class SubAgent extends Agent {
         ..writeln('- 缺能力不要停在"做不到"：见下方自我扩展，自己补工具、补命令、补技能。')
         ..writeln('- 交付前自测：能跑就跑、能编译就编译，把实际输出写进汇报，不要把"应该可以"当结果。')
         ..writeln()
-        ..writeln(selfConfigGuide);
+        ..writeln(selfConfigGuide)
+        ..writeln()
+        ..writeln(mediaGuide);
       if (description.trim().isNotEmpty) {
         sys
           ..writeln()
