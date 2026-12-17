@@ -12,6 +12,7 @@ import 'dart:io';
 
 import '../plugins/agent_tool_registry.dart';
 import '../runtime/cancellation.dart';
+import '../project/repo_map.dart';
 import '../security/permission_policy.dart';
 import '../terminal/terminal_shell.dart';
 import '../workspace/workspace.dart';
@@ -133,7 +134,10 @@ void registerBuiltinTools(
     handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
       require(Permission.write);
       final String path = _requireString(args, 'path');
-      return workspace.createFile(path, (args['content'] as String?) ?? '');
+      final Map<String, dynamic> out =
+          workspace.createFile(path, (args['content'] as String?) ?? '');
+      RepoMapBuilder.invalidate(workspace.project.rootPath);
+      return out;
     },
   );
 
@@ -166,6 +170,8 @@ void registerBuiltinTools(
         // 修改前已自动快照，可撤销/回退；AI 编辑在任务授权范围内。
         confirmed: true,
       );
+      // 结构变了，仓库地图缓存立刻失效，后续 Agent 看到的是新文件。
+      RepoMapBuilder.invalidate(workspace.project.rootPath);
       return <String, dynamic>{
         'path': r['path'],
         'written': r['written'],
@@ -188,7 +194,9 @@ void registerBuiltinTools(
       require(Permission.write);
       final String path = _requireString(args, 'path');
       // workspace.requestConfirm 为 null 时 deleteFile 会拒绝删除。
-      return workspace.deleteFile(path);
+      final Future<Map<String, dynamic>> out = workspace.deleteFile(path);
+      RepoMapBuilder.invalidate(workspace.project.rootPath);
+      return out;
     },
   );
 

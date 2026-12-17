@@ -48,6 +48,8 @@ export 'src/project/project_manager.dart';
 export 'src/project/file_repository.dart';
 export 'src/project/diff.dart';
 export 'src/project/syntax_highlight.dart';
+export 'src/project/repo_map.dart';
+export 'src/project/workspace_context.dart';
 
 // Build
 export 'src/build/build_result.dart';

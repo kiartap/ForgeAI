@@ -32,6 +32,8 @@ import '../plugins/plugin_runner.dart';
 import '../project/file_repository.dart';
 import '../project/project.dart';
 import '../project/project_manager.dart';
+import '../project/repo_map.dart';
+import '../project/workspace_context.dart';
 import '../rpc/json_rpc.dart';
 import '../security/disk_secret_store.dart';
 import '../security/permission_policy.dart';
@@ -195,11 +197,25 @@ class WebServer {
     // 把工具注册中心与提示词钩子注入主控 Agent 及其所有子 Agent。
     master?.attachToolRegistry(toolRegistry);
     master?.attachPromptHooks(promptHooks);
+    // 项目规约（AGENTS.md）+ 仓库地图：按当前项目根的实时内容生成，
+    // 主控拆任务与子 Agent 动手前都能看到真实目录与符号。
+    master?.attachContextProvider((String taskText) {
+      final Project? project =
+          projects.active ?? (projects.all.isEmpty ? null : projects.all.first);
+      if (project == null) return '';
+      return _contextFor(project.rootPath).forTask(taskText);
+    });
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
     this.filePolicy.grant(Permission.write);
   }
+
+  /// 每个项目根一个上下文对象（内部缓存仓库扫描与规约读取）。
+  final Map<String, WorkspaceContext> _contexts = <String, WorkspaceContext>{};
+
+  WorkspaceContext _contextFor(String root) => _contexts.putIfAbsent(
+      RepoMapBuilder.normalizeRoot(root), () => WorkspaceContext(root: root));
 
   /// 为指定项目构建工作区。
   /// AI 编辑走版本快照可回退；删除等不可逆操作由文件 API 的确认令牌把关。

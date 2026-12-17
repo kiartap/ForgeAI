@@ -339,6 +339,9 @@ class AppState extends ChangeNotifier {
     );
     registerBuiltinTools(toolRegistry, workspace: workspace!);
     _registerAgents();
+    // 项目规约 + 仓库地图：让主控与子 Agent 先认识仓库再动手。
+    final WorkspaceContext ctx = WorkspaceContext(root: project.rootPath);
+    master.attachContextProvider((String taskText) => ctx.forTask(taskText));
   }
 
   /// 注册全部角色子 Agent：全部绑定 default 模型并注入内置工具；

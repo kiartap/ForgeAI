@@ -88,6 +88,11 @@ class MasterAgent extends Agent {
   /// 提示词钩子注册中心：主控规划提示词与子 Agent 系统提示词均可被插件改写。
   PromptHookRegistry? promptHooks;
 
+  /// 宿主提供的项目上下文生成器（项目规约 + 仓库地图）。
+  ///
+  /// 主控用它优化任务拆分，子 Agent 用它定位文件；不注入也能跑（降级为旧行为）。
+  String Function(String taskText)? contextProvider;
+
   Future<Map<String, AgentResult>>? _runFuture;
 
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
@@ -124,7 +129,16 @@ class MasterAgent extends Agent {
   void registerSubAgent(SubAgent agent) {
     if (toolRegistry != null) agent.toolRegistry ??= toolRegistry;
     if (promptHooks != null) agent.promptHooks ??= promptHooks;
+    if (contextProvider != null) agent.contextProvider ??= contextProvider;
     _subAgents[agent.id] = agent;
+  }
+
+  /// 注入项目上下文生成器；对已注册与未来的子 Agent 均生效。
+  void attachContextProvider(String Function(String taskText) provider) {
+    contextProvider = provider;
+    for (final SubAgent a in _subAgents.values) {
+      a.contextProvider ??= provider;
+    }
   }
 
   /// 注销子 Agent，并清理指向它的角色分配。
@@ -552,6 +566,19 @@ class MasterAgent extends Agent {
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
+      // 项目规约 + 仓库结构：拆任务时就知道有哪些模块、文件该落在哪。
+      if (contextProvider != null) {
+        try {
+          final String ctx = contextProvider!(requirement).trim();
+          if (ctx.isNotEmpty) {
+            planSystem = '$planSystem\n\n'
+                '项目现状（拆解任务时据此写明具体文件与目录，不要凭空编造路径）：\n'
+                '${ctx.length > 2600 ? '${ctx.substring(0, 2600)}\n…（已截断）' : ctx}';
+          }
+        } catch (e) {
+          logger.warn(id, '计划上下文生成失败: ${Logger.redact(e.toString())}');
+        }
+      }
       final List<ChatMessage> conv = _normalizeHistory(history, historyContext);
       final ModelConfig? cfg = models.get(cid);
       final Map<String, dynamic> prepared = await _preparePlanConversation(
@@ -725,6 +752,9 @@ class MasterAgent extends Agent {
           _pick(task.role, preferredAgentId: task.assignedAgentId);
       if (agent != null && toolRegistry != null) {
         agent.toolRegistry ??= toolRegistry;
+      }
+      if (agent != null && contextProvider != null) {
+        agent.contextProvider ??= contextProvider;
       }
       if (agent == null) {
         task.cancel();

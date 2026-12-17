@@ -53,6 +53,12 @@ class SubAgent extends Agent {
   /// 提示词钩子注册中心（插件可改写 system / user 提示词）。
   PromptHookRegistry? promptHooks;
 
+  /// 宿主提供的项目上下文（项目规约 + 仓库地图），按任务文本现场生成。
+  ///
+  /// 子 Agent 只拿到 title / description 时容易盲猜路径、反复乱翻文件；
+  /// 注入结构总览后，它会先定位文件再动手，写盘路径也明显更准。
+  String Function(String taskText)? contextProvider;
+
   /// 额外职责说明 / 自定义系统指令（动态创建子 Agent 时由用户填写）。
   final String customPrompt;
 
@@ -91,6 +97,7 @@ class SubAgent extends Agent {
     this.toolRegistry,
     this.maxToolRounds = 0,
     this.promptHooks,
+    this.contextProvider,
     this.customPrompt = '',
     this.inheritFrom,
     this.inheritMode = 'none',
@@ -625,6 +632,8 @@ class SubAgent extends Agent {
       case 'code':
         return '你是代码编写 Agent，目标是一次交付完整、可直接运行的高质量成果。'
             '只围绕 description 完成任务，但设计、实现、自测要一次做到位，不要交半成品。'
+            '动手前先读系统提示词里的「项目结构」确定要改哪个文件；'
+            '新建文件前用 fs.list 确认父目录存在，目录不存在就先建目录或改到已存在的目录下；'
             '需要修改或新建文件时必须调用 fs.write / fs.create 真正写入磁盘（不是只回复文本），'
             '这两个工具每次都必须同时给出 path（项目内相对路径，如 lib/main.dart）与 content（完整内容），'
             '漏掉 path 会直接失败、白跑一轮；'
@@ -705,6 +714,20 @@ class SubAgent extends Agent {
           ..writeln()
           ..writeln('较早对话已自动压缩为以下摘要（保留事实、文件与决策，当前任务优先）：')
           ..writeln(contextSummary.trim());
+      }
+      // 项目规约 + 仓库地图：让模型先认识这个仓库，再动手。
+      if (contextProvider != null) {
+        try {
+          final String injected =
+              contextProvider!('${task.title}\n${task.description}').trim();
+          if (injected.isNotEmpty) {
+            sys
+              ..writeln()
+              ..writeln(injected);
+          }
+        } catch (e) {
+          logger.warn(id, '项目上下文生成失败: ${Logger.redact(e.toString())}');
+        }
       }
       // 无工具时才需要「文件块」文本协议提示；有工具回路时追加会与 function calling
       // 冲突（模型被要求“只输出文件内容/不要解释”，反而不调用工具）。
