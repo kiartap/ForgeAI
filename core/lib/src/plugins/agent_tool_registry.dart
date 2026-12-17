@@ -218,6 +218,37 @@ class AgentToolRegistry {
   List<Map<String, dynamic>> toOpenAITools() =>
       all.map((RegisteredTool t) => t.toOpenAITool()).toList(growable: false);
 
+  /// 工具披露档位（对标 dsh 的 minimal / standard / full 模式）：
+  ///  - `minimal`：只给必须的几个工具，说明也不塞，用来测模型本身的实力；
+  ///  - `standard`：按任务挑相关工具（默认）；
+  ///  - `full`：全量 schema，一个都不省。
+  String toolMode = 'standard';
+
+  static const List<String> toolModes = <String>['minimal', 'standard', 'full'];
+
+  /// minimal 档下保留的工具：能读、能写、能看目录、能执行，别的都不给。
+  static const List<String> minimalToolNames = <String>[
+    'fs.list',
+    'fs.read',
+    'fs.create',
+    'fs.write',
+    'terminal.run',
+  ];
+
+  /// 按当前档位决定这次下发哪些工具。
+  List<RegisteredTool> toolsForTask(String taskText) {
+    if (toolMode == 'full') return all;
+    if (toolMode == 'minimal') {
+      final List<RegisteredTool> out = <RegisteredTool>[];
+      for (final String n in minimalToolNames) {
+        final RegisteredTool? t = _tools[n];
+        if (t != null) out.add(t);
+      }
+      return out;
+    }
+    return selectForTask(taskText);
+  }
+
   /// 一定给全量 schema 的基础工具：读写、检索、执行。
   static const List<String> coreToolNames = <String>[
     'fs.list',

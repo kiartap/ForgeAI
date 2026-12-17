@@ -181,7 +181,8 @@ class MasterAgent extends Agent {
               ?.whereType<ChatMessage>()
               .toList(growable: false) ??
           const <ChatMessage>[];
-      final Plan plan = looksTrivial(task.description)
+      final Plan plan = (looksTrivial(task.description) ||
+              toolRegistry?.toolMode == 'minimal')
           ? enqueuePlan(Plan(<PlanItem>[
               PlanItem(
                 title: '直接执行',

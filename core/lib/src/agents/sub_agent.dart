@@ -716,7 +716,10 @@ class SubAgent extends Agent {
       final String taskText = '${task.title}\n${task.description}';
       bool mentions(String text, List<String> words) =>
           words.any((String w) => text.toLowerCase().contains(w));
-      final bool needSelfConfig = mentions(taskText, <String>[
+      final String mode =
+          toolRegistry?.toolMode ?? 'standard';
+      final bool leanMode = mode == 'minimal';
+      final bool needSelfConfig = !leanMode && mentions(taskText, <String>[
         '安装',
         '依赖',
         '命令',
@@ -733,7 +736,7 @@ class SubAgent extends Agent {
         'install',
         'setup',
       ]);
-      final bool needMedia = mentions(taskText, <String>[
+      final bool needMedia = !leanMode && mentions(taskText, <String>[
         '截图',
         '图',
         '页面',
@@ -797,7 +800,8 @@ class SubAgent extends Agent {
           ..writeln(contextSummary.trim());
       }
       // 项目规约 + 仓库地图：让模型先认识这个仓库，再动手。
-      if (contextProvider != null) {
+      // minimal 档刻意不注入：这一档就是测"模型自己摸一遍"的水平。
+      if (contextProvider != null && !leanMode) {
         try {
           final String injected =
               contextProvider!('${task.title}\n${task.description}').trim();
@@ -1077,9 +1081,12 @@ class SubAgent extends Agent {
     final AgentToolRegistry reg = toolRegistry!;
     // 文本协议说明只用于降级路径；function calling 主路径只需工具定义与角色提示。
     final String toolsGuide = reg.describeForPrompt();
-    // 选择性披露：只展开这次任务可能用到的工具 schema，其余只留名字。
-    final List<RegisteredTool> selectedTools = reg.selectForTask(prompt);
-    final String omittedTools = reg.omittedToolNames(prompt);
+    // 按档位披露：minimal 只给必须的几个，standard 按任务挑，full 全给。
+    final List<RegisteredTool> selectedTools = reg.toolsForTask(prompt);
+    // minimal 档是"测模型本身"，不给能力索引，免得又把注意力拉回工具清单。
+    final String omittedTools = reg.toolMode == 'standard'
+        ? reg.omittedToolNames(prompt)
+        : '';
     final String systemBase = systemPrompt ?? '';
     final String effectiveSystem = omittedTools.isEmpty
         ? systemBase

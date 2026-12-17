@@ -608,6 +608,7 @@ const ICONS = {
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/>',
   cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
   bot: '<rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M8 13h.01M16 13h.01M9 16h6"/>',
   plugin: '<path d="M14 4a2 2 0 1 1 4 0v3h-4Z"/><path d="M18 10h3a2 2 0 1 1 0 4h-3Z"/><path d="M10 20a2 2 0 1 1-4 0v-3h4Z"/><path d="M6 14H3a2 2 0 1 1 0-4h3Z"/><rect x="6" y="7" width="12" height="10" rx="2"/>',
@@ -637,6 +638,7 @@ const state = {
   job: null,
   activeJobId: null,
   planMode: localStorage.getItem('forgeai_plan') === '1',
+  toolMode: (function () { const v = localStorage.getItem('forgeai_tool_mode'); return (v === 'minimal' || v === 'full') ? v : 'standard'; })(),
   autoApply: localStorage.getItem('forgeai_auto_apply') === '1',
   panel: null,
   panelTab: 'files',
@@ -1265,6 +1267,7 @@ async function submitRequirement() {
       requirement: text,
       plan_mode: state.planMode,
       auto_apply: state.planMode && state.autoApply,
+      tool_mode: state.toolMode,
       session_id: state.activeSessionId || undefined
     });
     if (r.status === 202 && j.job_id) {
@@ -1370,6 +1373,38 @@ const PLAN_MODES = [
   { id: 'plan', t: '计划后确认', d: '只算出 diff，你点「应用」才写盘' },
   { id: 'auto', t: '计划后自动应用', d: '算出 diff 直接写盘，可一键撤销' }
 ];
+const TOOL_MODES = [
+  { id: 'minimal', t: '精简', d: '只给读写和执行几个工具，不给仓库地图与扩展说明，最省 token，也最考模型自己摸路' },
+  { id: 'standard', t: '标准', d: '按任务给相关工具，其余只留名字（默认，够用又不吵）' },
+  { id: 'full', t: '全部', d: '所有工具全量下发，工具多、提示词长，适合跨工具链的大改' }
+];
+function toolModeMeta(id) { return TOOL_MODES.find((m) => m.id === id) || TOOL_MODES[1]; }
+function syncToolChip() {
+  const chip = $('toolChip'), label = $('toolChipLabel');
+  if (!chip) return;
+  const meta = toolModeMeta(state.toolMode);
+  chip.classList.toggle('on', state.toolMode !== 'standard');
+  if (label) label.textContent = '工具 · ' + meta.t;
+  chip.title = '工具档位：' + meta.t + '（点击切换）';
+}
+function renderToolPopover() {
+  const pop = $('toolPop');
+  if (!pop) return;
+  pop.innerHTML = TOOL_MODES.map((m) =>
+    '<button class="plan-opt ' + (m.id === state.toolMode ? 'on' : '') + '" data-tool="' + m.id + '">' +
+      '<span class="tick">' + icon('check', 14) + '</span>' +
+      '<span><span class="t">' + esc(m.t) + '</span><div class="d">' + esc(m.d) + '</div></span>' +
+    '</button>').join('');
+  pop.querySelectorAll('[data-tool]').forEach((b) => {
+    b.onclick = () => {
+      state.toolMode = b.dataset.tool;
+      localStorage.setItem('forgeai_tool_mode', state.toolMode);
+      pop.hidden = true;
+      syncToolChip();
+      toast('工具档位：' + toolModeMeta(state.toolMode).t);
+    };
+  });
+}
 function planModeId() {
   if (!state.planMode) return 'off';
   return state.autoApply ? 'auto' : 'plan';
@@ -2283,6 +2318,8 @@ function buildComposer() {
           '<button class="add-btn" id="addFileBtn" title="打开文件">' + icon('plus', 16) + '</button>' +
           '<div class="plan-menu-wrap"><button class="mode-chip" id="planChip" title="执行方式：直接执行 / 计划后确认 / 计划后自动应用">' + icon('list', 14) + '<span id="planChipLabel">计划</span></button>' +
             '<div class="plan-pop" id="planPop" hidden></div></div>' +
+          '<div class="plan-menu-wrap"><button class="mode-chip" id="toolChip" title="工具档位：精简 / 标准 / 全部">' + icon('grid', 14) + '<span id="toolChipLabel">工具 · 标准</span></button>' +
+            '<div class="plan-pop" id="toolPop" hidden></div></div>' +
         '</div>' +
         '<div class="composer-right">' +
           '<div class="model-menu-wrap">' +
@@ -2311,10 +2348,19 @@ function buildComposer() {
     planPop.hidden = !planPop.hidden;
     if (!planPop.hidden) renderPlanPopover();
   };
+  const toolPop = $('toolPop');
+  $('toolChip').onclick = (e) => {
+    e.stopPropagation();
+    planPop.hidden = true;
+    toolPop.hidden = !toolPop.hidden;
+    if (!toolPop.hidden) renderToolPopover();
+  };
   document.addEventListener('click', (e) => {
     if (!planPop.hidden && !planPop.contains(e.target) && e.target !== $('planChip')) planPop.hidden = true;
+    if (!toolPop.hidden && !toolPop.contains(e.target) && e.target !== $('toolChip')) toolPop.hidden = true;
   });
   syncPlanChip();
+  syncToolChip();
   const modelBtn = $('modelChip'), modelPop = $('modelPop');
   if (modelBtn && modelPop) {
     modelBtn.onclick = (e) => {

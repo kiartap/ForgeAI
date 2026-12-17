@@ -1712,6 +1712,10 @@ class WebServer {
     final bool planMode = (data['plan_mode'] as bool?) ?? false;
     final bool autoApply = (data['auto_apply'] as bool?) ?? false;
     final bool sync = (data['sync'] as bool?) ?? false;
+    final String rawToolMode =
+        (data['tool_mode'] as String?)?.trim().toLowerCase() ?? '';
+    final String toolMode =
+        AgentToolRegistry.toolModes.contains(rawToolMode) ? rawToolMode : 'standard';
     final String? requestedSession = (data['session_id'] as String?)?.trim();
     if (requirement.isEmpty) {
       res.statusCode = 400;
@@ -1763,6 +1767,7 @@ class WebServer {
       autoApply: autoApply,
       startedAt: now,
       sessionId: sessionId,
+      toolMode: toolMode,
     );
     _jobs[jobId] = job;
     _jobSessions[jobId] = sessionId;
@@ -1887,11 +1892,32 @@ class WebServer {
     try {
       final Set<String> existing =
           master.queue.tasks.map((Task t) => t.id).toSet();
-      final Plan plan = await master.makePlan(
-        job.requirement,
-        historyContext: job.historyContext,
-        history: job.historyMessages,
-      );
+      // 档位在跑之前落到注册表上，子 Agent 拿到的工具与提示词随之变化。
+      master.toolRegistry?.toolMode = job.toolMode;
+      final bool direct = job.toolMode == 'minimal' ||
+          MasterAgent.looksTrivial(job.requirement);
+      final Plan plan = direct
+          ? master.enqueuePlan(Plan(<PlanItem>[
+              PlanItem(
+                title: job.toolMode == 'minimal' ? '精简模式执行' : '直接执行',
+                description: job.requirement,
+                role: 'code',
+              ),
+            ]))
+          : await master.makePlan(
+              job.requirement,
+              historyContext: job.historyContext,
+              history: job.historyMessages,
+            );
+      // 单任务时把真实会话交给执行者，别让它隔着一层计划猜。
+      if (plan.tasks.length == 1 && job.historyMessages.isNotEmpty) {
+        for (final SubAgent a in master.subAgents) {
+          if (a.role == 'code' || master.subAgents.length == 1) {
+            a.contextHistory = List<ChatMessage>.of(job.historyMessages);
+            break;
+          }
+        }
+      }
       job.taskIds = master.queue.tasks
           .map((Task t) => t.id)
           .where((String id) => !existing.contains(id))
@@ -2378,6 +2404,9 @@ class _RequirementJob {
   final String historyContext;
   final List<ChatMessage> historyMessages;
   final bool planMode;
+
+  /// 本次需求的工具披露档位：minimal / standard / full。
+  final String toolMode;
   String state; // running | done | failed | cancelled
   Plan? plan;
   Map<String, AgentResult> results = <String, AgentResult>{};
@@ -2408,6 +2437,7 @@ class _RequirementJob {
     required this.requirement,
     required this.planMode,
     this.autoApply = false,
+    this.toolMode = 'standard',
     required this.startedAt,
     this.historyContext = '',
     this.historyMessages = const <ChatMessage>[],

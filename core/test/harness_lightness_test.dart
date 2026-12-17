@@ -226,4 +226,90 @@ void main() {
       expect(r.ok, isTrue, reason: r.error);
     });
   });
+
+  group('工具档位', () {
+    test('minimal 只下发读写执行几个工具', () {
+      final AgentToolRegistry reg = buildRegistry();
+      reg.toolMode = 'minimal';
+      final List<String> names =
+          reg.toolsForTask('随便改个文件').map((RegisteredTool t) => t.name).toList();
+      expect(names.toSet(), AgentToolRegistry.minimalToolNames.toSet());
+    });
+
+    test('full 全量下发，standard 介于两者之间', () {
+      final AgentToolRegistry reg = buildRegistry();
+      final int total = reg.all.length;
+      reg.toolMode = 'full';
+      expect(reg.toolsForTask('截个图').length, total);
+      reg.toolMode = 'minimal';
+      final int minimal = reg.toolsForTask('截个图').length;
+      reg.toolMode = 'standard';
+      final int standard = reg.toolsForTask('截个图').length;
+      expect(minimal, lessThan(standard));
+      expect(standard, lessThan(total));
+    });
+
+    test('minimal 下短需求直通，不调用规划', () async {
+      int plannerCalls = 0;
+      final HttpServer server = await HttpServer.bind('127.0.0.1', 0);
+      server.listen((HttpRequest req) async {
+        final String body = await utf8.decoder.bind(req).join();
+        if (body.contains('"tools"') && body.contains('"fs.read"')) plannerCalls++;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode(<String, dynamic>{
+          'id': 'x',
+          'choices': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'index': 0,
+              'finish_reason': 'stop',
+              'message': <String, dynamic>{'role': 'assistant', 'content': '完成'},
+            },
+          ],
+          'usage': <String, dynamic>{'prompt_tokens': 1, 'completion_tokens': 1},
+        }));
+        await req.response.close();
+      });
+      final SecretStore secrets =
+          InMemorySecretStore(machineSeed: 'seedseedseedseed');
+      await secrets.setEncrypted('k', 'sk-test');
+      final ModelManager models =
+          ModelManager(secrets: SecretStoreRef(secrets));
+      await models.configure(
+        id: 'mock',
+        baseUrl: 'http://127.0.0.1:${server.port}/v1',
+        modelId: 'mock',
+        apiKey: 'sk-test',
+        maxRetries: 0,
+      );
+      final MessageBus bus = MessageBus();
+      final AgentToolRegistry reg = buildRegistry();
+      reg.toolMode = 'minimal';
+      final MasterAgent master = MasterAgent(
+        id: 'master',
+        bus: bus,
+        models: models,
+        logger: Logger(),
+        modelConfigId: 'mock',
+        queue: TaskQueue(),
+      )..toolRegistry = reg;
+      master.registerSubAgent(SubAgent(
+        id: 'sub-code',
+        role: 'code',
+        description: '写代码',
+        bus: bus,
+        models: models,
+        logger: Logger(),
+        modelConfigId: 'mock',
+        toolRegistry: reg,
+      ));
+      final AgentResult r = await master.execute(AgentTask(
+          id: 'm2',
+          title: '把 a 文件里的一行字改掉',
+          description: '把 a.txt 里的 hello 改成 hi，顺便说明你改了哪一行',
+          role: 'code'));
+      await server.close(force: true);
+      expect(plannerCalls, 0);
+      expect(r.ok, isTrue, reason: r.error);
+    });
+  });
 }
