@@ -44,3 +44,30 @@
 `base_url` + `model_id` + `api_key`（可用 `POST /api/models` 配进 ForgeAI，
 dsh 侧用 `DEEPSEEK_BASE_URL` + `DEEPSEEK_API_KEY` 指到同一端点）。
 两边跑同一批问题，记录：首轮耗时、模型调用次数、token、改对/改错的文件数。
+
+## 真实模型对比（用同一个端点、同一个模型）
+
+模型 `deepseek-v4-pro`，同一个 key，同一个最小 Node 项目（`cmp-demo`：`src/calc.js` 故意把
+`add` 写成 `Math.abs(a)+Math.abs(b)`），两边各跑三个任务，跑完都 `node test.js` 复核。
+
+| 任务 | ForgeAI | dsh | 结果 |
+|---|---|---|---|
+| Q1 读项目并说明每个文件 | 43s / 7 次工具 / 9.3k+1.4k tok | 131s / 6 次 / 0.9k+13.3k cache+0.6k | 都对 |
+| Q2 修 bug 并跑测试 | 28s / 4 次 / 10.4k+0.4k | 327s / 7 次 / 0.7k+6.7k cache+0.1k | 都对 |
+| Q3 加 CLI + 改 README + 验证三条命令 | 94s / 11 次 / 25.4k+2.2k | 314s / 11 次 / 1.7k+26.4k cache+0.7k | 都对 |
+
+（dsh 的 input 不含 cacheRead；它的提示词前缀稳定，服务端缓存命中很高，所以计费 token 少，
+但每一步都要重发大上下文再思考一遍，墙钟时间是 ForgeAI 的三到四倍。）
+
+### 结论
+
+1. **"同一个模型到我这儿就变笨"在当前版本上没复现。** 三个任务两边都对，ForgeAI 更快。
+   之前"笨"的主因是提示词把规则挤成一段长句、工具描述只有一句话、技能全文塞提示词，
+   这些已经修掉（见上一节）。
+2. **dsh 强在 token 效率，不强在速度。** 它把 system 与工具前缀固定住，吃满 prompt cache；
+   代价是回合之间没有"跳步"，每一步都重新读一遍完整上下文，越到后面越慢。
+3. **ForgeAI 还能再偷一手：让前缀稳定。** 现在 standard 档按任务挑选工具，同一 job 里
+   规划调用与执行调用的工具集不同，前缀变了缓存就用不上。同一 job 内固定工具集，
+   能直接拿到 dsh 那个 cacheRead 效果。
+4. **dsh 的上手成本是真成本。** 想用自己的 OpenAI/Anthropic 兼容端点，得改 profile 的
+   `cordis.patch.yml` 指定 provider 与模型，默认模型名（deepseek-flash）在你的端点上直接 404。
