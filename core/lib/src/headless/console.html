@@ -792,6 +792,7 @@ const SETTINGS_TABS = [
   { id: 'general', label: '通用', icon: 'settings' },
   { id: 'models', label: '模型', icon: 'cpu' },
   { id: 'agents', label: '子 Agent', icon: 'bot' },
+  { id: 'supervisor', label: '多 Agent', icon: 'bot' },
   { id: 'hooks', label: '提示词钩子', icon: 'plugin' },
   { id: 'skills', label: '技能', icon: 'edit' },
   { id: 'plugins', label: '插件', icon: 'plugin' },
@@ -821,6 +822,47 @@ function rerenderDataView() {
   if (state.settingsOpen) { renderSettings(); }
   else renderPanel();
 }
+/* ---------- 多 Agent（值守）设置 ---------- */
+const SUPERVISOR_FIELDS = [
+  ['concurrency', '并发数', '同时跑几个子 Agent（默认 5）'],
+  ['max_reviews', '巡检次数上限', '经理在过程中最多主动检查几次（默认 3）'],
+  ['max_self_assign', '自己加活上限', '经理发现漏步骤时最多补派几个任务（默认 3）'],
+  ['max_spawn_agents', '新开 Agent 上限', '运行中最多再派生几个子 Agent（默认 3）'],
+  ['max_depth', '派生层级', '子 Agent 能不能再开孙 Agent：1=只能一层（默认 3）'],
+  ['max_redo', '打回重做上限', '产出不达标时最多打回几次（默认 3）'],
+  ['idle_review_seconds', '空闲巡检间隔（秒）', '没有事件时多久巡检一次；经理自己也会调整（默认 45）']
+];
+async function renderSupervisorPanel(body) {
+  const { j } = await api('/api/supervisor');
+  const s = (j && j.supervisor) || {};
+  body.innerHTML = '<div class="panel-section"><div class="sec-title">经理值守</div>' +
+    '<div class="tiny" style="color:var(--label-secondary);line-height:1.8;margin-bottom:10px">' +
+    '主控像一个产品经理：派活给多个子 Agent 并行干，自己值班；子任务有动静会把它叫醒检查，' +
+    '也可以按自己的节奏巡检。下面这些上限只是为了不让它无限给自己加活。</div>' +
+    '<label class="row" style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' +
+    '<input type="checkbox" id="svEnabled" ' + (s.enabled === false ? '' : 'checked') + '>' +
+    '<span class="tiny">开启值守（关掉＝拆完计划一次性跑完，主控不参与过程）</span></label>' +
+    SUPERVISOR_FIELDS.map((f) => '<div class="field"><label>' + f[1] + '</label>' +
+      '<input id="sv_' + f[0] + '" type="number" min="1" value="' + (s[f[0]] != null ? s[f[0]] : '') + '">' +
+      '<div class="tiny" style="color:var(--label-secondary)">' + f[2] + '</div></div>').join('') +
+    '<div class="row" style="margin-top:12px"><button class="btn primary" id="svSave">保存</button>' +
+    '<span class="tiny" id="svMsg" style="margin-left:10px;color:var(--label-secondary)"></span></div></div>';
+  $('svSave').onclick = async () => {
+    const payload = { enabled: $('svEnabled').checked };
+    SUPERVISOR_FIELDS.forEach((f) => {
+      const v = parseInt($('sv_' + f[0]).value || '', 10);
+      if (!isNaN(v)) payload[f[0]] = v;
+    });
+    const { j: r } = await post('/api/supervisor', payload);
+    if (r.ok) {
+      $('svMsg').textContent = '已保存，下一次任务生效';
+      toast('多 Agent 设置已保存');
+    } else {
+      $('svMsg').textContent = '保存失败：' + (r.message || '未知错误');
+    }
+  };
+}
+
 function renderGeneralSettings(body) {
   const s = state.status || {};
   const active = s.active ? (s.active.root_path || s.active.rootPath || s.active.name || '') : '';
@@ -858,6 +900,7 @@ function renderSettings() {
   if (cur.id === 'general') renderGeneralSettings(body);
   else if (cur.id === 'models') renderModelsPanel(body);
   else if (cur.id === 'agents') renderAgentsPanel(body);
+  else if (cur.id === 'supervisor') renderSupervisorPanel(body);
   else if (cur.id === 'hooks') renderHooksPanel(body);
   else if (cur.id === 'skills') renderSkillsPanel(body);
   else if (cur.id === 'plugins') renderPluginsPanel(body);

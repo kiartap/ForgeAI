@@ -15,6 +15,7 @@ import 'dart:convert';
 import 'agent.dart';
 import 'self_config_tools.dart';
 import 'sub_agent.dart';
+import 'supervisor.dart';
 import 'prompt_hooks.dart';
 import '../bus/message_bus.dart';
 import '../models/context_catalog.dart';
@@ -97,6 +98,42 @@ class MasterAgent extends Agent {
   /// 本次运行累计的 token 用量（按子 Agent 执行结束时的统计汇总）。
   TokenUsage usageTotals = TokenUsage.zero;
 
+  /// 「经理」值守配置：并发数、巡检上限、自加活上限、派生层级等。
+  ///
+  /// 默认并发 5、各种上限 3；两端设置面板都会写这里。
+  SupervisorConfig supervisor = SupervisorConfig();
+
+  /// 子任务状态事件（完成/失败/取消），值守循环靠它被唤醒。
+  final List<Map<String, dynamic>> _events = <Map<String, dynamic>>[];
+  Completer<void>? _wake;
+
+  void _pushEvent(Map<String, dynamic> event) {
+    _events.add(event);
+    final Completer<void>? w = _wake;
+    if (w != null && !w.isCompleted) w.complete();
+    _wake = null;
+  }
+
+  List<Map<String, dynamic>> _takeEvents() {
+    final List<Map<String, dynamic>> out =
+        List<Map<String, dynamic>>.of(_events);
+    _events.clear();
+    return out;
+  }
+
+  /// 等一批事件；[timeout] 到了还没动静就返回空（用于"空闲巡检"）。
+  Future<List<Map<String, dynamic>>> _drainEvents(Duration timeout) async {
+    if (_events.isNotEmpty) return _takeEvents();
+    final Completer<void> c = Completer<void>();
+    _wake = c;
+    try {
+      await c.future.timeout(timeout);
+    } on TimeoutException {
+      if (identical(_wake, c)) _wake = null;
+    }
+    return _takeEvents();
+  }
+
   Future<Map<String, AgentResult>>? _runFuture;
 
   /// 已完成任务的事实交接（按完成顺序，给后续子 Agent 直接引用）。
@@ -142,7 +179,77 @@ class MasterAgent extends Agent {
     if (toolRegistry != null) agent.toolRegistry ??= toolRegistry;
     if (promptHooks != null) agent.promptHooks ??= promptHooks;
     if (contextProvider != null) agent.contextProvider ??= contextProvider;
+    if (agent.depth <= 0) agent.depth = 1;
+    attachDelegate(agent);
     _subAgents[agent.id] = agent;
+  }
+
+  /// 给某个 Agent 装上「往下派活」的能力（子→孙→曾孙，受 maxDepth 限制）。
+  void attachDelegate(SubAgent agent) {
+    agent.maxDepth = supervisor.maxDepth;
+    agent.delegateTo = (List<Map<String, dynamic>> tasks) =>
+        _dispatchFromChild(agent, tasks);
+  }
+
+  /// 会话内已派生出的下层 Agent 数量（用于 maxSpawnAgents 限额）。
+  int _spawnedAgents = 0;
+
+  /// 子 Agent 要求派活：为每个子任务开一个下层 Agent，并行执行并回收结果。
+  Future<List<Map<String, dynamic>>> _dispatchFromChild(
+    SubAgent parent,
+    List<Map<String, dynamic>> tasks,
+  ) async {
+    final int childDepth = parent.depth + 1;
+    if (childDepth > supervisor.maxDepth) {
+      throw StateError(
+          '已经到最底层（${parent.depth}/${supervisor.maxDepth}），不能再往下派生。');
+    }
+    final List<Future<Map<String, dynamic>>> runs =
+        <Future<Map<String, dynamic>>>[];
+    for (int i = 0; i < tasks.length; i++) {
+      final Map<String, dynamic> spec = tasks[i];
+      if (_spawnedAgents >= supervisor.maxSpawnAgents) {
+        throw StateError(
+            '运行中新开 Agent 已达上限 ${supervisor.maxSpawnAgents} 个，请自己完成剩余工作。');
+      }
+      final String role = allowedRoles.contains((spec['role'] ?? '').toString())
+          ? (spec['role'] ?? '').toString()
+          : 'code';
+      final SubAgent? base =
+          _pick(role, preferredAgentId: (spec['agent_id'] ?? '').toString());
+      if (base == null) {
+        throw StateError('没有可用的 $role 子 Agent');
+      }
+      _spawnedAgents += 1;
+      final SubAgent child = base.forkForParallel()
+        ..depth = childDepth
+        ..maxDepth = supervisor.maxDepth;
+      attachDelegate(child);
+      final String title = (spec['title'] ?? '子任务 ${i + 1}').toString();
+      final String desc = (spec['description'] ?? '').toString();
+      logger.info(id, '派生 depth=$childDepth 的 ${child.role} Agent 执行：$title');
+      runs.add(child
+          .execute(AgentTask(
+            id: 'd${childDepth}-${_spawnedAgents}',
+            parentId: parent.id,
+            title: title,
+            description: desc,
+            role: role,
+            context: <String, dynamic>{'handoff': _handoffDigest()},
+          ))
+          .then((AgentResult r) => <String, dynamic>{
+                'title': title,
+                'ok': r.ok,
+                'output': r.output['text'] ?? r.output['summary'] ?? '',
+                'error': r.error ?? '',
+              })
+          .catchError((Object e) => <String, dynamic>{
+                'title': title,
+                'ok': false,
+                'error': e.toString(),
+              }));
+    }
+    return Future.wait(runs);
   }
 
   /// 注入项目上下文生成器；对已注册与未来的子 Agent 均生效。
@@ -661,6 +768,10 @@ class MasterAgent extends Agent {
           '把完整效果与验收标准写进 description，不要拆成零碎片段，也不要过度拆分。\n'
           '2b. description 要保留用户的全部功能与视觉要求，并写明“一次写完整、自测验证”，'
           '避免子 Agent 只交最简骨架或省略细节。\n'
+          '2d. 你是经理，手下是能同时干活的多个子 Agent：需求里有几件互不依赖的事'
+          '（比如“改后端 + 改前端 + 补测试”“查三个来源”“两个模块各写一份”），'
+          '就拆成几个任务用 depends_on 连成 DAG，让它们并行跑；'
+          '真正串行才写依赖，不要为了整齐把能并行的都串起来。\n'
           '2c. 当前需求若包含指代（如“这个”“它”“上面的”“继续”“换个版本”）或延续上一轮任务，'
           '必须结合下方提供的对话上下文还原真实对象、文件、项目名与版本，'
           '并在任务 description 中写清具体名称，禁止只写“某个东西”这类模糊指代。\n'
@@ -972,97 +1083,397 @@ class MasterAgent extends Agent {
 
   Future<Map<String, AgentResult>> _runQueueInner() async {
     _handoffs.clear();
+    _takeEvents();
+    _spawnedAgents = 0;
     final Map<String, AgentResult> results = <String, AgentResult>{};
-    while (true) {
-      final Task? task = queue.next();
-      if (task == null) break;
-      final SubAgent? agent =
-          _pick(task.role, preferredAgentId: task.assignedAgentId);
-      if (agent != null && toolRegistry != null) {
-        agent.toolRegistry ??= toolRegistry;
+    final Map<String, Future<void>> running = <String, Future<void>>{};
+    final SupervisorConfig cfg = supervisor;
+    final int slots = cfg.concurrency < 1 ? 1 : cfg.concurrency;
+    int selfAssigned = 0;
+    int reviews = 0;
+    int redos = 0;
+    int seq = 0;
+    Duration idle = Duration(seconds: cfg.idleReviewSeconds);
+    bool stop = false;
+    int parallelBatches = 0;
+    // 单任务计划没有"管理"可言：不巡检、不追加，直接干完（也省 token）。
+    final bool supervise = cfg.enabled && queue.tasks.length > 1;
+
+    /// 同一个子 Agent 实例正在跑几个任务（>1 时新任务用隔离副本）。
+    final Map<String, int> agentBusy = <String, int>{};
+
+    /// 子任务收尾时把结果推给值守循环。
+    Future<void> launch(Task t) {
+      final SubAgent? picked =
+          _pick(t.role, preferredAgentId: t.assignedAgentId);
+      final bool busy = picked != null && (agentBusy[picked.id] ?? 0) > 0;
+      // 同角色已经有一个在跑就开副本，避免两个任务往一个实例里写状态。
+      final SubAgent? agent = busy ? picked.forkForParallel() : picked;
+      if (picked != null && !busy) {
+        agentBusy[picked.id] = (agentBusy[picked.id] ?? 0) + 1;
       }
-      if (agent != null && contextProvider != null) {
-        agent.contextProvider ??= contextProvider;
-      }
-      if (agent == null) {
-        task.cancel();
-        results[task.id] = AgentResult.failure('no sub agent for ${task.role}');
-        continue;
-      }
-      task.start();
-      bus.publish(
-        id,
-        AgentMessage(
-          taskId: task.id,
-          parentTaskId: 'plan',
-          agentId: agent.id,
-          type: MessageType.dispatch,
-          state: TaskState.running,
-          payload: <String, dynamic>{'title': task.title, 'role': task.role},
-        ),
-      );
-      final List<ChatMessage> agentHistoryBackup = agent.contextHistory;
-      if (_singleTaskRun && _sessionHistory.isNotEmpty) {
-        agent.contextHistory = List<ChatMessage>.of(_sessionHistory);
-      }
-      AgentResult result;
-      try {
-        result = await agent.execute(
-          AgentTask(
-            context: <String, dynamic>{
-              'handoff': _handoffDigest(),
-              if (_singleTaskRun && _sessionHistory.isNotEmpty)
-                'direct_user_intent': true,
-            },
-            id: task.id,
-            parentId: 'plan',
-            title: task.title,
-            description: task.description,
-            role: task.role,
-          ),
-          control: task.control,
-        );
-        agent.contextHistory = agentHistoryBackup;
-      } on OperationCancelledException {
-        agent.contextHistory = agentHistoryBackup;
-        if (!task.isTerminal) task.cancel();
-        usageTotals = usageTotals + agent.usage;
-        results[task.id] = AgentResult.cancelled();
-        continue;
-      } catch (e) {
-        agent.contextHistory = agentHistoryBackup;
-        task.fail(e.toString());
-        results[task.id] = AgentResult.failure(e.toString());
-        continue;
-      }
-      if (task.state == TaskState.cancelled ||
-          result.state == TaskState.cancelled) {
-        if (!task.isTerminal) task.cancel();
-        results[task.id] = result;
-        continue;
-      }
-      usageTotals = usageTotals + agent.usage;
-      results[task.id] = result;
-      _handoffs.add(describeHandoff(task, result));
-      if (result.ok) {
-        task.complete(result.output);
-      } else {
-        task.fail(result.error ?? 'failed');
-        if (task.state == TaskState.failed) {
-          bus.publish(
-            id,
-            AgentMessage(
-              taskId: task.id,
-              agentId: agent.id,
-              type: MessageType.error,
-              state: task.state,
-              payload: <String, dynamic>{'error': result.error},
-            ),
-          );
+      running[t.id] = _runOneTask(t, agent, results).whenComplete(() {
+        running.remove(t.id);
+        if (picked != null && !busy) {
+          final int left = (agentBusy[picked.id] ?? 1) - 1;
+          if (left <= 0) {
+            agentBusy.remove(picked.id);
+          } else {
+            agentBusy[picked.id] = left;
+          }
         }
+        final AgentResult? r = results[t.id];
+        _pushEvent(<String, dynamic>{
+          'task_id': t.id,
+          'title': t.title,
+          'role': t.role,
+          'ok': r?.ok == true,
+          'state': t.state,
+          if (r != null && !r.ok) 'error': r.error ?? '',
+        });
+      });
+      return running[t.id]!;
+    }
+
+    Future<void> applyDecision(SupervisorDecision d, String trigger) async {
+      logger.info(id, '值守决策[$trigger]: ${d.action} — ${d.reason}');
+      emitStatus('plan', TaskState.running, payload: <String, dynamic>{
+        'activity': <String, dynamic>{
+          'kind': 'supervisor',
+          'action': d.action,
+          'reason': d.reason,
+          'trigger': trigger,
+        }
+      });
+      if (d.nextReviewSeconds > 0) {
+        idle = Duration(seconds: d.nextReviewSeconds.clamp(5, 3600));
+      }
+      switch (d.action) {
+        case 'finish':
+          stop = true;
+          break;
+        case 'assign':
+          for (final Map<String, dynamic> spec in d.tasks) {
+            if (selfAssigned >= cfg.maxSelfAssign) break;
+            final String title =
+                (spec['title'] ?? '').toString().trim().isEmpty
+                    ? '补充任务 ${seq + 1}'
+                    : (spec['title'] ?? '').toString().trim();
+            final String desc = (spec['description'] ?? '').toString().trim();
+            if (desc.isEmpty) continue;
+            final String role = allowedRoles.contains(
+                    (spec['role'] ?? '').toString().trim())
+                ? (spec['role'] ?? '').toString().trim()
+                : 'code';
+            seq += 1;
+            queue.add(Task(
+              id: 'extra-$seq',
+              title: title,
+              description: desc,
+              role: role,
+              dependsOn: results.keys.toList(growable: false),
+            ));
+            selfAssigned += 1;
+            logger.info(id, '经理自己加活：$title（role=$role）');
+          }
+          break;
+        case 'redo':
+          if (redos >= cfg.maxRedo) break;
+          final String want = d.redoTitle.trim();
+          Task? target;
+          for (final Task t in queue.tasks) {
+            if (t.state == TaskState.done &&
+                (want.isEmpty || t.title == want || t.id == want)) {
+              target = t;
+              break;
+            }
+          }
+          if (target != null) {
+            redos += 1;
+            seq += 1;
+            queue.add(Task(
+              id: 'redo-$seq',
+              title: '${target.title}（重做）',
+              description: target.description,
+              role: target.role,
+              dependsOn: const <String>[],
+            ));
+            logger.info(id, '打回重做：${target.title}');
+          }
+          break;
+        default:
+          break;
       }
     }
-    logger.info(id, '队列执行完毕，共 ${results.length} 个任务');
+
+    while (!stop) {
+      if (queue.allDone && running.isEmpty) break;
+      // 1) 有空位就先派活
+      final int free = slots - running.length;
+      if (free > 0) {
+        final List<Task> batch = queue.readyBatch(limit: free);
+        if (batch.isNotEmpty) {
+          if (batch.length > 1) parallelBatches += 1;
+          for (final Task t in batch) {
+            launch(t);
+          }
+          continue;
+        }
+      }
+      if (running.isEmpty) break;
+      if (!supervise) {
+        // 不需要值守：等当前批次跑完即可。
+        await Future.wait(running.values.toList(growable: false));
+        continue;
+      }
+      // 2) 没活可派就值守：等事件，等不到就按自己的节奏巡检
+      final List<Map<String, dynamic>> events = await _drainEvents(idle);
+      if (stop) break;
+      if (events.isNotEmpty) {
+        // 同一批几乎同时结束，给 350ms 把事件收拢，避免一次完成唤醒一次。
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        events.addAll(_takeEvents());
+      }
+      if (events.isEmpty) {
+        if (!cfg.enabled || reviews >= cfg.maxReviews) {
+          // 额度用完就放慢节奏，别空烧 token。
+          idle = Duration(
+              seconds: (idle.inSeconds * 2).clamp(cfg.idleReviewSeconds, 900));
+          continue;
+        }
+        reviews += 1;
+        final SupervisorDecision d = await _supervise(
+          trigger: '空闲巡检（${idle.inSeconds}s 无事件，第 $reviews/${cfg.maxReviews} 次）',
+          running: running.keys.toList(growable: false),
+          results: results,
+          budget: _budgetText(cfg, selfAssigned, reviews, redos),
+        );
+        await applyDecision(d, 'idle');
+      } else {
+        final String brief = events
+            .map((Map<String, dynamic> e) =>
+                '${e['title']}（${e['role']}）→ ${e['ok'] == true ? '完成' : '失败'}'
+                '${(e['error'] ?? '').toString().isEmpty ? '' : '：${e['error']}'}')
+            .join('；');
+        final bool anyFail =
+            events.any((Map<String, dynamic> e) => e['ok'] != true);
+        // 失败必须看一眼；计划全跑完了要验收一次；其余情况省 token 直接继续。
+        final bool allSettled = queue.allDone;
+        final bool worthReview = anyFail || allSettled || events.length >= 2;
+        if (!worthReview) continue;
+        if (reviews >= cfg.maxReviews) continue;
+        reviews += 1;
+        final SupervisorDecision d = await _supervise(
+          trigger: '事件唤醒：$brief',
+          running: running.keys.toList(growable: false),
+          results: results,
+          budget: _budgetText(cfg, selfAssigned, reviews, redos),
+        );
+        await applyDecision(d, anyFail ? 'failure' : 'events');
+      }
+    }
+    // 收工前把还没跑的任务取消，避免队列里留悬挂状态。
+    for (final Task t in queue.tasks) {
+      if (!t.isTerminal && !running.containsKey(t.id)) t.cancel();
+    }
+    logger.info(id,
+        '队列执行完毕，共 ${results.length} 个任务，并行批次 $parallelBatches 次');
     return results;
+  }
+
+  String _budgetText(
+          SupervisorConfig cfg, int assigned, int reviews, int redos) =>
+      '还能自己加活 ${cfg.maxSelfAssign - assigned} 次、'
+      '还能巡检 ${cfg.maxReviews - reviews} 次、'
+      '还能打回重做 ${cfg.maxRedo - redos} 次';
+
+  /// 一次「经理巡检」：把当前局面交给模型，让它决定继续等、打回、补活还是收工。
+  Future<SupervisorDecision> _supervise({
+    required String trigger,
+    required List<String> running,
+    required Map<String, AgentResult> results,
+    required String budget,
+  }) async {
+    final String? cid = modelConfigId;
+    if (cid == null || !models.has(cid)) {
+      return const SupervisorDecision(action: 'continue', reason: '无可用模型，跳过巡检');
+    }
+    final StringBuffer sb = StringBuffer();
+    sb.writeln('【计划任务】');
+    for (final Task t in queue.tasks) {
+      final AgentResult? r = results[t.id];
+      String state = t.state;
+      if (t.state == TaskState.done) state = r?.ok == true ? '完成' : '完成但有错误';
+      sb.writeln('- ${t.id} · ${t.title}（${t.role}）→ $state'
+          '${r == null ? '' : '｜产出：${_brief(r.output)}'}');
+    }
+    if (running.isNotEmpty) {
+      sb.writeln('\n【正在跑】${running.join('、')}');
+    }
+    sb.writeln('\n【触发】$trigger');
+    sb.writeln('【额度】$budget');
+    const String sys = '你是 ForgeAI 的主控经理。手下有多个子 Agent 在并行干活，'
+        '现在你要巡检一次并决定下一步。\n'
+        '可选动作：\n'
+        '- continue：都在正常推进，什么都不用改（省 token，最常用）；\n'
+        '- assign：发现漏了必要步骤或需要补一个任务，把它写进 tasks；\n'
+        '- redo：某个已完成任务的产出明显不达标，要求重做（写 redo_title）；\n'
+        '- finish：所有任务都完成且达到验收标准，可以收工。\n'
+        '判断原则：不要为了显得负责而反复检查；产出看得过去就 continue 或 finish。\n'
+        'next_review_seconds 可给出你希望的下次巡检间隔（秒，5~3600），不想改就不填。\n'
+        '只输出 JSON：{"action":"continue","reason":"一句话",'
+        '"next_review_seconds":30,"tasks":[{"title":"","description":"","role":"code"}],'
+        '"redo_title":""}';
+    try {
+      final String raw = await models.complete(cid, sb.toString(), systemPrompt: sys);
+      return _parseDecision(raw);
+    } catch (e) {
+      logger.warn(id, '巡检失败（按继续处理）: ${Logger.redact(e.toString())}');
+      return const SupervisorDecision(action: 'continue', reason: '巡检调用失败');
+    }
+  }
+
+  static String _brief(Object? output) {
+    String text;
+    if (output is Map) {
+      text = (output['text'] ?? output['summary'] ?? output['output'] ??
+              output.toString())
+          .toString();
+    } else {
+      text = '${output ?? ''}';
+    }
+    text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return text.length > 220 ? '${text.substring(0, 220)}…' : text;
+  }
+
+  /// 解析巡检结果；模型偶尔会带代码块或多余文字，这里做容错。
+  static SupervisorDecision _parseDecision(String raw) {
+    String text = raw.trim();
+    final int a = text.indexOf('{');
+    final int b = text.lastIndexOf('}');
+    if (a < 0 || b <= a) {
+      return const SupervisorDecision(action: 'continue', reason: '未给出 JSON');
+    }
+    text = text.substring(a, b + 1);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return const SupervisorDecision(action: 'continue', reason: '巡检 JSON 解析失败');
+    }
+    if (decoded is! Map) {
+      return const SupervisorDecision(action: 'continue', reason: '巡检结果不是对象');
+    }
+    final String action = (decoded['action'] ?? 'continue').toString().trim();
+    final List<Map<String, dynamic>> tasks = <Map<String, dynamic>>[];
+    final Object? rawTasks = decoded['tasks'];
+    if (rawTasks is List) {
+      for (final Object? e in rawTasks) {
+        if (e is Map) tasks.add(Map<String, dynamic>.from(e));
+      }
+    }
+    final int next = (decoded['next_review_seconds'] is num)
+        ? (decoded['next_review_seconds'] as num).toInt()
+        : 0;
+    return SupervisorDecision(
+      action: <String>{'continue', 'assign', 'redo', 'finish'}.contains(action)
+          ? action
+          : 'continue',
+      reason: (decoded['reason'] ?? '').toString(),
+      nextReviewSeconds: next,
+      tasks: tasks,
+      redoTitle: (decoded['redo_title'] ?? '').toString(),
+    );
+  }
+
+  /// 跑单个任务：装配依赖、发布派发事件、执行、收敛结果。
+  Future<void> _runOneTask(
+    Task task,
+    SubAgent? agent,
+    Map<String, AgentResult> results,
+  ) async {
+    if (agent != null && toolRegistry != null) {
+      agent.toolRegistry ??= toolRegistry;
+    }
+    if (agent != null && contextProvider != null) {
+      agent.contextProvider ??= contextProvider;
+    }
+    if (agent == null) {
+      task.cancel();
+      results[task.id] = AgentResult.failure('no sub agent for ${task.role}');
+      return;
+    }
+    task.start();
+    bus.publish(
+      id,
+      AgentMessage(
+        taskId: task.id,
+        parentTaskId: 'plan',
+        agentId: agent.id,
+        type: MessageType.dispatch,
+        state: TaskState.running,
+        payload: <String, dynamic>{'title': task.title, 'role': task.role},
+      ),
+    );
+    final List<ChatMessage> agentHistoryBackup = agent.contextHistory;
+    if (_singleTaskRun && _sessionHistory.isNotEmpty) {
+      agent.contextHistory = List<ChatMessage>.of(_sessionHistory);
+    }
+    AgentResult result;
+    try {
+      result = await agent.execute(
+        AgentTask(
+          context: <String, dynamic>{
+            'handoff': _handoffDigest(),
+            if (_singleTaskRun && _sessionHistory.isNotEmpty)
+              'direct_user_intent': true,
+          },
+          id: task.id,
+          parentId: 'plan',
+          title: task.title,
+          description: task.description,
+          role: task.role,
+        ),
+        control: task.control,
+      );
+      agent.contextHistory = agentHistoryBackup;
+    } on OperationCancelledException {
+      agent.contextHistory = agentHistoryBackup;
+      if (!task.isTerminal) task.cancel();
+      usageTotals = usageTotals + agent.usage;
+      results[task.id] = AgentResult.cancelled();
+      return;
+    } catch (e) {
+      agent.contextHistory = agentHistoryBackup;
+      task.fail(e.toString());
+      results[task.id] = AgentResult.failure(e.toString());
+      return;
+    }
+    if (task.state == TaskState.cancelled ||
+        result.state == TaskState.cancelled) {
+      if (!task.isTerminal) task.cancel();
+      results[task.id] = result;
+      return;
+    }
+    usageTotals = usageTotals + agent.usage;
+    results[task.id] = result;
+    _handoffs.add(describeHandoff(task, result));
+    if (result.ok) {
+      task.complete(result.output);
+    } else {
+      task.fail(result.error ?? 'failed');
+      if (task.state == TaskState.failed) {
+        bus.publish(
+          id,
+          AgentMessage(
+            taskId: task.id,
+            agentId: agent.id,
+            type: MessageType.error,
+            state: task.state,
+            payload: <String, dynamic>{'error': result.error},
+          ),
+        );
+      }
+    }
   }
 }

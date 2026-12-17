@@ -182,6 +182,9 @@ class AppState extends ChangeNotifier {
         modelConfigId: 'default',
       );
 
+      // 3.5) 把值守配置应用到主控与子 Agent（层级上限、派活能力）。
+      applySupervisorToMaster();
+
       // 4) 工具注册中心 + 插件装配（桌面端插件能力）。
       toolRegistry = AgentToolRegistry(
         callTool: (String pluginId, String method, Object? params) async {
@@ -738,7 +741,26 @@ class AppState extends ChangeNotifier {
   /// 工具档位（与网页端一致）：minimal 精简 / standard 标准 / full 全部。
   String toolMode = 'standard';
 
+  /// 多 Agent 值守参数（与网页端「多 Agent」设置同一套字段）。
+  SupervisorConfig supervisorConfig = SupervisorConfig();
+
   File? _uiStateFile;
+
+  /// 修改值守参数：立即作用到主控并落盘。
+  void setSupervisorConfig(SupervisorConfig cfg) {
+    supervisorConfig = cfg;
+    applySupervisorToMaster();
+    _saveUiState();
+    _safeNotify();
+  }
+
+  /// 把配置应用到主控与所有子 Agent（含层级上限与派活能力）。
+  void applySupervisorToMaster() {
+    master.supervisor = supervisorConfig;
+    for (final SubAgent a in master.subAgents) {
+      master.attachDelegate(a);
+    }
+  }
 
   /// 切换工具档位：立即作用到工具注册表，并落盘记住。
   void setToolMode(String mode) {
@@ -759,6 +781,12 @@ class AppState extends ChangeNotifier {
       if (decoded is! Map) return;
       final String m = (decoded['tool_mode'] ?? '').toString();
       if (AgentToolRegistry.toolModes.contains(m)) toolMode = m;
+      final Object? sv = decoded['supervisor'];
+      if (sv is Map) {
+        // 主控这时还没建好，装配完再统一应用。
+        supervisorConfig =
+            SupervisorConfig.fromJson(Map<String, dynamic>.from(sv));
+      }
     } catch (_) {
       // 配置坏了就用默认，不打断启动。
     }
@@ -771,6 +799,7 @@ class AppState extends ChangeNotifier {
       if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
       f.writeAsStringSync(jsonEncode(<String, dynamic>{
         'tool_mode': toolMode,
+        'supervisor': supervisorConfig.toJson(),
       }));
     } catch (_) {
       // 写不了就算了，档位只影响本次会话。

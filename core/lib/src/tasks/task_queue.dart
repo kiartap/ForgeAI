@@ -47,6 +47,28 @@ class TaskQueue {
     return null;
   }
 
+  /// 取一批就绪任务（依赖全 done、自身 pending），最多 [limit] 个。
+  ///
+  /// 并行调度靠它：同一层无依赖的任务可以同时开跑。
+  List<Task> readyBatch({int limit = 1}) {
+    final List<Task> out = <Task>[];
+    if (limit <= 0) return out;
+    for (final Task t in tasks) {
+      if (out.length >= limit) break;
+      if (t.state != TaskState.pending) continue;
+      bool ready = true;
+      for (final String dep in t.dependsOn) {
+        final Task? d = _tasks[dep];
+        if (d == null || d.state != TaskState.done) {
+          ready = false;
+          break;
+        }
+      }
+      if (ready) out.add(t);
+    }
+    return out;
+  }
+
   /// 标记任务完成（兼容 tests 中手动完成场景）。
   void complete(Task task) => task.complete(task.result);
 

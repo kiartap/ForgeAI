@@ -64,6 +64,18 @@ class SubAgent extends Agent {
   /// 额外职责说明 / 自定义系统指令（动态创建子 Agent 时由用户填写）。
   final String customPrompt;
 
+  /// 在派生树里的层级：主控派出的子 Agent 为 1，孙 Agent 为 2……
+  int depth = 1;
+
+  /// 允许派生到多深（由主控的 supervisor 配置注入）。
+  int maxDepth = 3;
+
+  /// 向上派活的能力（由主控注入）：把一组任务交给下层 Agent 并行执行。
+  ///
+  /// 为空表示这个 Agent 不允许再派生（到顶了或未装配）。
+  Future<List<Map<String, dynamic>>> Function(
+      List<Map<String, dynamic>> tasks)? delegateTo;
+
   /// 上下文来源：不继承 none / 完整上下文 full / 仅总结 summary。
   String? inheritFrom;
   String inheritMode;
@@ -161,6 +173,167 @@ class SubAgent extends Agent {
         compressionCount: compressionCount,
         summaryDirty: _summaryDirty,
       );
+
+  /// 派活工具的 schema：只有还能往下派时才下发。
+  List<RegisteredTool> _hierarchyTools() {
+    if (delegateTo == null || depth >= maxDepth) {
+      return const <RegisteredTool>[];
+    }
+    return <RegisteredTool>[
+      RegisteredTool(
+        name: 'agent.delegate',
+        pluginId: 'core:agent',
+        description: '把一组子任务派给你手下的 Agent 并行执行，等它们全部做完再返回。'
+            '什么时候用：一件事能拆成几块互不依赖的活（比如同时改两个模块、'
+            '同时查几个来源），派出去比你自己一件件做快得多。'
+            '返回每个任务的结果摘要；detail=true 时可拿到完整产出。',
+        inputSchema: <String, dynamic>{
+          'type': 'object',
+          'properties': <String, dynamic>{
+            'tasks': <String, dynamic>{
+              'type': 'array',
+              'description': '子任务列表，1~5 个',
+              'items': <String, dynamic>{
+                'type': 'object',
+                'properties': <String, dynamic>{
+                  'title': <String, dynamic>{'type': 'string'},
+                  'description': <String, dynamic>{
+                    'type': 'string',
+                    'description': '自包含描述：目标、涉及文件、验收标准',
+                  },
+                  'role': <String, dynamic>{
+                    'type': 'string',
+                    'description': 'code / review / search / terminal / build / test',
+                  },
+                },
+                'required': <String>['description'],
+              },
+            },
+            'detail': <String, dynamic>{
+              'type': 'boolean',
+              'description': '是否返回完整产出，默认 false（只给摘要）',
+            },
+          },
+          'required': <String>['tasks'],
+        },
+        localHandler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+          // 实际执行被 execute() 拦截，这里只是兜底提示。
+          return '请在 execute 内部处理';
+        },
+      ),
+    ];
+  }
+
+  /// 执行 agent.delegate：把任务交上去，等下层并行跑完。
+  Future<ToolInvocationResult> _runDelegate(
+      ToolCall call, bool detail) async {
+    final fn = delegateTo;
+    if (fn == null) {
+      return ToolInvocationResult.fail(
+          '你已经到最底层了（depth ${depth}/${maxDepth}），不能再往下派活；自己做完。');
+    }
+    final Object? raw = call.arguments;
+    final Map<String, dynamic> args =
+        raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    final Object? rawTasks = args['tasks'];
+    final List<Map<String, dynamic>> tasks = <Map<String, dynamic>>[];
+    if (rawTasks is List) {
+      for (final Object? e in rawTasks) {
+        if (e is Map) tasks.add(Map<String, dynamic>.from(e));
+      }
+    }
+    if (tasks.isEmpty) {
+      return ToolInvocationResult.fail('tasks 为空：请给出至少一个子任务 {description, role}。');
+    }
+    try {
+      final List<Map<String, dynamic>> out = await fn(tasks);
+      final List<Map<String, dynamic>> shown = <Map<String, dynamic>>[];
+      for (final Map<String, dynamic> r in out) {
+        final String text = (r['output'] ?? r['error'] ?? '').toString();
+        shown.add(<String, dynamic>{
+          'title': r['title'],
+          'ok': r['ok'],
+          if (!detail && text.length > 600)
+            'output': '${text.substring(0, 600)}…'
+          else
+            'output': text,
+        });
+      }
+      return ToolInvocationResult.success(<String, dynamic>{
+        'results': shown,
+        'note': '子任务已并行执行完毕；如需完整产出可以再看具体文件。',
+      });
+    } catch (e) {
+      return ToolInvocationResult.fail('派活失败：$e');
+    }
+  }
+
+  /// 统一执行工具调用：先处理 agent.* 派活工具，其余交给注册表。
+  Future<List<ToolInvocationResult>> _runToolCalls(
+      AgentToolRegistry reg, List<ToolCall> calls,
+      {CancelToken? cancel}) async {
+    final List<ToolInvocationResult?> slots =
+        List<ToolInvocationResult?>.filled(calls.length, null);
+    final List<int> normalIdx = <int>[];
+    for (int i = 0; i < calls.length; i++) {
+      final ToolCall c = calls[i];
+      if (reg.resolveName(c.name) == 'agent.delegate') {
+        final Object? raw = c.arguments;
+        final Map<String, dynamic> args =
+            raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+        slots[i] = await _runDelegate(c, args['detail'] == true);
+      } else {
+        normalIdx.add(i);
+      }
+    }
+    if (normalIdx.isNotEmpty) {
+      final List<ToolInvocationResult> results = await reg.invokeAll(
+        normalIdx.map((int i) => calls[i]).toList(growable: false),
+        cancel: cancel,
+      );
+      for (int k = 0; k < normalIdx.length; k++) {
+        slots[normalIdx[k]] = results[k];
+      }
+    }
+    return slots
+        .map((ToolInvocationResult? r) =>
+            r ?? ToolInvocationResult.fail('工具调用未执行'))
+        .toList(growable: false);
+  }
+
+  /// 为一个并行任务派生隔离副本。
+  ///
+  /// 同一个 SubAgent 实例被两个任务同时 execute 会互相踩状态（历史、用量、
+  /// 压缩摘要），所以并行批次里除第一个任务外都用副本：配置一致、id 一致
+  /// （前端仍归到同一角色），但对话历史、用量、摘要各自独立。
+  SubAgent forkForParallel() => SubAgent(
+        id: id,
+        role: role,
+        description: description,
+        bus: bus,
+        models: models,
+        logger: logger,
+        modelConfigId: modelConfigId,
+        tools: tools,
+        codeTool: codeTool,
+        targetPath: targetPath,
+        toolRegistry: toolRegistry,
+        maxToolRounds: maxToolRounds,
+        promptHooks: promptHooks,
+        contextProvider: contextProvider,
+        customPrompt: customPrompt,
+        inheritFrom: inheritFrom,
+        inheritMode: inheritMode,
+        inheritedSummary: inheritedSummary,
+        // 并行任务从同一份上下文起点出发，但此后各写各的。
+        contextHistory: contextHistory,
+        selfSummary: selfSummary,
+        contextSummary: contextSummary,
+        compressionCount: compressionCount,
+      )
+        ..depth = depth
+        ..maxDepth = maxDepth
+        ..delegateTo = delegateTo;
 
   /// 持久化格式：包含定义、继承信息、总结与（可选的）完整上下文。
   Map<String, dynamic> toStorageJson({bool includeContext = true}) =>
@@ -1081,7 +1254,10 @@ class SubAgent extends Agent {
     // 文本协议说明只用于降级路径；function calling 主路径只需工具定义与角色提示。
     final String toolsGuide = reg.describeForPrompt();
     // 按档位披露：minimal 只给必须的几个，standard 按任务挑，full 全给。
-    final List<RegisteredTool> selectedTools = reg.toolsForTask(prompt);
+    final List<RegisteredTool> selectedTools = <RegisteredTool>[
+      ...reg.toolsForTask(prompt),
+      ..._hierarchyTools(),
+    ];
     // minimal 档是"测模型本身"，不给能力索引，免得又把注意力拉回工具清单。
     final String omittedTools = reg.toolMode == 'standard'
         ? reg.omittedToolNames(prompt)
@@ -1274,7 +1450,7 @@ class SubAgent extends Agent {
             'args': clip(args, 2000),
           });
         }
-        final List<ToolInvocationResult> results = await reg.invokeAll(
+        final List<ToolInvocationResult> results = await _runToolCalls(reg, 
           runCalls,
           cancel: control?.cancelToken,
         );
@@ -1457,8 +1633,9 @@ class SubAgent extends Agent {
           'args': clip(args, 2000),
         });
       }
-      final List<ToolInvocationResult> results =
-          await reg.invokeAll(calls, cancel: control?.cancelToken);
+      final List<ToolInvocationResult> results = await _runToolCalls(
+          reg, calls,
+          cancel: control?.cancelToken);
       final StringBuffer feedback = StringBuffer()..writeln('工具执行结果：');
       for (int i = 0; i < calls.length; i++) {
         final ToolCall call = calls[i];

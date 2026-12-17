@@ -15,6 +15,7 @@ export 'src/bus/message_bus.dart';
 export 'src/agents/agent.dart';
 export 'src/agents/sub_agent.dart';
 export 'src/agents/master_agent.dart';
+export 'src/agents/supervisor.dart';
 export 'src/agents/tool.dart';
 export 'src/agents/prompt_hooks.dart';
 

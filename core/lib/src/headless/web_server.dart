@@ -13,6 +13,7 @@ import 'dart:math';
 import '../agents/agent.dart';
 import '../agents/master_agent.dart';
 import '../agents/sub_agent.dart';
+import '../agents/supervisor.dart';
 import '../agents/prompt_hooks.dart';
 import '../bus/message_bus.dart';
 import '../build/build_environment.dart';
@@ -655,6 +656,24 @@ class WebServer {
           job.finishedAt = DateTime.now();
         }
         _json(res, <String, dynamic>{'ok': true});
+      } else if (path == '/api/supervisor' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'supervisor': master?.supervisor.toJson() ??
+              SupervisorConfig().toJson(),
+        });
+      } else if (path == '/api/supervisor' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final SupervisorConfig next = SupervisorConfig.fromJson(data);
+        master?.supervisor = next;
+        // 已在跑的 Agent 也要拿到新的层级上限。
+        for (final SubAgent a in master?.subAgents ?? <SubAgent>[]) {
+          master?.attachDelegate(a);
+        }
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'supervisor': next.toJson(),
+        });
       } else if (path == '/api/agents' && method == 'GET') {
         _json(res, <String, dynamic>{
           'agents': master?.subAgents

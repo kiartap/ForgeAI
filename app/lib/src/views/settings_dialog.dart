@@ -60,6 +60,11 @@ class _SettingsDialogState extends State<SettingsDialog>
       'icon': Icons.hub_outlined
     },
     <String, dynamic>{
+      'id': 'supervisor',
+      'label': '多 Agent',
+      'icon': Icons.account_tree_outlined
+    },
+    <String, dynamic>{
       'id': 'skills',
       'label': '技能',
       'icon': Icons.menu_book_outlined
@@ -370,6 +375,8 @@ class _SettingsDialogState extends State<SettingsDialog>
         return ModelsPanel(state: widget.state);
       case 'agents':
         return AgentsPanel(state: widget.state);
+      case 'supervisor':
+        return _supervisorTab();
       case 'skills':
         return _skillsTab();
       case 'plugins':
@@ -381,6 +388,106 @@ class _SettingsDialogState extends State<SettingsDialog>
       default:
         return _generalTab();
     }
+  }
+
+  /// 多 Agent：经理值守参数。与网页端「设置 → 多 Agent」同一套字段。
+  Widget _supervisorTab() {
+    final AppState s = widget.state;
+    final core.SupervisorConfig cfg = s.supervisorConfig;
+    Widget num(String label, String hint, int value,
+        ValueChanged<int> onSet, {int min = 1, int max = 50}) {
+      final TextEditingController c =
+          TextEditingController(text: '$value');
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: 150,
+              child: Text(label,
+                  style: const TextStyle(fontSize: 12.5, color: AppColors.ink)),
+            ),
+            SizedBox(
+              width: 76,
+              child: TextField(
+                controller: c,
+                style: const TextStyle(fontSize: 12.5),
+                decoration: const InputDecoration(isDense: true),
+                onSubmitted: (String v) {
+                  final int? n = int.tryParse(v);
+                  if (n != null) onSet(n.clamp(min, max));
+                },
+                onEditingComplete: () {
+                  final int? n = int.tryParse(c.text);
+                  if (n != null) onSet(n.clamp(min, max));
+                },
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(hint,
+                  style: const TextStyle(fontSize: 11.5, color: AppColors.ink4)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return _scroll(<Widget>[
+      const _Label('经理值守'),
+      const Text(
+        '主控像产品经理：把活派给多个子 Agent 并行干，自己值班；子任务有动静会把它叫醒检查，'
+        '它也可以按自己的节奏巡检，或给自己补活。下面这些上限只是不让它无限加活。',
+        style: TextStyle(fontSize: 12.5, color: AppColors.ink3, height: 1.7),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        children: <Widget>[
+          const Text('开启值守',
+              style: TextStyle(fontSize: 12.5, color: AppColors.ink)),
+          const SizedBox(width: 10),
+          Switch(
+            value: cfg.enabled,
+            onChanged: (bool v) =>
+                s.setSupervisorConfig(cfg.copyWith(enabled: v)),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('关掉＝拆完计划一次性跑完，主控不参与过程',
+                style: TextStyle(fontSize: 11.5, color: AppColors.ink4)),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      num('并发数', '同时跑几个子 Agent（默认 5）', cfg.concurrency,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(concurrency: v)),
+          min: 1, max: 16),
+      num('巡检次数上限', '经理最多主动检查几次（默认 3）', cfg.maxReviews,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(maxReviews: v)),
+          min: 0, max: 50),
+      num('自己加活上限', '发现漏步骤时最多补派几个任务（默认 3）',
+          cfg.maxSelfAssign,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(maxSelfAssign: v)),
+          min: 0, max: 50),
+      num('新开 Agent 上限', '运行中最多再派生几个子 Agent（默认 3）',
+          cfg.maxSpawnAgents,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(maxSpawnAgents: v)),
+          min: 0, max: 50),
+      num('派生层级', '子 Agent 能不能再开孙 Agent：1=只能一层（默认 3）',
+          cfg.maxDepth,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(maxDepth: v)),
+          min: 1, max: 8),
+      num('打回重做上限', '产出不达标时最多打回几次（默认 3）', cfg.maxRedo,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(maxRedo: v)),
+          min: 0, max: 20),
+      num('空闲巡检间隔（秒）', '没有事件时多久巡检一次；经理自己也会调整（默认 45）',
+          cfg.idleReviewSeconds,
+          (int v) => s.setSupervisorConfig(cfg.copyWith(idleReviewSeconds: v)),
+          min: 5, max: 3600),
+      const SizedBox(height: 6),
+      const Text('改完立即生效：下一次任务按新参数跑（正在跑的任务不受影响）。',
+          style: TextStyle(fontSize: 11.5, color: AppColors.ink4)),
+    ]);
   }
 
   Widget _mcpTab() {
