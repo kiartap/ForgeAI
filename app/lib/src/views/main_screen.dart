@@ -14,6 +14,7 @@ import 'panels/models_panel.dart';
 import 'panels/plan_panel.dart';
 import 'panels/plugins_panel.dart';
 import 'settings_dialog.dart';
+import 'dialogs/pick_image_dialog.dart';
 import 'widgets/composer.dart';
 import 'widgets/sidebar.dart';
 
@@ -250,9 +251,19 @@ class _MainScreenState extends State<MainScreen> {
 
   void _submit() {
     final String text = _requirement.text.trim();
-    if (text.isEmpty || _s.busy) return;
+    final bool hasImages = _s.draftAttachments.isNotEmpty;
+    if ((text.isEmpty && !hasImages) || _s.busy) return;
     _requirement.clear();
-    _s.submitRequirement(text, planMode: _planMode, autoApply: _autoApply);
+    _s.submitRequirement(text.isEmpty ? '看看我发的图片' : text,
+        planMode: _planMode, autoApply: _autoApply);
+  }
+
+  /// 选图片：与网页端粘贴/拖拽同一个语义，只是入口不同。
+  Future<void> _pickImage() async {
+    final String? root = _s.workspace?.project.rootPath;
+    if (root == null) return;
+    final String? rel = await pickProjectImage(context, rootPath: root);
+    if (rel != null) _s.addAttachment(rel);
   }
 
   void _openDock(String tab) {
@@ -363,6 +374,7 @@ class _MainScreenState extends State<MainScreen> {
             },
             onOpenFiles: () => _openDock('files'),
             onOpenModels: () => _openSettings(tab: 'models'),
+            onPickImage: _pickImage,
           ),
       ],
     );
@@ -518,6 +530,7 @@ class _MainScreenState extends State<MainScreen> {
                 },
                 onOpenFiles: () => _openDock('files'),
                 onOpenModels: () => _openSettings(tab: 'models'),
+                onPickImage: _pickImage,
               ),
             ],
           ),

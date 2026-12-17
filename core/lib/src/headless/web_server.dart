@@ -1807,11 +1807,8 @@ class WebServer {
       _json(res, <String, dynamic>{'error': 'empty_requirement'});
       return;
     }
-    final String requirementText = attachments.isEmpty
-        ? requirement
-        : '$requirement\n\n[用户附了 ${attachments.length} 张图片，需要看就用 img.view 读取；'
-            '用不到就别调]\n'
-            '${attachments.map((String p) => '- $p').join('\n')}';
+    final String requirementText =
+        requirementWithAttachments(requirement, attachments);
     final _RequirementJob? running = _activeJob;
     if (running != null && running.state == 'running') {
       res.statusCode = 409;

@@ -323,3 +323,18 @@ UnwrappedImageResult unwrapImageResult({
     image,
   );
 }
+
+/// 用户附带图片时，追加在需求末尾的说明（网页端与桌面端共用同一份文案）。
+String attachmentNote(List<String> paths) {
+  if (paths.isEmpty) return '';
+  final String list = paths.map((String p) => '- $p').join('\n');
+  return '[用户附了 ${paths.length} 张图片，需要看就用 img.view 读取；用不到就别调]\n$list';
+}
+
+/// 把需求与附件说明拼成真正下发给模型的任务描述。
+String requirementWithAttachments(String requirement, List<String> paths) {
+  final String note = attachmentNote(paths);
+  if (note.isEmpty) return requirement;
+  final String head = requirement.trim();
+  return head.isEmpty ? note : '$head\n\n$note';
+}

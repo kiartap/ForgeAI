@@ -22,6 +22,9 @@ class ChatTurn {
   String text;
   bool error;
   List<String> files;
+
+  /// 随这条消息附上的图片（项目内相对路径），模型需要时自己 img.view 看。
+  List<String> attachments;
   final DateTime time;
 
   ChatTurn({
@@ -30,8 +33,10 @@ class ChatTurn {
     this.text = '',
     this.error = false,
     List<String>? files,
+    List<String>? attachments,
     DateTime? time,
   })  : files = files ?? <String>[],
+        attachments = attachments ?? <String>[],
         time = time ?? DateTime.now();
 }
 
@@ -159,7 +164,9 @@ class AppState extends ChangeNotifier {
       models.loadFromFile(_modelsFile!);
       _agentsFile = File('${dataDir.path}${Platform.pathSeparator}agents.json');
       _turnsFile = File('${dataDir.path}${Platform.pathSeparator}turns.json');
+      _uiStateFile = File('${dataDir.path}${Platform.pathSeparator}ui_state.json');
       _loadTurns();
+      _loadUiState();
       final String persistCtxEnv =
           (Platform.environment['FORGEAI_PERSIST_AGENT_CONTEXT'] ?? '1')
               .toLowerCase();
@@ -226,6 +233,7 @@ class AppState extends ChangeNotifier {
         pluginRoot: pluginRoot.path,
         host: pluginHost,
       );
+      toolRegistry.toolMode = toolMode;
       master.attachToolRegistry(toolRegistry);
       master.attachPromptHooks(promptHooks);
 
@@ -286,6 +294,9 @@ class AppState extends ChangeNotifier {
           error: m['error'] == true,
           files:
               (m['files'] as List?)?.map((dynamic e) => e.toString()).toList(),
+          attachments: (m['attachments'] as List?)
+              ?.map((dynamic e) => e.toString())
+              .toList(),
           time: DateTime.tryParse((m['time'] ?? '').toString()),
         ));
       }
@@ -314,6 +325,7 @@ class AppState extends ChangeNotifier {
                   'text': t.text,
                   'error': t.error,
                   'files': t.files,
+                  'attachments': t.attachments,
                   'time': t.time.toIso8601String(),
                 })
             .toList(growable: false),
@@ -723,21 +735,89 @@ class AppState extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// 工具档位（与网页端一致）：minimal 精简 / standard 标准 / full 全部。
+  String toolMode = 'standard';
+
+  File? _uiStateFile;
+
+  /// 切换工具档位：立即作用到工具注册表，并落盘记住。
+  void setToolMode(String mode) {
+    final String m = AgentToolRegistry.toolModes.contains(mode)
+        ? mode
+        : 'standard';
+    toolMode = m;
+    toolRegistry.toolMode = m;
+    _saveUiState();
+    _safeNotify();
+  }
+
+  void _loadUiState() {
+    final File? f = _uiStateFile;
+    if (f == null || !f.existsSync()) return;
+    try {
+      final Object? decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final String m = (decoded['tool_mode'] ?? '').toString();
+      if (AgentToolRegistry.toolModes.contains(m)) toolMode = m;
+    } catch (_) {
+      // 配置坏了就用默认，不打断启动。
+    }
+  }
+
+  void _saveUiState() {
+    final File? f = _uiStateFile;
+    if (f == null) return;
+    try {
+      if (!f.parent.existsSync()) f.parent.createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode(<String, dynamic>{
+        'tool_mode': toolMode,
+      }));
+    } catch (_) {
+      // 写不了就算了，档位只影响本次会话。
+    }
+  }
+
+  /// 待发附件（选了图片但还没提交）：两端同一套语义，提交后清空。
+  final List<String> draftAttachments = <String>[];
+
+  void addAttachment(String path) {
+    final String p = path.trim();
+    if (p.isEmpty || draftAttachments.contains(p)) return;
+    draftAttachments.add(p);
+    _safeNotify();
+  }
+
+  void removeAttachment(String path) {
+    draftAttachments.remove(path);
+    _safeNotify();
+  }
+
+  void clearAttachments() {
+    if (draftAttachments.isEmpty) return;
+    draftAttachments.clear();
+    _safeNotify();
+  }
+
   /// 提交需求：后台执行，不阻塞 UI；期间可取消。
   Future<void> submitRequirement(String requirement,
       {bool planMode = false, bool autoApply = false}) async {
     final String text = requirement.trim();
-    if (text.isEmpty || busy) return;
+    if ((text.isEmpty && draftAttachments.isEmpty) || busy) return;
+    final List<String> attachments = List<String>.of(draftAttachments);
+    draftAttachments.clear();
     // 主控 AI 拿到本会话中用户发过的全部内容（含助手回复），
     // 是否压缩由主控按当前模型的上下文窗口与 70%~80% 阈值统一处理。
     final List<ChatMessage> history = _conversationMessages();
     taskActivities.clear();
     if (isRemote) {
       await _submitRemote(text,
-          planMode: planMode, autoApply: autoApply, history: history);
+          planMode: planMode,
+          autoApply: autoApply,
+          history: history,
+          attachments: attachments);
       return;
     }
-    turns.add(ChatTurn(role: 'user', text: text));
+    turns.add(ChatTurn(role: 'user', text: text, attachments: attachments));
     busy = true;
     master.usageTotals = TokenUsage.zero;
     _safeNotify();
@@ -745,7 +825,7 @@ class AppState extends ChangeNotifier {
       final AgentResult r = await master.execute(AgentTask(
         id: 'req-${DateTime.now().millisecondsSinceEpoch}',
         title: '用户需求',
-        description: text,
+        description: requirementWithAttachments(text, attachments),
         role: 'master',
         context: <String, dynamic>{
           'history_messages': List<ChatMessage>.of(history),
@@ -780,8 +860,10 @@ class AppState extends ChangeNotifier {
           t.title == '正在生成…') {
         continue;
       }
-      out.add(
-          ChatMessage(t.role == 'user' ? 'user' : 'assistant', t.text.trim()));
+      final String body = t.role == 'user' && t.attachments.isNotEmpty
+          ? requirementWithAttachments(t.text.trim(), t.attachments)
+          : t.text.trim();
+      out.add(ChatMessage(t.role == 'user' ? 'user' : 'assistant', body));
     }
     return out;
   }
@@ -1393,8 +1475,9 @@ class AppState extends ChangeNotifier {
   Future<void> _submitRemote(String text,
       {bool planMode = false,
       bool autoApply = false,
-      List<ChatMessage> history = const <ChatMessage>[]}) async {
-    turns.add(ChatTurn(role: 'user', text: text));
+      List<ChatMessage> history = const <ChatMessage>[],
+      List<String> attachments = const <String>[]}) async {
+    turns.add(ChatTurn(role: 'user', text: text, attachments: attachments));
     busy = true;
     _remoteTasks = <Task>[];
     final ChatTurn pending =
@@ -1408,6 +1491,7 @@ class AppState extends ChangeNotifier {
         text,
         planMode: planMode,
         autoApply: autoApply,
+        attachments: attachments,
         history: history
             .map((ChatMessage m) =>
                 <String, String>{'role': m.role, 'content': m.content})

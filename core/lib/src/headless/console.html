@@ -621,6 +621,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ICONS = {
+  image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M4 17l4.6-4.6a2 2 0 0 1 2.8 0L16 17"/><path d="M14 13l1.8-1.8a2 2 0 0 1 2.8 0L21 13.6"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -2344,6 +2345,8 @@ function buildComposer() {
       '<div class="composer-row">' +
         '<div class="composer-left">' +
           '<button class="add-btn" id="addFileBtn" title="打开文件">' + icon('plus', 16) + '</button>' +
+          '<button class="add-btn" id="pickImgBtn" title="选图片（也可以直接粘贴）">' + icon('image', 16) + '</button>' +
+          '<input type="file" id="pickImgInput" accept="image/*" multiple hidden>' +
           '<div class="plan-menu-wrap"><button class="mode-chip" id="planChip" title="执行方式：直接执行 / 计划后确认 / 计划后自动应用">' + icon('list', 14) + '<span id="planChipLabel">计划</span></button>' +
             '<div class="plan-pop" id="planPop" hidden></div></div>' +
           '<div class="plan-menu-wrap"><button class="mode-chip" id="toolChip" title="工具档位：精简 / 标准 / 全部">' + icon('grid', 14) + '<span id="toolChipLabel">工具 · 标准</span></button>' +
@@ -2391,6 +2394,14 @@ function buildComposer() {
   });
   $('sendBtn').onclick = () => state.activeJobId ? cancelJob() : submitRequirement();
   $('addFileBtn').onclick = () => { if (state.panel === 'files') closePanel(); else openPanel('files', 'files'); };
+  const pickImg = $('pickImgBtn'), pickInput = $('pickImgInput');
+  if (pickImg && pickInput) {
+    pickImg.onclick = () => pickInput.click();
+    pickInput.onchange = () => {
+      for (const f of Array.from(pickInput.files || [])) uploadImageFile(f);
+      pickInput.value = '';
+    };
+  }
   const planPop = $('planPop');
   $('planChip').onclick = (e) => {
     e.stopPropagation();

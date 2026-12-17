@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
+import 'package:forgeai_core/forgeai_core.dart' show AgentToolRegistry;
 import '../../state/app_state.dart';
 import '../../theme.dart';
 
@@ -18,6 +20,7 @@ class Composer extends StatefulWidget {
   final bool hero;
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenModels;
+  final VoidCallback? onPickImage;
 
   const Composer({
     super.key,
@@ -30,6 +33,7 @@ class Composer extends StatefulWidget {
     this.hero = false,
     this.onOpenFiles,
     this.onOpenModels,
+    this.onPickImage,
   });
 
   @override
@@ -91,6 +95,8 @@ class _ComposerState extends State<Composer> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
+                    if (widget.state.draftAttachments.isNotEmpty)
+                      _AttachmentStrip(state: widget.state),
                     TextField(
                       controller: widget.controller,
                       focusNode: _focus,
@@ -121,12 +127,22 @@ class _ComposerState extends State<Composer> {
                             tooltip: '文件',
                             onTap: widget.onOpenFiles ?? () {},
                           ),
+                          const SizedBox(width: 4),
+                          _RoundIconButton(
+                            icon: Icons.image_outlined,
+                            tooltip: '图片（也可以把图片拖进项目再选）',
+                            onTap: widget.onPickImage ??
+                                widget.onOpenFiles ??
+                                () {},
+                          ),
                           const SizedBox(width: 8),
                           _PlanModeChip(
                             planMode: widget.planMode,
                             autoApply: widget.autoApply,
                             onPick: widget.onPlanMode,
                           ),
+                          const SizedBox(width: 4),
+                          _ToolModeChip(state: widget.state),
                           const Spacer(),
                           Flexible(
                             child: _ModelEffortButton(
@@ -469,6 +485,84 @@ class _ModelEffortButtonState extends State<_ModelEffortButton>
   }
 }
 
+/// 待发附件条：缩略图 + 文件名 + 移除。与网页端粘贴后的同名 chip 一致。
+class _AttachmentStrip extends StatelessWidget {
+  final AppState state;
+  const _AttachmentStrip({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final String? root = state.workspace?.project.rootPath;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: state.draftAttachments.map((String rel) {
+          return Container(
+            width: 62,
+            height: 62,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.lineStrong, width: 0.6),
+              color: AppColors.bgMuted,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                if (root != null)
+                  Image.file(
+                    File('$root/$rel'),
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const Center(
+                      child: Icon(Icons.broken_image_outlined,
+                          size: 16, color: AppColors.ink4),
+                    ),
+                  ),
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: InkWell(
+                    onTap: () => state.removeAttachment(rel),
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: const BoxDecoration(
+                        color: Color(0x8C000000),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.close_rounded,
+                          size: 12, color: Colors.white),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    color: const Color(0x66000000),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 3, vertical: 2),
+                    child: Text(
+                      rel.split(RegExp(r'[/\\]')).last,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 8.5, color: Colors.white),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }).toList(growable: false),
+      ),
+    );
+  }
+}
+
 class _RoundIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
@@ -601,6 +695,102 @@ class _PlanModeChip extends StatelessWidget {
   }
 }
 
+
+/// 工具档位芯片：精简 / 标准 / 全部。与网页端 `工具 · 精简` 对应同一套语义。
+class _ToolModeChip extends StatelessWidget {
+  final AppState state;
+  const _ToolModeChip({required this.state});
+
+  static const Map<String, List<String>> _meta = <String, List<String>>{
+    'minimal': <String>['精简', '只留读写执行几个必需工具，模型更省心'],
+    'standard': <String>['标准', '按任务相关度展开相关工具（默认）'],
+    'full': <String>['全部', '所有工具一次性下发，适合复杂长任务'],
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final String mode = AgentToolRegistry.toolModes.contains(state.toolMode)
+        ? state.toolMode
+        : 'standard';
+    final String label = _meta[mode]![0];
+    return PopupMenuButton<String>(
+      tooltip: '工具档位',
+      offset: const Offset(0, -6),
+      color: AppColors.bg,
+      elevation: 16,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppColors.line, width: 0.5),
+      ),
+      padding: EdgeInsets.zero,
+      onSelected: state.setToolMode,
+      itemBuilder: (BuildContext ctx) => AgentToolRegistry.toolModes
+          .map((String m) => _entry(m, mode))
+          .toList(growable: false),
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: mode == 'standard' ? Colors.transparent : AppColors.bgActive,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(Icons.tune_rounded,
+                size: 14,
+                color: mode == 'standard' ? AppColors.ink3 : AppColors.ink2),
+            const SizedBox(width: 5),
+            Text(
+              '工具 · $label',
+              style: TextStyle(
+                fontSize: 12,
+                color: mode == 'standard' ? AppColors.ink3 : AppColors.ink2,
+                fontWeight: mode == 'standard' ? FontWeight.w400 : FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Icon(Icons.keyboard_arrow_down_rounded,
+                size: 14, color: AppColors.ink4),
+          ],
+        ),
+      ),
+    );
+  }
+
+  PopupMenuEntry<String> _entry(String id, String current) {
+    final bool sel = id == current;
+    final List<String> m = _meta[id]!;
+    return PopupMenuItem<String>(
+      value: id,
+      height: 52,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 2, right: 8),
+            child: Icon(Icons.check_rounded,
+                size: 15, color: sel ? AppColors.ink : Colors.transparent),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text('工具 · ${m[0]}',
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.ink)),
+                const SizedBox(height: 1),
+                Text(m[1],
+                    style:
+                        const TextStyle(fontSize: 11, color: AppColors.ink4)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _SendButton extends StatelessWidget {
   final bool busy;

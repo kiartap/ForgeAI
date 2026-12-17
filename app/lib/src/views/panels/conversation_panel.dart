@@ -301,10 +301,21 @@ class _TurnBubble extends StatelessWidget {
                 ),
                 border: Border.all(color: AppColors.lineStrong, width: 0.6),
               ),
-              child: SelectableText(
-                turn.text.isEmpty ? '…' : turn.text,
-                style: const TextStyle(
-                    fontSize: 14, height: 1.6, color: AppColors.ink),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  SelectableText(
+                    turn.text.isEmpty ? '…' : turn.text,
+                    style: const TextStyle(
+                        fontSize: 14, height: 1.6, color: AppColors.ink),
+                  ),
+                  if (turn.attachments.isNotEmpty && rootPath != null)
+                    _UserImageStrip(
+                      root: rootPath!,
+                      paths: turn.attachments,
+                    ),
+                ],
               ),
             ),
           ),
@@ -359,6 +370,70 @@ class _TurnBubble extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 用户消息里的图片缩略图：点开看大图（网页端是灯箱，桌面端是弹层）。
+class _UserImageStrip extends StatelessWidget {
+  final String root;
+  final List<String> paths;
+  const _UserImageStrip({required this.root, required this.paths});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        alignment: WrapAlignment.end,
+        children: paths.map((String rel) {
+          return GestureDetector(
+            onTap: () => _openImage(context, '$root/$rel'),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.file(
+                File('$root/$rel'),
+                width: 132,
+                height: 132,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  width: 132,
+                  height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: AppColors.bgMuted,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(rel.split(RegExp(r'[/\\]')).last,
+                      style: const TextStyle(
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          color: AppColors.ink3)),
+                ),
+              ),
+            ),
+          );
+        }).toList(growable: false),
+      ),
+    );
+  }
+
+  void _openImage(BuildContext context, String abs) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext c) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(28),
+        child: GestureDetector(
+          onTap: () => Navigator.of(c).pop(),
+          child: InteractiveViewer(
+            maxScale: 4,
+            child: Image.file(File(abs), fit: BoxFit.contain),
+          ),
+        ),
       ),
     );
   }
