@@ -1435,9 +1435,18 @@ class WebServer {
               .cast<RemoteModelInfo?>()
               .firstWhere((RemoteModelInfo? m) => m != null,
                   orElse: () => null);
+          List<String> efforts = cur?.reasoningEfforts ?? cfg.reasoningEfforts;
+          // 上游 /models 只回 id 是常态（多数代理如此），这时实测一次，
+          // 省得用户以为"探测不出来"只能自己瞎填档位。
+          if (efforts.isEmpty) {
+            final EffortProbeResult probe =
+                await models.modelClient.probeReasoningEfforts(cfg);
+            if (probe.efforts.isNotEmpty) efforts = probe.efforts;
+            logger.info('model', 'probe efforts=${probe.efforts} (${probe.verdict})');
+          }
           effective = cfg.copyWith(
             availableModels: remote.map((RemoteModelInfo m) => m.id).toList(),
-            reasoningEfforts: cur?.reasoningEfforts ?? cfg.reasoningEfforts,
+            reasoningEfforts: efforts,
           );
           models.register(effective);
           discovered = true;
@@ -1513,11 +1522,22 @@ class WebServer {
           .where((RemoteModelInfo m) => m.id == selected)
           .cast<RemoteModelInfo?>()
           .firstWhere((RemoteModelInfo? m) => m != null, orElse: () => null);
+      List<String> efforts = current?.reasoningEfforts ?? const <String>[];
+      Map<String, dynamic>? probe;
+      // 上游没在 /models 里声明档位时就实测一次：很多代理只回 id，
+      // 但请求里其实是校验 reasoning_effort 的。
+      if (efforts.isEmpty && current != null) {
+        final EffortProbeResult p =
+            await models.modelClient.probeReasoningEfforts(cfg);
+        efforts = p.efforts;
+        probe = p.toJson();
+      }
       _json(res, <String, dynamic>{
         'ok': true,
         'models': remote.map((RemoteModelInfo m) => m.toJson()).toList(),
         'available_models': remote.map((RemoteModelInfo m) => m.id).toList(),
-        'reasoning_efforts': current?.reasoningEfforts ?? const <String>[],
+        'reasoning_efforts': efforts,
+        if (probe != null) 'probe': probe,
       });
     } catch (e) {
       res.statusCode = 502;

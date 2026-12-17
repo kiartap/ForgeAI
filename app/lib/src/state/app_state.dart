@@ -1047,9 +1047,16 @@ class AppState extends ChangeNotifier {
       final RemoteModelInfo? cur = remote
           .where((RemoteModelInfo m) => mid.isEmpty || m.id == mid)
           .firstOrNull;
+      List<String> efforts = cur?.reasoningEfforts ?? const <String>[];
+      // 多数代理的 /models 只回 id，不声明档位；这时实测一次，别让用户自己瞎填。
+      if (efforts.isEmpty) {
+        final EffortProbeResult p =
+            await models.modelClient.probeReasoningEfforts(probe);
+        if (p.efforts.isNotEmpty) efforts = p.efforts;
+      }
       return (
         models: remote.map((RemoteModelInfo m) => m.id).toList(),
-        efforts: cur?.reasoningEfforts ?? const <String>[],
+        efforts: efforts,
         error: null
       );
     } catch (e) {

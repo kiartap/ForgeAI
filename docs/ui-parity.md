@@ -15,7 +15,10 @@
 | 发文本需求 / 排队 / 停止 | `console.html` composer + `POST /api/requirement` | `views/widgets/composer.dart` + `AppState.submitRequirement` | 一致 |
 | 计划模式三档（直接执行 / 计划后确认 / 计划后自动应用） | `planChip` 弹层 | `_PlanModeChip` | 一致 |
 | 工具档位三档（精简 / 标准 / 全部） | `toolChip`，localStorage 记忆 | `_ToolModeChip`，`ui_state.json` 记忆 | 一致 |
-| 模型与思考强度选择 | composer 模型弹层 | `_ModelEffortButton` | 一致 |
+| 模型与思考强度选择 | composer 模型弹层（`renderModelPopover`） | `_ModelEffortButton` + `_PillSlider` | 一致 |
+| 思考档位自动探测（上游 `/models` 不声明时实测） | `/api/models` 保存与 `/api/models/discover` 都调 `probeReasoningEfforts` | `AppState.discoverModels` 同样调用 | 一致 |
+| 滑块松手不回弹（先落位再保存，乐观更新） | `paintMpTrack` + `end()` 目标索引直落 | `_PillSliderState._settle` + `didUpdateWidget` 认可后再放开 | 一致 |
+| 最高档流星效果（12 条长拖尾 + 轨道内发光） | `.mp-meteor`（`nth-of-type` 错峰） | `_MeteorPainter`（12 条） | 一致 |
 | 图片附件（选了图再发，模型自己决定看不看） | 粘贴 / 拖拽 / 图片按钮 → `POST /api/attachments` | 图片按钮 → 项目内选图面板，`draftAttachments` | 一致（入口不同，语义同） |
 | 自己发的图片在气泡里显示 | `msg-user-imgs` 缩略图 | `_UserImageStrip` 缩略图 | 一致 |
 | 点开看大图 | 灯箱 `openLightbox` | `_openImage` 弹层（可缩放） | 一致 |
@@ -49,3 +52,19 @@
 - [ ] `cd core && dart analyze lib`、`cd app && flutter analyze --no-pub` 都干净？
 - [ ] `cd core && dart test --reporter compact` 全过？
 - [ ] 这份清单更新了吗？
+
+## 思考档位为什么常常「探测不出来」
+
+多数中转/代理的 `GET /v1/models` 只回 `{id, type, display_name}`，不带任何能力字段，
+所以「读声明」永远读不到档位——这不是客户端 bug。
+
+ForgeAI 的做法是**主动探测**（`ModelClient.probeReasoningEfforts`）：
+
+1. 先发一个非法档位 `__forgeai_invalid_effort__` 做对照。
+   - 返回 200 → 上游忽略 `reasoning_effort`，探出来也没用，直接说明「不支持」；
+   - 返回 400/422 → 上游校验枚举，继续。
+2. 并发发 `minimal / low / medium / high / xhigh`，200 收下、400/422 剔除。
+3. 结论写进 `reasoning_efforts` 并在设置页/模型弹层显示原因，用户不用再手工填。
+
+实测（`api.xn--kivr2n.fun`，2026-12-17）：`/models` 无任何能力字段，但对非法档位返回
+`400 code=11133`，对 `minimal/low/medium/high/xhigh` 均 200 —— 探测可用，约 4–5 秒。

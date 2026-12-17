@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -854,6 +855,7 @@ class _PillSliderState extends State<_PillSlider>
 
   @override
   void dispose() {
+    _settleTimer?.cancel();
     _meteor.dispose();
     super.dispose();
   }
@@ -877,17 +879,47 @@ class _PillSliderState extends State<_PillSlider>
     setState(() => _drag = p);
   }
 
+  @override
+  void didUpdateWidget(covariant _PillSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 外部认可了新档位：这时才放开拖拽值，视觉不会先弹回旧位置。
+    if (_drag != null &&
+        widget.index.clamp(0, _last).toInt() == _pendingIndex) {
+      setState(() => _drag = null);
+      _settleTimer?.cancel();
+    }
+  }
+
+  int? _pendingIndex;
+  Timer? _settleTimer;
+
   void _settle() {
     if (_drag == null) return;
     final int i = (_drag! * _last).round().clamp(0, _last);
+    final int cur = widget.index.clamp(0, _last).toInt();
+    if (widget.stops[i] == widget.stops[cur]) {
+      setState(() {
+        _drag = null;
+        _active = false;
+      });
+      return;
+    }
+    // 先吸附到目标档位（不清 _drag），再让外部保存；
+    // 旧写法先清 _drag 会立刻回到旧档位，看起来像"弹回去再滑过来"。
     setState(() {
-      _drag = null;
+      _drag = _last == 0 ? 0 : i / _last;
       _active = false;
     });
-    final int cur = widget.index.clamp(0, _last).toInt();
-    if (widget.stops[i] != widget.stops[cur]) {
-      widget.onDragEnd(i);
-    }
+    _pendingIndex = i;
+    widget.onDragEnd(i);
+    // 兜底：外部没认可（保存失败 / 档位一样）就放回真实位置，避免状态说谎。
+    _settleTimer?.cancel();
+    _settleTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted || _drag == null) return;
+      if (widget.index.clamp(0, _last).toInt() != i) {
+        setState(() => _drag = null);
+      }
+    });
   }
 
   @override
@@ -1041,37 +1073,50 @@ class _MeteorPainter extends CustomPainter {
         Paint()..color = Colors.white.withValues(alpha: 0.10 + 0.20 * tw),
       );
     }
-    // 流星：三段错峰，斜向拖尾 + 亮头。
-    for (int i = 0; i < 3; i++) {
-      final double phase = i * 0.31;
+    // 流星：九条错峰，斜向拖尾 + 亮头（拉满才有，密度与亮度对齐网页端）。
+    const List<double> tops = <double>[
+      0.22, 0.64, 0.36, 0.74, 0.46, 0.24, 0.68, 0.30, 0.54, 0.78, 0.42, 0.60,
+    ];
+    const List<double> lens = <double>[
+      128, 92, 150, 80, 118, 74, 136, 86, 106, 78, 140, 96,
+    ];
+    for (int i = 0; i < tops.length; i++) {
+      final double phase = i * 0.133;
       final double p = (t + phase) % 1.0;
-      final double travel = size.width + 70;
+      final double travel = size.width + 90;
       final Offset head =
-          Offset(-40 + p * travel, size.height * (0.18 + 0.20 * i));
-      final double len = 20 + 10.0 * i;
-      const double angle = 0.32;
+          Offset(-70 + p * travel, size.height * tops[i]);
+      final double len = lens[i];
+      const double angle = 0.26;
       final Offset tail =
           head - Offset(math.cos(angle) * len, math.sin(angle) * len);
       final double fade = math.sin(math.pi * p).clamp(0.0, 1.0);
       final Paint tailPaint = Paint()
-        ..strokeWidth = 1.5
+        ..strokeWidth = 1.8
         ..strokeCap = StrokeCap.round
         ..shader = ui.Gradient.linear(
           tail,
           head,
           <Color>[
             Colors.white.withValues(alpha: 0),
-            Colors.white.withValues(alpha: 0.85 * fade),
+            Colors.white.withValues(alpha: 0.34 * fade),
+            Colors.white.withValues(alpha: 0.9 * fade),
           ],
-          <double>[0, 1],
+          <double>[0, 0.34, 1],
         );
       canvas.drawLine(tail, head, tailPaint);
+      // 亮头：小实心 + 一圈柔光，比单点更醒目。
       canvas.drawCircle(
         head,
-        2.1,
+        4.2,
         Paint()
-          ..color = Colors.white.withValues(alpha: 0.9 * fade)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.4),
+          ..color = Colors.white.withValues(alpha: 0.32 * fade)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
+      );
+      canvas.drawCircle(
+        head,
+        2.2,
+        Paint()..color = Colors.white.withValues(alpha: 0.96 * fade),
       );
     }
   }

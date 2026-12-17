@@ -427,6 +427,26 @@ String _deltaReasoning(Map<dynamic, dynamic> delta) {
   return r.toString();
 }
 
+/// 主动探测思考档位的结果。
+class EffortProbeResult {
+  final List<String> efforts;
+
+  /// ok：试出来了；ignored：上游忽略该参数；none：全被拒；error：没探成。
+  final String verdict;
+  final String note;
+  const EffortProbeResult({
+    required this.efforts,
+    required this.verdict,
+    required this.note,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'reasoning_efforts': efforts,
+        'verdict': verdict,
+        'note': note,
+      };
+}
+
 /// 流式 tool_calls 的分段累积器。
 class _ToolCallDraft {
   String id = '';
@@ -722,6 +742,105 @@ class ModelClient {
     } finally {
       cancel?.removeOnCancel(onCancel);
       client.close();
+    }
+  }
+
+  /// 上游常见档位（DeepSeek / OpenAI 系）。
+  static const List<String> kEffortCandidates = <String>[
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+  ];
+
+  /// 主动探测上游接受哪些思考档位。
+  ///
+  /// 为什么需要：很多代理的 `GET /models` 只回 id，不声明能力；这时只能拿
+  /// 一个明显非法的档位做对照——
+  /// - 非法档位被拒（400/422）说明上游真的校验枚举，可以逐个试；
+  /// - 非法档位也被接受，说明上游**忽略**这个参数，探出来也没意义，直接说明。
+  Future<EffortProbeResult> probeReasoningEfforts(
+    ModelConfig cfg, {
+    List<String> candidates = kEffortCandidates,
+    CancelToken? cancel,
+  }) async {
+    final String key = await _apiKey(cfg);
+    Future<int> ping(String effort) async {
+      final HttpClient client = _client(cfg);
+      try {
+        final HttpClientRequest req = await client
+            .postUrl(_endpoint(cfg, '/chat/completions'))
+            .timeout(cfg.timeout);
+        _headers(cfg, key).forEach(req.headers.set);
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(<String, dynamic>{
+          'model': cfg.modelId,
+          'messages': <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': 'ping'},
+          ],
+          'max_tokens': 16,
+          'stream': false,
+          'reasoning_effort': effort,
+        }));
+        final HttpClientResponse res = await req.close().timeout(cfg.timeout);
+        await utf8.decoder.bind(res).join().timeout(cfg.timeout);
+        return res.statusCode;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    try {
+      // 并发发：一次问清，串行要十几秒，用户会以为卡死。
+      final List<String> all = <String>['__forgeai_invalid_effort__', ...candidates];
+      final List<int> codes = await Future.wait<int>(all.map(ping));
+      final int control = codes.first;
+      if (control == 200) {
+        return const EffortProbeResult(
+          efforts: <String>[],
+          verdict: 'ignored',
+          note: '上游不校验 reasoning_effort（连非法值都接受），说明这个参数被忽略，'
+              '试出来的档位没有实际作用。',
+        );
+      }
+      if (control != 400 && control != 422) {
+        return EffortProbeResult(
+          efforts: const <String>[],
+          verdict: 'error',
+          note: '对照组返回 HTTP $control，无法判断是否支持档位（可能需要重试或换 Key）。',
+        );
+      }
+      final List<String> ok = <String>[];
+      int? badCode;
+      for (int i = 0; i < candidates.length; i++) {
+        final int code = codes[i + 1];
+        if (code == 200) {
+          ok.add(candidates[i]);
+        } else if (code != 400 && code != 422) {
+          badCode = code;
+        }
+      }
+      if (badCode != null && ok.isEmpty) {
+        return EffortProbeResult(
+          efforts: const <String>[],
+          verdict: 'error',
+          note: '探测过程中出现 HTTP $badCode，结果不可信。',
+        );
+      }
+      return EffortProbeResult(
+        efforts: ok,
+        verdict: ok.isEmpty ? 'none' : 'ok',
+        note: ok.isEmpty
+            ? '上游校验参数，但所有候选档位都被拒（这个模型可能不接受 reasoning_effort）。'
+            : '上游校验参数，实测接受：${ok.join(' / ')}。',
+      );
+    } catch (e) {
+      return EffortProbeResult(
+        efforts: const <String>[],
+        verdict: 'error',
+        note: '探测失败：$e',
+      );
     }
   }
 

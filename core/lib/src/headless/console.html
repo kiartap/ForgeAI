@@ -430,27 +430,42 @@
     transition: transform .14s cubic-bezier(.22,1,.36,1), box-shadow .14s ease; }
   .mp-track.dragging .mp-thumb { transform: scale(1.1); box-shadow: 0 6px 18px rgba(0,0,0,.26); }
   .mp-track.animate .mp-fill, .mp-track.animate .mp-thumb { transition: width .22s cubic-bezier(.22,1,.36,1), left .22s cubic-bezier(.22,1,.36,1); }
-  /* 最高档：夜空流星（只在拉满时出现，刻意克制） */
-  .mp-meteor { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 999px; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .3s ease; }
+  /* 最高档：夜空流星（只在拉满时出现） */
+  .mp-meteor { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 999px; overflow: hidden; pointer-events: none; opacity: 0;
+    transition: opacity .28s ease, width .18s ease; }
   .mp-track.maxed .mp-meteor { opacity: 1; }
-  .mp-meteor i { position: absolute; height: 1.4px; border-radius: 2px; width: 26px; opacity: 0;
-    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.92)); animation: meteorFly 3s linear infinite; }
-  .mp-meteor i::after { content: ''; position: absolute; right: -1px; top: 50%; width: 4px; height: 4px; margin-top: -2px; border-radius: 50%;
-    background: #fff; box-shadow: 0 0 7px 2px rgba(255,255,255,.7); }
-  .mp-meteor i:nth-child(1) { top: 26%; left: -34px; animation-delay: 0s; }
-  .mp-meteor i:nth-child(2) { top: 58%; left: -34px; width: 20px; animation-delay: 1.05s; }
-  .mp-meteor i:nth-child(3) { top: 38%; left: -34px; width: 32px; animation-delay: 1.05s; }
-  .mp-meteor i:nth-child(4) { top: 72%; left: -34px; width: 22px; animation-delay: 1.55s; }
-  .mp-meteor i:nth-child(5) { top: 46%; left: -34px; width: 28px; animation-delay: 2.35s; }
+  .mp-meteor i { position: absolute; height: 1.7px; border-radius: 2px; width: 110px; opacity: 0; will-change: transform;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.34) 32%, rgba(255,255,255,.9) 80%, #fff);
+    animation: meteorFly 3.1s linear infinite; }
+  .mp-meteor i::after { content: ''; position: absolute; right: -2px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%;
+    background: #fff; box-shadow: 0 0 12px 4px rgba(255,255,255,.9), 0 0 30px 10px rgba(255,255,255,.38); }
+  .mp-meteor i:nth-of-type(1) { top: 22%; left: -130px; width: 128px; animation-delay: 0.00s; }
+  .mp-meteor i:nth-of-type(2) { top: 64%; left: -130px; width: 92px; animation-delay: 0.14s; }
+  .mp-meteor i:nth-of-type(3) { top: 36%; left: -130px; width: 150px; animation-delay: 0.29s; }
+  .mp-meteor i:nth-of-type(4) { top: 74%; left: -130px; width: 80px; animation-delay: 0.43s; }
+  .mp-meteor i:nth-of-type(5) { top: 46%; left: -130px; width: 118px; animation-delay: 0.58s; }
+  .mp-meteor i:nth-of-type(6) { top: 24%; left: -130px; width: 74px; animation-delay: 0.72s; }
+  .mp-meteor i:nth-of-type(7) { top: 68%; left: -130px; width: 136px; animation-delay: 0.87s; }
+  .mp-meteor i:nth-of-type(8) { top: 30%; left: -130px; width: 86px; animation-delay: 1.01s; }
+  .mp-meteor i:nth-of-type(9) { top: 54%; left: -130px; width: 106px; animation-delay: 1.16s; }
+  .mp-meteor i:nth-of-type(10) { top: 78%; left: -130px; width: 78px; animation-delay: 1.30s; }
+  .mp-meteor i:nth-of-type(11) { top: 42%; left: -130px; width: 140px; animation-delay: 1.45s; }
+  .mp-meteor i:nth-of-type(12) { top: 60%; left: -130px; width: 96px; animation-delay: 1.59s; }
   .mp-meteor b { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: #fff; opacity: .18; animation: starTwinkle 4.5s ease-in-out infinite; }
   @keyframes meteorFly {
-    0% { opacity: 0; transform: translateX(0) rotate(16deg); }
-    10% { opacity: .95; }
-    65% { opacity: .5; }
-    100% { opacity: 0; transform: translateX(360px) rotate(16deg); }
+    0% { opacity: 0; transform: translateX(0) rotate(7deg) scaleX(.9); }
+    6% { opacity: 1; }
+    78% { opacity: .78; }
+    100% { opacity: 0; transform: translateX(var(--travel, 340px)) rotate(7deg) scaleX(1); }
   }
   @keyframes starTwinkle { 0%, 100% { opacity: .12; } 50% { opacity: .55; } }
-  .mp-track.maxed .mp-thumb { box-shadow: 0 0 0 3px rgba(255,255,255,.55), 0 0 20px rgba(255,255,255,.8), 0 2px 9px rgba(0,0,0,.16); }
+  /* 拉满时整条轨道也亮一点：内高光 + 填充末端提亮 */
+  .mp-track.maxed { box-shadow: inset 0 0 12px rgba(0,0,0,.34), 0 0 0 .5px rgba(0,0,0,.08); }
+  .mp-track.maxed .mp-fill { background: linear-gradient(90deg, #151618 0%, #1c2025 62%, #2b3138 100%); }
+  .mp-track.maxed .mp-thumb { box-shadow: 0 0 0 3px rgba(255,255,255,.55), 0 0 22px rgba(255,255,255,.9), 0 2px 9px rgba(0,0,0,.16);
+    animation: thumbPulse 2.4s ease-in-out infinite; }
+  @keyframes thumbPulse { 0%, 100% { box-shadow: 0 0 0 3px rgba(255,255,255,.5), 0 0 18px rgba(255,255,255,.7), 0 2px 9px rgba(0,0,0,.16); }
+    50% { box-shadow: 0 0 0 4px rgba(255,255,255,.62), 0 0 30px rgba(255,255,255,1), 0 2px 9px rgba(0,0,0,.16); } }
   @media (prefers-reduced-motion: reduce) { .mp-meteor { display: none; } }
   /* 子 Agent 正在逐字输出：行尾光标 */
   .act-row.streaming pre::after { content: '▍'; margin-left: 1px; color: var(--label-secondary); animation: caretBlink 1s steps(1, end) infinite; }
@@ -1844,11 +1859,14 @@ async function discoverModel() {
   if (!j.ok) { if ($('modelMsg')) $('modelMsg').textContent = '获取失败：' + (j.message || j.error || '未知错误'); return; }
   const models = j.models || [];
   const efforts = j.reasoning_efforts || [];
+  const probe = j.probe || null;
   setEffortState(mergeEfforts(efforts), efforts.length ? efforts : effortSel, levelSel);
   if ($('modelMsg')) {
+    let tail = ' · 上游未声明思考档位，可在上方手工填写';
+    if (efforts.length) tail = ' · 思考档位：' + efforts.join(' / ');
+    else if (probe && probe.note) tail = ' · ' + probe.note;
     $('modelMsg').textContent = '上游共 ' + models.length + ' 个模型' +
-      (models.length ? '：' + models.map((m) => m.id).join(' / ') : '') +
-      (efforts.length ? ' · 该模型声明的思考档位：' + efforts.join(' / ') : ' · 上游未声明思考档位，可在上方手工填写');
+      (models.length ? '：' + models.map((m) => m.id).join(' / ') : '') + tail;
   }
   await saveModel(true);
 }
@@ -1870,7 +1888,9 @@ async function saveModel(keepMsg) {
   if (j.ok) {
     $('mKey').value = '';
     const eff = j.model && j.model.effective_context_window ? j.model.effective_context_window : 0;
-    if ($('modelMsg')) $('modelMsg').textContent = '已保存（Key 已加密）' + (eff ? ' · 最长上下文 ' + fmtTokens(eff) : '');
+    const gotEff = (j.model && (j.model.reasoning_efforts || []).length) ? j.model.reasoning_efforts : [];
+    if ($('modelMsg')) $('modelMsg').textContent = '已保存（Key 已加密）' + (eff ? ' · 最长上下文 ' + fmtTokens(eff) : '') +
+      (gotEff.length ? ' · 已探测思考档位：' + gotEff.join(' / ') : '');
     toast('模型已保存');
     await loadModels(); rerenderDataView();
   } else if ($('modelMsg')) $('modelMsg').textContent = j.message || j.error || '保存失败';
@@ -2493,7 +2513,11 @@ function paintMpTrack(efforts, idx) {
   if (fill) fill.style.width = x + 'px';
   if (thumb) thumb.style.left = (x - 17) + 'px';
   const meteor = $('mpMeteor');
-  if (meteor) meteor.style.width = x + 'px';
+  if (meteor) {
+    meteor.style.width = x + 'px';
+    // 流星横向行程跟轨道实际宽度走，避免大屏上飞一半就消失。
+    meteor.style.setProperty('--travel', Math.round(w + 140) + 'px');
+  }
   track.classList.toggle('maxed', pct > 0.995);
   track.querySelectorAll('.mp-tick').forEach((t) => {
     t.classList.toggle('lit', (Number(t.dataset.i) / n) <= pct + 1e-6);
@@ -2514,7 +2538,7 @@ function renderModelPopover() {
     '<select class="mp-model" id="mpModelSelect">' + available.map((id) =>
       '<option value="' + esc(id) + '"' + (id === m.model_id ? ' selected' : '') + '>' + esc(id) + '</option>').join('') + '</select>' +
     (efforts.length > 1
-      ? '<div class="mp-track animate" id="mpTrack"><div class="mp-fill" id="mpFill"></div>' + ticks + '<div class="mp-meteor" id="mpMeteor"><b style="left:18%;top:22%"></b><b style="left:52%;top:70%;animation-delay:1.4s"></b><b style="left:76%;top:38%;animation-delay:2.6s"></b><i></i><i></i><i></i><i></i><i></i></div><div class="mp-thumb" id="mpThumb"></div></div>'
+      ? '<div class="mp-track" id="mpTrack"><div class="mp-fill" id="mpFill"></div>' + ticks + '<div class="mp-meteor" id="mpMeteor"><b style="left:18%;top:22%"></b><b style="left:52%;top:70%;animation-delay:1.4s"></b><b style="left:76%;top:38%;animation-delay:2.6s"></b><b style="left:34%;top:54%;animation-delay:.8s"></b><b style="left:88%;top:58%;animation-delay:2s"></b><b style="left:8%;top:64%;animation-delay:1.1s"></b><b style="left:64%;top:14%;animation-delay:3.1s"></b><b style="left:42%;top:86%;animation-delay:.4s"></b>' + '<i></i>'.repeat(12) + '</div><div class="mp-thumb" id="mpThumb"></div></div>'
       : '<div class="mp-hint">该模型只有单一档位：' + esc(efforts[0] || '未声明') + '。可在设置 → 模型里补充档位。</div>') +
     '<div class="mp-models" id="mpModelList">' + available.slice(0, 8).map((id) =>
       '<button class="mp-model-item ' + (id === m.model_id ? 'active' : '') + '" data-model="' + esc(id) + '">' + esc(id) + '</button>').join('') + '</div>';
@@ -2526,22 +2550,30 @@ function renderModelPopover() {
       const i = Number(t.dataset.i);
       t.style.left = 'calc(15px + (100% - 30px) * ' + (i / n) + ')';
     });
-    requestAnimationFrame(() => paintMpTrack(efforts, idx));
+    // 先同步落位（此时无 transition，直接到目标），下一帧再开过渡，
+    // 否则重建后的轨道会从起点滑到目标，看起来就像"弹回去再滑过来"。
+    paintMpTrack(efforts, idx);
+    requestAnimationFrame(() => {
+      paintMpTrack(efforts, idx);
+      track.classList.add('animate');
+    });
     const pick = (clientX) => {
       const r = track.getBoundingClientRect();
       const pad = 15;
       const usable = Math.max(1, r.width - pad * 2);
       return Math.min(1, Math.max(0, (clientX - r.left - pad) / usable));
     };
-    const label = () => {
-      const i = Math.round(mpDragPct * n);
-      const v = efforts[Math.min(n, Math.max(0, i))];
+    const labelAt = (value) => {
       const el = $('mpEffortLabel');
-      if (el && el.textContent !== v) {
-        el.textContent = v;
+      if (el && value && el.textContent !== value) {
+        el.textContent = value;
         el.classList.add('bump');
         setTimeout(() => el.classList.remove('bump'), 150);
       }
+    };
+    const label = () => {
+      const i = Math.round(mpDragPct * n);
+      labelAt(efforts[Math.min(n, Math.max(0, i))]);
     };
     track.onpointerdown = (ev) => {
       ev.preventDefault();
@@ -2559,13 +2591,30 @@ function renderModelPopover() {
     const end = async (ev) => {
       if (mpDragPct == null) return;
       const p = mpDragPct;
-      mpDragPct = null;
+      const i = Math.max(0, Math.min(n, Math.round(p * n)));
+      const target = efforts[i] || cur;
+      // 松手先「落」到目标档位，再发保存请求：
+      // 以前是先按旧档位重画再等接口回来重画，看起来就像先弹回去再滑过来。
+      mpDragPct = i / n;
       track.classList.remove('dragging');
       track.classList.add('animate');
-      const i = Math.max(0, Math.min(n, Math.round(p * n)));
-      paintMpTrack(efforts, idx);
-      if (efforts[i] !== cur) await saveComposerModel({ thinking_level: efforts[i] });
-      else { const el = $('mpEffortLabel'); if (el) el.textContent = cur; }
+      paintMpTrack(efforts, i);
+      labelAt(target);
+      if (target === cur) {
+        mpDragPct = null;
+        paintMpTrack(efforts, idx);
+        labelAt(cur);
+        return;
+      }
+      // 乐观更新：本地先认下来，保存失败再回滚，中间不闪。
+      const m = currentModel();
+      const previous = m ? m.thinking_level : cur;
+      if (m) m.thinking_level = target;
+      renderModelSelect();
+      const ok = await saveComposerModel({ thinking_level: target });
+      if (!ok && m) m.thinking_level = previous;
+      mpDragPct = null;
+      renderModelSelect();
     };
     track.onpointerup = end;
     track.onpointercancel = end;
@@ -2576,7 +2625,7 @@ function renderModelPopover() {
 }
 async function saveComposerModel(patch) {
   const old = currentModel();
-  if (!old) return;
+  if (!old) return false;
   const body = {
     id: old.id || 'default', name: old.name || '默认模型',
     base_url: old.base_url, model_id: old.model_id, api_key: '',
@@ -2590,9 +2639,10 @@ async function saveComposerModel(patch) {
   };
   try {
     const { j } = await post('/api/models', body);
-    if (j.ok) { await loadModels(); renderModelSelect(); }
-    else toast(j.message || '保存模型设置失败');
-  } catch (e) { toast('保存模型设置失败'); }
+    if (j.ok) { await loadModels(); renderModelSelect(); return true; }
+    toast(j.message || '保存模型设置失败');
+    return false;
+  } catch (e) { toast('保存模型设置失败'); return false; }
 }
 /* ── 内嵌预览：HTML 页面 / 截图 ───────────────────────────── */
 function artifactFrameEl() { return $('artifactFrame'); }
