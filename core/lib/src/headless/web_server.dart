@@ -26,6 +26,7 @@ import '../models/model_config.dart';
 import '../models/context_catalog.dart';
 import '../rpc/message_schema.dart';
 import '../runtime/activity_merge.dart';
+import 'job_reply.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../plugins/mcp_client.dart';
@@ -2351,31 +2352,34 @@ class WebServer {
 
 
   String _jobReplyText(_RequirementJob job) {
-    if (job.state == 'cancelled') return '任务已取消。';
-    if (job.state == 'failed') return '执行失败：${job.error ?? '未知错误'}';
-    final List<String> lines = <String>[];
-    final List tasks = job.plan?.toJson()['tasks'] as List? ?? <dynamic>[];
-    if (tasks.isNotEmpty) {
-      final List<String> plan = tasks
-          .whereType<Map>()
-          .map((Map t) => '${t['title'] ?? '任务'}[${t['role'] ?? ''}]')
-          .toList(growable: false);
-      lines.add('已拆解为 ${tasks.length} 个任务：${plan.join(' → ')}');
+    if (job.state == 'cancelled') {
+      return buildJobReplyText(tasks: const [], results: const [], cancelled: true);
     }
+    if (job.state == 'failed') {
+      return buildJobReplyText(
+          tasks: const [], results: const [], failure: job.error ?? '未知错误');
+    }
+    final List tasks = job.plan?.toJson()['tasks'] as List? ?? <dynamic>[];
+    final List<Map<String, Object?>> planned = tasks
+        .whereType<Map>()
+        .map((Map t) => <String, Object?>{
+              'title': t['title'],
+              'role': t['role'],
+            })
+        .toList(growable: false);
     final Map<String, String> titles = <String, String>{
       for (final Task t in master!.queue.tasks) t.id: t.title,
     };
+    final List<Map<String, Object?>> results = <Map<String, Object?>>[];
     job.results.forEach((String id, AgentResult r) {
-      final String title = titles[id] ?? id;
-      if (r.error != null && r.error!.isNotEmpty) {
-        lines.add('✗ $title：${r.error}');
-        return;
-      }
-      String text = r.output['model_output']?.toString().trim() ?? '';
-      if (text.length > 500) text = '${text.substring(0, 500)}…';
-      lines.add(text.isEmpty ? '✓ $title 已完成' : '✓ $title：$text');
+      results.add(<String, Object?>{
+        'id': id,
+        'title': titles[id] ?? id,
+        'error': r.error,
+        'text': r.output['model_output']?.toString().trim() ?? '',
+      });
     });
-    return lines.isEmpty ? '任务已完成。' : lines.join('\n');
+    return buildJobReplyText(tasks: planned, results: results);
   }
 }
 

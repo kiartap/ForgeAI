@@ -63,6 +63,7 @@ export 'src/build/docker_environment.dart';
 export 'src/build/native_environment.dart';
 
 // Headless
+export 'src/headless/job_reply.dart';
 export 'src/headless/server_config.dart';
 export 'src/headless/token_auth.dart';
 export 'src/headless/web_server.dart';
