@@ -184,6 +184,18 @@ class RemoteClient {
   Future<Map<String, dynamic>> discoverModels() =>
       postJson('/api/models/discover', <String, dynamic>{'id': 'default'});
 
+  Future<Map<String, dynamic>> skills() => getJson('/api/skills');
+
+  Future<Map<String, dynamic>> saveSkill(Map<String, dynamic> skill) =>
+      postJson('/api/skills/save', skill);
+
+  Future<Map<String, dynamic>> deleteSkill(String id) =>
+      postJson('/api/skills/delete', <String, dynamic>{'id': id});
+
+  Future<Map<String, dynamic>> toggleSkill(String id, bool enabled) =>
+      postJson('/api/skills/toggle',
+          <String, dynamic>{'id': id, 'enabled': enabled});
+
   Future<Map<String, dynamic>> agents() => getJson('/api/agents');
 
   Future<Map<String, dynamic>> createAgent(Map<String, dynamic> spec) =>

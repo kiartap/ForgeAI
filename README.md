@@ -85,6 +85,7 @@ bash scripts/update.sh --force    # 强制重装当前最新版本
 ## 核心特性
 
 - **项目上下文注入（仓库地图 + AGENTS.md）**：每个任务派发前，主控与子 Agent 的系统提示词里都会带一段结构总览——按任务相关度排序的文件与其顶层类/函数（`RepoMapBuilder`，纯 Dart 实现，Dart / TS / JS / Python / Go / Rust / Java / Kotlin / Swift / C 系语言），以及项目根 `AGENTS.md` / `ForgeAI.md` 的规约正文。模型不再盲猜路径、盲目乱翻文件；`fs.write/create/delete` 后缓存立即失效，下一步看到的就是新结构。规约读取上限 16 KiB，仓库地图默认约 1200 token。
+- **技能（Skills）**：项目内 `.forgeai/skills/<id>/SKILL.md`（YAML front matter：`name` / `description` / `enabled`）就是一份写给 Agent 的工作手册。任务派发前，启用技能的「名字 + 描述 + 正文」会随项目上下文注入主控与子 Agent 的系统提示词（总预算 6000 字，超长自动截断并指向 SKILL.md 让 Agent 自己 `fs.read`），没有描述的技能不会瞎命中。网页端「设置 → 技能」与桌面端同页可增删改、一键启停；目录跟着仓库走，可提交 git 全队共享，也能直接放别人的 `SKILL.md` 进来。API：`GET /api/skills`、`POST /api/skills/save|delete|toggle`。
 - **多 Agent 协作**：主控拆解需求 → 计划校验（自动修复非法 role / 越界或环依赖 / 不存在的 `agent_id`，不合格时带问题反馈让模型重试一次）→ 任务队列按依赖调度（单飞防重入）→ 子 Agent 执行 → 结果汇总；运行中任务支持暂停/继续（检查点）、取消（中止模型请求）、重试/重新执行。
 - **动态子 Agent 与上下文继承**：桌面端 / 网页端 / 无头 API 均可新建、编辑、删除子 Agent（ID、角色、职责描述、额外提示词）；新建时可选择「不继承 / 仅继承总结 / 继承完整上下文」，并展示继承来源与记忆条数；动态 Agent 及上下文/总结持久化到数据目录 `agents.json`（可用 `FORGEAI_PERSIST_AGENT_CONTEXT=0` 关闭完整上下文保存，只保存定义与总结），重启不丢，切换工作区会自动重新绑定项目 CodeTool。
 - **内置常见模型最长上下文 + 自动压缩**：`ModelContextCatalog` 内置 GPT / Claude / DeepSeek / Qwen / Gemini / Kimi / GLM / Doubao / Llama / Mistral / Grok 等常见模型族的最长上下文，也支持模型名 `-32k / -128k / -1m` 后缀；模型面板与网页控制台可开启「自动识别」或手动覆盖，并选择最长上下文 70% / 75% / 80%（默认 75%）作为压缩阈值。上下文占用达到阈值时自动把较早整轮对话压缩为事实摘要（优先模型总结，失败退化本地摘要），摘要注入系统提示词并持久化到 `agents.json`，保留最近轮次；同时按模型窗口预留输出空间做安全裁剪，保证 `tool_calls` / `tool` 成对。
@@ -98,7 +99,7 @@ bash scripts/update.sh --force    # 强制重装当前最新版本
 - **桌面端连接远程服务**：设置中可切换到远端/局域网无头服务（地址 + 访问 Token，Token 加密保存在本机），共用远端工作区的文件、模型、Agent 分配与需求执行；桌面端支持版本检查与一键更新（只替换程序目录，`~/ForgeAI` 数据不丢）；窗口标题、默认/最小尺寸与位置尺寸记忆（Linux GTK / Windows Win32 原生实现）。
 - **双编译模式**：Docker（隔离 + 资源限制）与原生（复用系统工具 + 一键安装脚本），统一返回 stdout/stderr/exitCode/状态。
 - **插件系统**：manifest 声明权限，插件仅通过 JSON-RPC 桥访问宿主能力，未授权不能碰文件/网络/终端；崩溃隔离；插件工具可被模型调用。
-- **Linux 无头模式**：带访问 Token 的网页工作台，默认仅本机监听；需求异步执行（job → 轮询），内置工具与模型配置持久化。
+- **计划模式（三档）**：输入框「计划」芯片可选「直接执行 / 计划后确认 / 计划后自动应用」。计划档下改文件只算 diff 不落盘，任务结束出计划卡（文件、`+/-`、可展开 diff、应用 / 放弃），应用后可一键「撤销本次」；自动档跑完直接落盘，同样保留撤销。
 
 ## 开发
 

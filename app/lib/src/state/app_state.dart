@@ -48,6 +48,11 @@ class AppState extends ChangeNotifier {
   /// MCP server 管理：数据目录 `mcp.json` 里的 server 启动后自动注册工具。
   final McpManager mcp = McpManager();
   List<McpServerStatus> mcpServers = const <McpServerStatus>[];
+
+  /// 远端项目的技能列表（`.forgeai/skills/*/SKILL.md`）。
+  List<Map<String, dynamic>> skills = const <Map<String, dynamic>>[];
+  String skillsDir = '';
+  bool skillsLoaded = false;
   PluginManager pluginManager = PluginManager();
   late PluginHost pluginHost;
   late PluginRunner pluginRunner;
@@ -344,6 +349,72 @@ class AppState extends ChangeNotifier {
       _safeNotify();
     } catch (e) {
       logger.warn('mcp', 'MCP 初始化失败: $e');
+    }
+  }
+
+  Future<void> loadSkills() async {
+    if (!isRemote) {
+      skillsLoaded = true;
+      _safeNotify();
+      return;
+    }
+    try {
+      final Map<String, dynamic> r = await _remote!.skills();
+      skills = ((r['skills'] as List?) ?? <dynamic>[])
+          .whereType<Map>()
+          .map((Map e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+      skillsDir = (r['dir'] ?? '').toString();
+    } catch (e) {
+      logger.warn('skills', '读取技能失败: $e');
+    }
+    skillsLoaded = true;
+    _safeNotify();
+  }
+
+  Future<String?> saveSkill({
+    String? id,
+    required String name,
+    String description = '',
+    required String content,
+    bool enabled = true,
+  }) async {
+    if (!isRemote) return '本地模式请在网页端或服务端管理技能';
+    try {
+      final Map<String, dynamic> r = await _remote!.saveSkill(<String, dynamic>{
+        'id': id ?? '',
+        'name': name,
+        'description': description,
+        'content': content,
+        'enabled': enabled,
+      });
+      if (r['ok'] == true) {
+        await loadSkills();
+        return null;
+      }
+      return (r['message'] ?? r['error'] ?? '保存失败').toString();
+    } catch (e) {
+      return '保存失败：$e';
+    }
+  }
+
+  Future<void> deleteSkill(String id) async {
+    if (!isRemote) return;
+    try {
+      await _remote!.deleteSkill(id);
+      await loadSkills();
+    } catch (e) {
+      logger.warn('skills', '删除技能失败: $e');
+    }
+  }
+
+  Future<void> toggleSkill(String id, bool enabled) async {
+    if (!isRemote) return;
+    try {
+      await _remote!.toggleSkill(id, enabled);
+      await loadSkills();
+    } catch (e) {
+      logger.warn('skills', '切换技能失败: $e');
     }
   }
 

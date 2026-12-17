@@ -60,6 +60,11 @@ class _SettingsDialogState extends State<SettingsDialog>
       'icon': Icons.hub_outlined
     },
     <String, dynamic>{
+      'id': 'skills',
+      'label': '技能',
+      'icon': Icons.menu_book_outlined
+    },
+    <String, dynamic>{
       'id': 'plugins',
       'label': '插件',
       'icon': Icons.extension_outlined
@@ -365,6 +370,8 @@ class _SettingsDialogState extends State<SettingsDialog>
         return ModelsPanel(state: widget.state);
       case 'agents':
         return AgentsPanel(state: widget.state);
+      case 'skills':
+        return _skillsTab();
       case 'plugins':
         return PluginsPanel(state: widget.state);
       case 'mcp':
@@ -481,6 +488,153 @@ class _SettingsDialogState extends State<SettingsDialog>
           );
         }),
     ]);
+  }
+
+  bool _skillsRequested = false;
+
+  Widget _skillsTab() {
+    final AppState s = widget.state;
+    if (!_skillsRequested) {
+      _skillsRequested = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => s.loadSkills());
+    }
+    final List<Map<String, dynamic>> list = s.skills;
+    return _scroll(<Widget>[
+      const _Label('技能'),
+      Text(
+        '技能是写给 Agent 的工作手册：任务命中时正文会进系统提示词，让它按你的流程办事。'
+        '存在项目的 .forgeai/skills/<id>/SKILL.md，可提交进 git 全队共享。',
+        style: const TextStyle(
+            fontSize: 12.5, color: AppColors.ink3, height: 1.7),
+      ),
+      const SizedBox(height: 8),
+      Text(s.skillsDir.isEmpty ? '（未连接服务端）' : s.skillsDir,
+          style: const TextStyle(
+              fontSize: 11.5, color: AppColors.ink4, height: 1.6)),
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          Text('${list.length} 个技能',
+              style: const TextStyle(fontSize: 12.5, color: AppColors.ink2)),
+          const Spacer(),
+          _miniButton('刷新', () => s.loadSkills()),
+          const SizedBox(width: 8),
+          if (s.isRemote)
+            _miniButton('新建技能', () => _openSkillEditor())
+          else
+            const Text('连接服务端后可在这里管理技能',
+                style: TextStyle(fontSize: 11.5, color: AppColors.ink4)),
+        ],
+      ),
+      const SizedBox(height: 6),
+      if (list.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Text('还没有技能。新建一个，或把别人的 SKILL.md 目录丢进上面的目录。',
+              style: TextStyle(fontSize: 12, color: AppColors.ink4)),
+        )
+      else
+        ...list.map((Map<String, dynamic> sk) {
+          final bool on = sk['enabled'] != false;
+          return Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.line, width: 0.8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        (sk['name'] ?? '').toString(),
+                        style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.ink,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    _miniButton('编辑', () => _openSkillEditor(skill: sk)),
+                    const SizedBox(width: 6),
+                    _miniButton('删除', () => _confirmDeleteSkill(sk)),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 22,
+                      child: FittedBox(
+                        child: Switch(
+                          value: on,
+                          onChanged: s.isRemote
+                              ? (bool v) => s.toggleSkill(
+                                  (sk['id'] ?? '').toString(), v)
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  (sk['description'] ?? '').toString().isEmpty
+                      ? '（无描述，建议补一句，否则模型不知道什么时候用它）'
+                      : (sk['description'] ?? '').toString(),
+                  style: const TextStyle(
+                      fontSize: 12, color: AppColors.ink3, height: 1.6),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${sk['id']} · ${sk['chars'] ?? 0} 字',
+                  style: const TextStyle(
+                      fontSize: 11, color: AppColors.ink4, height: 1.5),
+                ),
+              ],
+            ),
+          );
+        }),
+    ]);
+  }
+
+  Future<void> _openSkillEditor({Map<String, dynamic>? skill}) async {
+    final AppState s = widget.state;
+    final Map<String, String>? r = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (BuildContext ctx) => _SkillEditorDialog(skill: skill),
+    );
+    if (r == null || !mounted) return;
+    final String? err = await s.saveSkill(
+      id: skill?['id']?.toString(),
+      name: r['name'] ?? '',
+      description: r['description'] ?? '',
+      content: r['content'] ?? '',
+      enabled: skill?['enabled'] != false,
+    );
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err ?? '已保存 ${r['name']}')));
+  }
+
+  Future<void> _confirmDeleteSkill(Map<String, dynamic> skill) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('删除技能'),
+        content: Text('确定删除「${skill['name']}」？目录会一并删掉。'),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await widget.state.deleteSkill((skill['id'] ?? '').toString());
+    if (mounted) setState(() {});
   }
 
   Widget _miniButton(String label, VoidCallback onTap) {
@@ -728,6 +882,116 @@ class _Label extends StatelessWidget {
           color: AppColors.ink2,
         ),
       ),
+    );
+  }
+}
+
+
+/// 技能编辑弹层：名称 / 描述 / 正文。
+class _SkillEditorDialog extends StatefulWidget {
+  final Map<String, dynamic>? skill;
+  const _SkillEditorDialog({this.skill});
+
+  @override
+  State<_SkillEditorDialog> createState() => _SkillEditorDialogState();
+}
+
+class _SkillEditorDialogState extends State<_SkillEditorDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _desc;
+  late final TextEditingController _body;
+
+  static const String _template = '## 什么时候用\n'
+      '（一句话说明触发场景，Agent 会拿它跟任务比对）\n\n'
+      '## 步骤\n1. 先确认……\n2. 再执行……\n3. 最后自检……\n\n'
+      '## 硬性要求\n- 不要……\n- 必须……';
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(
+        text: (widget.skill?['name'] ?? '').toString());
+    _desc = TextEditingController(
+        text: (widget.skill?['description'] ?? '').toString());
+    _body = TextEditingController(
+        text: (widget.skill?['content'] ?? '').toString().isEmpty
+            ? _template
+            : (widget.skill?['content'] ?? '').toString());
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _desc.dispose();
+    _body.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool editing = widget.skill != null;
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Text(editing ? '编辑技能' : '新建技能',
+          style: const TextStyle(fontSize: 16, color: AppColors.ink)),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Text('名称',
+                  style: TextStyle(fontSize: 12, color: AppColors.ink3)),
+              const SizedBox(height: 4),
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(hintText: '例如：提交规范'),
+              ),
+              const SizedBox(height: 10),
+              const Text('描述（模型据此判断什么时候用）',
+                  style: TextStyle(fontSize: 12, color: AppColors.ink3)),
+              const SizedBox(height: 4),
+              TextField(
+                controller: _desc,
+                decoration: const InputDecoration(
+                    hintText: '例如：生成符合 Conventional Commits 的提交信息'),
+              ),
+              const SizedBox(height: 10),
+              const Text('正文（Markdown，写给 Agent 看）',
+                  style: TextStyle(fontSize: 12, color: AppColors.ink3)),
+              const SizedBox(height: 4),
+              TextField(
+                controller: _body,
+                minLines: 10,
+                maxLines: 16,
+                style: const TextStyle(fontSize: 12.5, height: 1.6),
+                decoration: const InputDecoration(
+                    hintText: '步骤、硬性要求、示例……'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消')),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.ink),
+          onPressed: () {
+            final String name = _name.text.trim();
+            if (name.isEmpty) return;
+            Navigator.pop(context, <String, String>{
+              'name': name,
+              'description': _desc.text.trim(),
+              'content': _body.text,
+            });
+          },
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

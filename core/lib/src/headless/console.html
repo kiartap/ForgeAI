@@ -587,6 +587,7 @@ const state = {
   files: { expanded: new Set(), cache: new Map(), current: null, original: '', editing: false },
   agents: { list: [], assignments: {}, promptHooks: [], traces: [] },
   plugins: { list: [], tools: [] },
+  skills: { list: [], dir: '', loaded: false, editId: null },
   statusTimer: null,
   jobTimer: null,
   es: null,
@@ -697,6 +698,7 @@ const SETTINGS_TABS = [
   { id: 'models', label: '模型', icon: 'cpu' },
   { id: 'agents', label: '子 Agent', icon: 'bot' },
   { id: 'hooks', label: '提示词钩子', icon: 'plugin' },
+  { id: 'skills', label: '技能', icon: 'edit' },
   { id: 'plugins', label: '插件', icon: 'plugin' },
   { id: 'mcp', label: 'MCP', icon: 'plugin' },
   { id: 'tools', label: '工具', icon: 'list' }
@@ -714,7 +716,7 @@ function closeSettings() {
 async function loadSettingsData() {
   try {
     await Promise.all([
-      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools(), loadMcp()
+      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools(), loadMcp(), loadSkills()
     ]);
   } catch (_) {}
   if (state.settingsOpen) renderSettings();
@@ -761,6 +763,7 @@ function renderSettings() {
   else if (cur.id === 'models') renderModelsPanel(body);
   else if (cur.id === 'agents') renderAgentsPanel(body);
   else if (cur.id === 'hooks') renderHooksPanel(body);
+  else if (cur.id === 'skills') renderSkillsPanel(body);
   else if (cur.id === 'plugins') renderPluginsPanel(body);
   else if (cur.id === 'mcp') renderMcpPanel(body);
   else if (cur.id === 'tools') renderToolsPanel(body);
@@ -1878,6 +1881,144 @@ async function loadMcp() {
     state.mcp.configPath = j.config_path || '';
     state.mcp.loaded = true;
   } catch (_) {}
+}
+const SKILL_TEMPLATE = [
+  '## 什么时候用',
+  '（一句话说明触发场景，Agent 会拿它跟任务比对）',
+  '',
+  '## 步骤',
+  '1. 先确认……',
+  '2. 再执行……',
+  '3. 最后自检……',
+  '',
+  '## 硬性要求',
+  '- 不要……',
+  '- 必须……'
+].join('\n');
+
+async function loadSkills() {
+  try {
+    const { r, j } = await api('/api/skills');
+    state.skills.loaded = true;
+    if (r.ok) {
+      state.skills.list = j.skills || [];
+      state.skills.dir = j.dir || '';
+      state.skills.error = '';
+    } else {
+      state.skills.error = j.error || 'load_failed';
+    }
+  } catch (_) { state.skills.loaded = true; }
+}
+
+function skillCard(s) {
+  const on = s.enabled !== false;
+  return '<div class="card skill-card" data-skill="' + esc(s.id) + '" style="margin-top:8px">' +
+    '<div style="display:flex;align-items:flex-start;gap:9px">' +
+      '<span style="flex:none;margin-top:1px;color:' + (on ? 'var(--label-primary)' : 'var(--label-caption)') + '">' + icon('edit', 15) + '</span>' +
+      '<div style="flex:1;min-width:0">' +
+        '<div class="nm" style="font-size:13px">' + esc(s.name) + '</div>' +
+        '<div class="tiny muted" style="line-height:1.6;margin-top:2px">' + esc(s.description || '（无描述，建议补一句，否则模型不知道什么时候用它）') + '</div>' +
+      '</div>' +
+      '<span class="pill ' + (on ? 'ok' : '') + '" style="flex:none">' + (on ? '启用' : '已停用') + '</span>' +
+    '</div>' +
+    '<div class="tiny muted mono" style="margin-top:6px;word-break:break-all">' + esc(s.path || '') + ' · ' + (s.chars || 0) + ' 字</div>' +
+    '<div class="form-actions" style="margin-top:7px">' +
+      '<button class="btn xs outline" data-act="edit">编辑</button>' +
+      '<button class="btn xs outline" data-act="toggle">' + (on ? '停用' : '启用') + '</button>' +
+      '<button class="btn xs outline" data-act="del">删除</button>' +
+    '</div></div>';
+}
+
+function renderSkillsPanel(body) {
+  const st = state.skills;
+  if (st.error === 'no_project') {
+    body.innerHTML = '<div class="panel-empty" style="padding:24px 0">还没有打开项目，技能跟着项目走。先在左侧「文件与代码」里打开一个目录。</div>';
+    return;
+  }
+  const editing = st.editId !== undefined && st.editId !== null;
+  const cur = editing ? (st.list.find((x) => x.id === st.editId) || { id: '', name: '', description: '', content: '' }) : null;
+  let html = '<div class="panel-section"><div class="sec-title">技能 · ' + st.list.length + '</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">技能是写给 Agent 的工作手册：任务命中时，正文会进系统提示词，让它按你的流程办事，而不是自由发挥。存在项目的 <span class="mono">.forgeai/skills/&lt;id&gt;/SKILL.md</span>，可提交进 git 全队共享。</div>' +
+    '<div class="settings-about-row"><span>目录</span><b class="mono" style="word-break:break-all;text-align:right">' + esc(st.dir || '（未打开项目）') + '</b></div>';
+  if (!editing) {
+    html += '<div class="form-actions" style="margin-top:9px"><button class="btn xs primary" id="skillNewBtn">' + icon('plus', 13) + ' 新建技能</button></div>';
+  }
+  html += '</div>';
+
+  if (editing) {
+    html += '<div class="panel-section"><div class="sec-title" style="display:flex;align-items:center;gap:8px">' +
+      '<span>' + (cur.id ? '编辑技能' : '新建技能') + '</span><span class="spacer" style="flex:1"></span>' +
+      '<button class="btn xs primary" id="skillSaveBtn">保存</button>' +
+      '<button class="btn xs outline" id="skillCancelBtn">取消</button></div><div class="card">' +
+      '<div class="field"><label>名称</label><input id="skillName" placeholder="例如：提交规范" value="' + esc(cur.name || '') + '"></div>' +
+      '<div class="field"><label>描述（模型据此判断什么时候用）</label><input id="skillDesc" placeholder="例如：生成符合 Conventional Commits 的提交信息" value="' + esc(cur.description || '') + '"></div>' +
+      '<div class="field"><label>正文（Markdown，写给 Agent 看）</label><textarea id="skillBody" rows="11" class="mono" style="font-size:12px;line-height:1.7">' + esc(cur.content || SKILL_TEMPLATE) + '</textarea></div>' +
+      (cur.id ? '<div class="tiny muted">id：<span class="mono">' + esc(cur.id) + '</span></div>' : '') +
+      '</div></div>';
+  }
+
+  html += '<div class="panel-section"><div class="sec-title">已安装</div>' +
+    (st.list.length ? st.list.map(skillCard).join('') : '<div class="panel-empty" style="padding:12px 0">还没有技能。新建一个，或把别人的 SKILL.md 目录直接丢进上面的目录。</div>') +
+    '</div>';
+  body.innerHTML = html;
+
+  if ($('skillNewBtn')) $('skillNewBtn').onclick = () => {
+    state.skills.editId = '';
+    renderSettings();
+  };
+  if ($('skillCancelBtn')) $('skillCancelBtn').onclick = () => {
+    state.skills.editId = null;
+    renderSettings();
+  };
+  if ($('skillSaveBtn')) $('skillSaveBtn').onclick = async () => {
+    const name = ($('skillName').value || '').trim();
+    const description = ($('skillDesc').value || '').trim();
+    const content = $('skillBody').value || '';
+    if (!name) { toast('先填名称'); return; }
+    const body2 = { id: cur && cur.id ? cur.id : '', name, description, content, enabled: cur ? cur.enabled !== false : true };
+    const { r, j } = await post('/api/skills/save', body2);
+    if (r.ok) {
+      toast(cur && cur.id ? '已保存 ' + name : '已创建 ' + name);
+      state.skills.editId = null;
+      await loadSkills();
+      renderSettings();
+    } else {
+      toast(j.message || j.error || '保存失败');
+    }
+  };
+
+  body.querySelectorAll('[data-skill]').forEach((el) => {
+    const id = el.dataset.skill;
+    const sk = st.list.find((x) => x.id === id);
+    el.querySelectorAll('[data-act]').forEach((b) => {
+      b.onclick = async () => {
+        const act = b.dataset.act;
+        if (act === 'edit') {
+          state.skills.editId = id;
+          renderSettings();
+          return;
+        }
+        if (act === 'toggle') {
+          const { r } = await post('/api/skills/toggle', { id, enabled: !(sk.enabled !== false) });
+          if (r.ok) { await loadSkills(); renderSettings(); }
+          else toast('切换失败');
+          return;
+        }
+        if (act === 'del') {
+          if (b.dataset.arm !== '1') {
+            b.dataset.arm = '1';
+            b.textContent = '确认删除';
+            setTimeout(() => { if (b.isConnected) { b.dataset.arm = '0'; b.textContent = '删除'; } }, 3000);
+            return;
+          }
+          const { r } = await post('/api/skills/delete', { id });
+          toast(r.ok ? '已删除 ' + id : '删除失败');
+          await loadSkills();
+          renderSettings();
+        }
+      };
+    });
+  });
 }
 function renderMcpPanel(body) {
   const servers = state.mcp.servers;

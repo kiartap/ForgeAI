@@ -20,6 +20,7 @@ import '../build/build_result.dart';
 import '../build/docker_environment.dart';
 import '../build/native_environment.dart';
 import '../models/model_client.dart';
+import '../project/skill_registry.dart';
 import '../models/model_config.dart';
 import '../models/context_catalog.dart';
 import '../rpc/message_schema.dart';
@@ -247,6 +248,14 @@ class WebServer {
       final Completer<void>? ready = _mcpReady;
       if (ready != null && !ready.isCompleted) ready.complete();
     }
+  }
+
+  /// 当前项目的技能库（没有项目时返回 null）。
+  SkillRegistry? _skills() {
+    final Project? project =
+        projects.active ?? (projects.all.isEmpty ? null : projects.all.first);
+    if (project == null) return null;
+    return _contextFor(project.rootPath).skills;
   }
 
   /// 每个项目根一个上下文对象（内部缓存仓库扫描与规约读取）。
@@ -680,6 +689,54 @@ class WebServer {
         await store.save(configs);
         await mcp.load(configs, registry: toolRegistry);
         _json(res, <String, dynamic>{'ok': true, 'servers': mcp.toJsonList()});
+      } else if (path == '/api/skills' && method == 'GET') {
+        final SkillRegistry? sr = _skills();
+        if (sr == null) {
+          res.statusCode = 409;
+          _json(res, <String, dynamic>{'error': 'no_project'});
+          return;
+        }
+        _json(res, <String, dynamic>{
+          'dir': sr.dir,
+          'skills': sr.scan().map((Skill s) => s.toJson()).toList(growable: false),
+        });
+      } else if (path == '/api/skills/save' && method == 'POST') {
+        final SkillRegistry? sr = _skills();
+        if (sr == null) {
+          res.statusCode = 409;
+          _json(res, <String, dynamic>{'error': 'no_project'});
+          return;
+        }
+        final Map<String, dynamic> data = await _readBody(req);
+        try {
+          final Skill saved = await sr.save(
+            id: (data['id'] ?? '').toString(),
+            name: (data['name'] ?? '').toString(),
+            description: (data['description'] ?? '').toString(),
+            content: (data['content'] ?? '').toString(),
+            enabled: (data['enabled'] as bool?) ?? true,
+          );
+          _contexts.clear(); // 技能变了，下次派任务重新读
+          _json(res, <String, dynamic>{'ok': true, 'skill': saved.toJson()});
+        } on ArgumentError catch (e) {
+          res.statusCode = 400;
+          _json(res, <String, dynamic>{'error': 'invalid', 'message': e.message});
+        }
+      } else if (path == '/api/skills/delete' && method == 'POST') {
+        final SkillRegistry? sr = _skills();
+        final Map<String, dynamic> data = await _readBody(req);
+        final String id = (data['id'] ?? '').toString();
+        final bool ok = sr != null && await sr.delete(id);
+        if (ok) _contexts.clear();
+        _json(res, <String, dynamic>{'ok': ok});
+      } else if (path == '/api/skills/toggle' && method == 'POST') {
+        final SkillRegistry? sr = _skills();
+        final Map<String, dynamic> data = await _readBody(req);
+        final String id = (data['id'] ?? '').toString();
+        final bool enabled = (data['enabled'] as bool?) ?? true;
+        final Skill? s = sr == null ? null : await sr.setEnabled(id, enabled);
+        if (s != null) _contexts.clear();
+        _json(res, <String, dynamic>{'ok': s != null, 'skill': s?.toJson()});
       } else if (path == '/api/plan/apply' && method == 'POST') {
         final Map<String, dynamic> data = await _readBody(req);
         final _RequirementJob? job =
