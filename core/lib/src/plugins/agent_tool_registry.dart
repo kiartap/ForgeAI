@@ -218,6 +218,91 @@ class AgentToolRegistry {
   List<Map<String, dynamic>> toOpenAITools() =>
       all.map((RegisteredTool t) => t.toOpenAITool()).toList(growable: false);
 
+  /// 一定给全量 schema 的基础工具：读写、检索、执行。
+  static const List<String> coreToolNames = <String>[
+    'fs.list',
+    'fs.read',
+    'fs.search',
+    'fs.create',
+    'fs.write',
+    'terminal.run',
+  ];
+
+  /// 中文意图 → 工具：中文任务描述里不会出现工具名的英文片段，靠这张表补。
+  static const Map<String, List<String>> _intentHints =
+      <String, List<String>>{
+    'shot.page': <String>['截图', '截图看', '看看效果', '预览', '长什么样', '页面效果'],
+    'env.list': <String>['环境', '有什么命令', '缺什么', '版本'],
+    'env.install': <String>['安装', '装一下', '装上', '依赖', '没有', '缺'],
+    'skill.list': <String>['技能', '流程', '规范', '规矩'],
+    'skill.read': <String>['技能', '流程', '规范'],
+    'skill.save': <String>['记住', '写成技能', '规范', '流程'],
+    'mcp.list': <String>['mcp', '接工具'],
+    'mcp.add': <String>['mcp', '接一个', '接工具'],
+    'mcp.remove': <String>['mcp'],
+    'self.status': <String>['你自己', '有什么能力', '有什么工具'],
+    'fs.delete': <String>['删除', '删掉', '删了'],
+    'fs.create': <String>['新建', '创建', '加一个文件'],
+    'terminal.run': <String>['运行', '执行', '命令', '跑一下', '构建', '编译', '测试'],
+  };
+
+  /// 按任务文本挑选本次要展开 schema 的工具（选择性披露）。
+  ///
+  /// 参照 DSH 社区的实测结论：每多塞一个工具说明，模型就多花一份注意力在
+  /// "工具有哪些"上，真正推理的预算被挤掉。所以只展开任务真正可能用到的，
+  /// 其余工具只在提示词里留名字——名字够用，模型照样能按名调用。
+  List<RegisteredTool> selectForTask(String taskText, {int maxTools = 8}) {
+    final String text = taskText.toLowerCase();
+    final List<RegisteredTool> picked = <RegisteredTool>[];
+    for (final String name in coreToolNames) {
+      final RegisteredTool? t = _tools[name];
+      if (t != null) picked.add(t);
+    }
+    final List<RegisteredTool> rest = <RegisteredTool>[];
+    for (final RegisteredTool t in all) {
+      if (picked.any((RegisteredTool p) => p.name == t.name)) continue;
+      rest.add(t);
+    }
+    // 关键词命中：工具名按 . 分段，任意一段在任务文本里出现就算相关。
+    final List<int> scores = rest.map((RegisteredTool t) {
+      int score = 0;
+      final String name = t.name.toLowerCase();
+      for (final String part in name.split(RegExp(r'[._-]'))) {
+        if (part.length >= 3 && text.contains(part)) score += 3;
+      }
+      if (text.contains(name)) score += 5;
+      final String desc = t.description.toLowerCase();
+      for (final String part in desc.split(RegExp(r'[^a-z0-9\u4e00-\u9fa5]+'))) {
+        if (part.length >= 2 && text.contains(part)) score += 1;
+      }
+      for (final String hint in _intentHints[name] ?? const <String>[]) {
+        if (text.contains(hint)) score += 4;
+      }
+      return score;
+    }).toList();
+    final List<int> order = List<int>.generate(rest.length, (int i) => i)
+      ..sort((int a, int b) => scores[b].compareTo(scores[a]));
+    for (final int i in order) {
+      if (picked.length >= maxTools) break;
+      if (scores[i] <= 0) break;
+      picked.add(rest[i]);
+    }
+    return picked;
+  }
+
+  /// 未展开 schema 的工具名清单（一行，给模型"知道有这个能力"的索引）。
+  String omittedToolNames(String taskText, {int maxTools = 8}) {
+    final List<String> shown = selectForTask(taskText, maxTools: maxTools)
+        .map((RegisteredTool t) => t.name)
+        .toList();
+    final List<String> rest = all
+        .map((RegisteredTool t) => t.name)
+        .where((String n) => !shown.contains(n))
+        .toList();
+    if (rest.isEmpty) return '';
+    return rest.join('、');
+  }
+
   /// 把模型返回的函数名还原为注册时的内部工具名（兼容原名与 sanitize 后的名字）。
   String resolveName(String modelName) {
     final RegisteredTool? direct = _tools[modelName];

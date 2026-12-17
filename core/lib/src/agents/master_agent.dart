@@ -102,6 +102,11 @@ class MasterAgent extends Agent {
   /// 已完成任务的事实交接（按完成顺序，给后续子 Agent 直接引用）。
   final List<String> _handoffs = <String>[];
 
+  /// 本轮会话历史（由 execute 传入）。单任务计划时直接交给子 Agent，
+  /// 不再让它隔着一层计划去猜用户到底说了什么。
+  List<ChatMessage> _sessionHistory = const <ChatMessage>[];
+  bool _singleTaskRun = false;
+
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
   void attachToolRegistry(AgentToolRegistry registry) {
     toolRegistry = registry;
@@ -171,14 +176,26 @@ class MasterAgent extends Agent {
       {ExecutionControl? control}) async {
     final Stopwatch sw = Stopwatch()..start();
     try {
-      await makePlan(
-        task.description,
-        historyContext: (task.context['conversation'] ?? '').toString(),
-        history: (task.context['history_messages'] as List?)
-                ?.whereType<ChatMessage>()
-                .toList(growable: false) ??
-            const <ChatMessage>[],
-      );
+      _sessionHistory =
+          (task.context['history_messages'] as List?)
+              ?.whereType<ChatMessage>()
+              .toList(growable: false) ??
+          const <ChatMessage>[];
+      final Plan plan = looksTrivial(task.description)
+          ? enqueuePlan(Plan(<PlanItem>[
+              PlanItem(
+                title: '直接执行',
+                description: task.description,
+                role: 'code',
+              ),
+            ]))
+          : await makePlan(
+              task.description,
+              historyContext: (task.context['conversation'] ?? '').toString(),
+              history: _sessionHistory,
+            );
+      // 一步就能做完的需求不必再套一层"拆解"：让执行者直接拿到原始对话。
+      _singleTaskRun = plan.tasks.length == 1;
       final Map<String, AgentResult> results = await runQueue();
       final bool allOk = results.values.every((AgentResult r) => r.ok);
       return AgentResult(
@@ -774,9 +791,12 @@ class MasterAgent extends Agent {
         }
       }
     }
-    final Plan plan = result.plan;
+    return enqueuePlan(result.plan);
+  }
 
-    // 将计划写入任务队列，建立依赖。使用时间戳前缀保证多次提交的 id 唯一。
+  /// 把计划落进队列并广播。抽出来是为了让"短需求免规划"走同一条入队路径。
+  Plan enqueuePlan(Plan plan) {
+    // 使用时间戳前缀保证多次提交的 id 唯一。
     final String prefix = 'task-${DateTime.now().microsecondsSinceEpoch}-';
     final List<String> ids = <String>[];
     for (int i = 0; i < plan.tasks.length; i++) {
@@ -809,6 +829,46 @@ class MasterAgent extends Agent {
       ),
     );
     return plan;
+  }
+
+  /// 短需求（无明确工程动作）不值得先花一次模型调用去"拆解"。
+  ///
+  /// 拆解本身会丢掉细节：用户说"这个报错怎么办"，planner 容易把它写成
+  /// "分析并修复项目问题"，执行者只能猜。短句直接执行反而更准。
+  static bool looksTrivial(String text) {
+    final String t = text.trim();
+    if (t.isEmpty || t.length > 40) return false;
+    const List<String> engineering = <String>[
+      '实现',
+      '开发',
+      '重构',
+      '搭建',
+      '接入',
+      '新增',
+      '修复',
+      '迁移',
+      '部署',
+      '测试',
+      '优化',
+      '改造',
+      '升级',
+      '创建',
+      '生成',
+      '写',
+      '页面',
+      '接口',
+      '组件',
+      '脚本',
+      '项目',
+      '整个',
+      '全部',
+      '所有',
+      '逐个',
+    ];
+    for (final String w in engineering) {
+      if (t.contains(w)) return false;
+    }
+    return true;
   }
 
   /// 选择子 Agent：任务显式指定 agent_id > 用户角色覆盖 > 同角色匹配 > 任意可用。
@@ -940,12 +1000,18 @@ class MasterAgent extends Agent {
           payload: <String, dynamic>{'title': task.title, 'role': task.role},
         ),
       );
+      final List<ChatMessage> agentHistoryBackup = agent.contextHistory;
+      if (_singleTaskRun && _sessionHistory.isNotEmpty) {
+        agent.contextHistory = List<ChatMessage>.of(_sessionHistory);
+      }
       AgentResult result;
       try {
         result = await agent.execute(
           AgentTask(
             context: <String, dynamic>{
               'handoff': _handoffDigest(),
+              if (_singleTaskRun && _sessionHistory.isNotEmpty)
+                'direct_user_intent': true,
             },
             id: task.id,
             parentId: 'plan',
@@ -955,12 +1021,15 @@ class MasterAgent extends Agent {
           ),
           control: task.control,
         );
+        agent.contextHistory = agentHistoryBackup;
       } on OperationCancelledException {
+        agent.contextHistory = agentHistoryBackup;
         if (!task.isTerminal) task.cancel();
         usageTotals = usageTotals + agent.usage;
         results[task.id] = AgentResult.cancelled();
         continue;
       } catch (e) {
+        agent.contextHistory = agentHistoryBackup;
         task.fail(e.toString());
         results[task.id] = AgentResult.failure(e.toString());
         continue;

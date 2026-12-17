@@ -711,18 +711,59 @@ class SubAgent extends Agent {
     // 1) 有模型：调用模型生成结果（带工具时走 function calling 回路）。
     if (configId != null && models.has(configId)) {
       String prompt = const JsonEncoder.withIndent('  ').convert(context);
+      // 提示词按需注入：与任务无关的说明一律不给，省下的注意力留给真正的问题。
+      // 依据同 DSH 社区的实测结论——"minimal harness 下同一个模型分数更高"。
+      final String taskText = '${task.title}\n${task.description}';
+      bool mentions(String text, List<String> words) =>
+          words.any((String w) => text.toLowerCase().contains(w));
+      final bool needSelfConfig = mentions(taskText, <String>[
+        '安装',
+        '依赖',
+        '命令',
+        '环境',
+        '缺',
+        '装',
+        'mcp',
+        'skill',
+        '技能',
+        '工具',
+        '打包',
+        '编译',
+        '运行',
+        'install',
+        'setup',
+      ]);
+      final bool needMedia = mentions(taskText, <String>[
+        '截图',
+        '图',
+        '页面',
+        'html',
+        '网页',
+        '预览',
+        '样式',
+        '前端',
+        '你画我猜',
+        'screenshot',
+        'preview',
+      ]);
       final StringBuffer sys = StringBuffer(rolePrompt(role));
       sys
         ..writeln()
         ..writeln('执行准则：')
-        ..writeln('- 先确认现状再动手：不确定文件/命令/路径就先 fs.list / fs.search / env.list，禁止凭印象编造。')
+        ..writeln('- 先确认现状再动手：不确定文件/命令/路径就先 fs.list / fs.search，禁止凭印象编造。')
         ..writeln('- 同一个命令或写法连续失败两次就换思路，不要原样重试；读 stderr 的真实报错再决定下一步。')
-        ..writeln('- 缺能力不要停在"做不到"：见下方自我扩展，自己补工具、补命令、补技能。')
-        ..writeln('- 交付前自测：能跑就跑、能编译就编译，把实际输出写进汇报，不要把"应该可以"当结果。')
-        ..writeln()
-        ..writeln(selfConfigGuide)
-        ..writeln()
-        ..writeln(mediaGuide);
+        ..writeln('- 交付前自测：能跑就跑、能编译就编译，把实际输出写进汇报，不要把"应该可以"当结果。');
+      if (needSelfConfig) {
+        sys
+          ..writeln('- 缺能力不要停在"做不到"：见下方自我扩展，自己补工具、补命令、补技能。')
+          ..writeln()
+          ..writeln(selfConfigGuide);
+      }
+      if (needMedia) {
+        sys
+          ..writeln()
+          ..writeln(mediaGuide);
+      }
       if (description.trim().isNotEmpty) {
         sys
           ..writeln()
@@ -1036,7 +1077,14 @@ class SubAgent extends Agent {
     final AgentToolRegistry reg = toolRegistry!;
     // 文本协议说明只用于降级路径；function calling 主路径只需工具定义与角色提示。
     final String toolsGuide = reg.describeForPrompt();
-    final String effectiveSystem = systemPrompt ?? '';
+    // 选择性披露：只展开这次任务可能用到的工具 schema，其余只留名字。
+    final List<RegisteredTool> selectedTools = reg.selectForTask(prompt);
+    final String omittedTools = reg.omittedToolNames(prompt);
+    final String systemBase = systemPrompt ?? '';
+    final String effectiveSystem = omittedTools.isEmpty
+        ? systemBase
+        : '$systemBase\n\n本次未展开参数说明的工具（需要时直接按名调用，参数按常识填写）：'
+            '$omittedTools';
     final String fallbackSystem = <String>[
       if (systemPrompt != null && systemPrompt.isNotEmpty) systemPrompt,
       if (toolsGuide.isNotEmpty) toolsGuide,
@@ -1100,7 +1148,9 @@ class SubAgent extends Agent {
           currentPrompt,
           systemPrompt: effectiveSystem,
           history: history,
-          tools: reg.toOpenAITools(),
+          tools: selectedTools
+              .map((RegisteredTool t) => t.toOpenAITool())
+              .toList(growable: false),
           cancel: control?.cancelToken,
           onReasoning: (String d) {
             if (!reasoningOpen) {
