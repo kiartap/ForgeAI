@@ -13,9 +13,16 @@ RUN mkdir -p /out \
 
 FROM debian:bookworm-slim
 
+# 运行时自带常用命令行工具：Agent 不必在"缺 unzip / 缺 python3"上反复试探。
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git bash \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git bash openssh-client \
+      unzip zip xz-utils tar gzip bzip2 file \
+      python3 python3-pip python3-venv \
+      nodejs npm \
+      ripgrep jq less procps make gcc g++ pkg-config \
  && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /data/bin \
  && useradd --create-home --uid 10001 forgeai
 
 COPY --from=build /out/forgeai-headless /app/forgeai-headless
@@ -23,6 +30,8 @@ COPY core/lib/src/headless/console.html /app/console.html
 RUN chmod +x /app/forgeai-headless
 
 ENV FORGEAI_DATA_DIR=/data
+# /data/bin 里丢静态二进制即可补工具，无需 root 装包。
+ENV PATH=/data/bin:/home/forgeai/.local/bin:$PATH
 WORKDIR /app
 RUN mkdir -p /data /workspace && chown -R forgeai:forgeai /data /workspace
 

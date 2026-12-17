@@ -13,6 +13,7 @@ import 'dart:io';
 import '../plugins/agent_tool_registry.dart';
 import '../runtime/cancellation.dart';
 import '../project/repo_map.dart';
+import '../terminal/toolchain.dart';
 import '../security/permission_policy.dart';
 import '../terminal/terminal_shell.dart';
 import '../workspace/workspace.dart';
@@ -202,7 +203,8 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'terminal.run',
-    description: '在项目目录执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本。',
+    description: '在项目目录执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本。'
+        '环境缺命令时结果里会带 hint（替代做法与安装命令），按 hint 换法子，别反复重试同一条命令。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
@@ -213,7 +215,7 @@ void registerBuiltinTools(
         },
         'timeout_seconds': <String, dynamic>{
           'type': 'integer',
-          'description': '超时时间（秒），默认 60，最大 600',
+          'description': '超时时间（秒），默认 120（下载/构建可调大），最大 600',
         },
       },
       'required': <String>['command'],
@@ -226,7 +228,7 @@ void registerBuiltinTools(
           ? workspace.repo.resolve(workspace.project.rootPath)
           : workspace.repo.resolve(relDir);
       final int timeoutSec =
-          ((args['timeout_seconds'] as num?)?.toInt() ?? 60).clamp(1, 600);
+          ((args['timeout_seconds'] as num?)?.toInt() ?? 120).clamp(1, 600);
       if (confirmTerminal != null) {
         final bool ok =
             await confirmTerminal(command, 'agent terminal command');
@@ -258,6 +260,9 @@ Future<Map<String, dynamic>> runShellCommand(
       parts.first,
       parts.skip(1).toList(),
       workingDirectory: workingDirectory,
+      // 额外 PATH（数据目录 bin、用户配置的目录）优先于系统 PATH。
+      environment: Toolchain.active.environment,
+      includeParentEnvironment: true,
     );
     final StringBuffer outBuf = StringBuffer();
     final StringBuffer errBuf = StringBuffer();
@@ -298,6 +303,9 @@ Future<Map<String, dynamic>> runShellCommand(
     sw.stop();
     final String stdout = outBuf.toString();
     final String stderr = errBuf.toString();
+    // 命令不存在时直接给出「缺什么 / 怎么绕 / 怎么装」，避免模型反复重试。
+    final String hint =
+        Toolchain.active.hintFor(command, cancelled ? -1 : exitCode, stderr);
     return <String, dynamic>{
       'command': command,
       'stdout': stdout.length > _maxOutputChars
@@ -310,6 +318,7 @@ Future<Map<String, dynamic>> runShellCommand(
       'timed_out': timedOut,
       'cancelled': cancelled,
       'elapsed_ms': sw.elapsedMilliseconds,
+      if (hint.isNotEmpty) 'hint': hint,
     };
   } catch (e) {
     try {

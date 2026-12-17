@@ -338,6 +338,9 @@
   .settings-about-row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 2px; border-bottom: .5px solid var(--border-l3); font-size: 12.5px; color: var(--label-secondary); }
   .settings-about-row b { color: var(--label-primary); font-weight: 500; }
 
+  /* 设置 · 环境自检列表 */
+  .env-row { align-items: flex-start; padding: 8px 2px; border-bottom: .5px solid var(--border-l1); }
+  .env-row .ds { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Composer 计划模式菜单（Claude Code / Codex 风格三档） */
   .plan-menu-wrap { position: relative; display: flex; align-items: center; }
   .plan-pop { position: absolute; left: 0; bottom: 38px; width: 286px; padding: 8px; background: rgba(255,255,255,.97); backdrop-filter: blur(18px);
@@ -588,6 +591,7 @@ const state = {
   agents: { list: [], assignments: {}, promptHooks: [], traces: [] },
   plugins: { list: [], tools: [] },
   skills: { list: [], dir: '', loaded: false, editId: null },
+  env: { tools: [], pm: '', binDir: '', extraPaths: [], loaded: false },
   statusTimer: null,
   jobTimer: null,
   es: null,
@@ -701,7 +705,8 @@ const SETTINGS_TABS = [
   { id: 'skills', label: '技能', icon: 'edit' },
   { id: 'plugins', label: '插件', icon: 'plugin' },
   { id: 'mcp', label: 'MCP', icon: 'plugin' },
-  { id: 'tools', label: '工具', icon: 'list' }
+  { id: 'tools', label: '工具', icon: 'list' },
+  { id: 'env', label: '环境', icon: 'cpu' }
 ];
 function openSettings(tab) {
   state.settingsOpen = true;
@@ -716,7 +721,7 @@ function closeSettings() {
 async function loadSettingsData() {
   try {
     await Promise.all([
-      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools(), loadMcp(), loadSkills()
+      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools(), loadMcp(), loadSkills(), loadEnv()
     ]);
   } catch (_) {}
   if (state.settingsOpen) renderSettings();
@@ -767,6 +772,7 @@ function renderSettings() {
   else if (cur.id === 'plugins') renderPluginsPanel(body);
   else if (cur.id === 'mcp') renderMcpPanel(body);
   else if (cur.id === 'tools') renderToolsPanel(body);
+  else if (cur.id === 'env') renderEnvPanel(body);
 }
 function renderPanel() {
   if (!state.panel) return;
@@ -2018,6 +2024,74 @@ function renderSkillsPanel(body) {
         }
       };
     });
+  });
+}
+async function loadEnv() {
+  try {
+    const { r, j } = await api('/api/toolchain');
+    state.env.loaded = true;
+    if (r.ok) {
+      state.env.tools = j.tools || [];
+      state.env.pm = j.package_manager || '';
+      state.env.binDir = j.bin_dir || '';
+      state.env.extraPaths = j.extra_paths || [];
+    }
+  } catch (_) { state.env.loaded = true; }
+}
+
+function renderEnvPanel(body) {
+  const env = state.env;
+  const tools = env.tools;
+  const ok = tools.filter((t) => t.ok).length;
+  const missing = tools.filter((t) => !t.ok);
+  let html = '<div class="panel-section"><div class="sec-title">环境自检 · ' + ok + '/' + tools.length + ' 可用</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 跑命令用的就是这个环境。缺命令时它会在工具结果里收到“缺什么、怎么绕、怎么装”的提示，不再瞎试探。额外目录会插到 PATH 最前面，静态二进制丢进去就能用，不需要 root。</div>' +
+    '<div class="settings-about-row"><span>包管理器</span><b class="mono">' + esc(env.pm || '未识别') + '</b></div>' +
+    '<div class="settings-about-row"><span>可放二进制</span><b class="mono" style="word-break:break-all;text-align:right">' + esc(env.binDir || '（需 --data-dir）') + '</b></div>' +
+    '<div class="form-actions" style="margin-top:9px">' +
+      '<button class="btn xs outline" id="envRefreshBtn">重新探测</button>' +
+      (missing.length && env.pm ? '<button class="btn xs primary" id="envInstallAllBtn">安装缺失的 ' + missing.length + ' 个</button>' : '') +
+    '</div></div>';
+
+  html += '<div class="panel-section"><div class="sec-title">命令</div>' +
+    tools.map((t) => '<div class="list-row env-row"><div style="flex:1;min-width:0">' +
+      '<div class="nm" style="font-size:12.5px">' + esc(t.label) + ' <span class="tiny muted mono">' + esc(t.name) + '</span></div>' +
+      '<div class="ds">' + esc(t.purpose) + (t.ok && t.version ? ' · ' + esc(t.version) : '') + '</div>' +
+      (!t.ok && t.alternative ? '<div class="tiny muted" style="margin-top:2px">替代：' + esc(t.alternative) + '</div>' : '') +
+      '</div>' +
+      (t.ok ? '<span class="pill ok" style="flex:none">可用</span>' :
+        '<span class="pill err" style="flex:none">缺失</span>' +
+        (env.pm ? '<button class="btn xs outline" style="margin-left:6px" data-install="' + esc(t.name) + '">安装</button>' : '')) +
+      '</div>').join('') + '</div>';
+
+  html += '<div class="panel-section"><div class="sec-title">额外 PATH 目录</div><div class="card">' +
+    '<div class="field"><label>一行一个绝对路径（例如 /opt/node/bin 或 ~/.local/bin）</label>' +
+    '<textarea id="envPaths" rows="3" class="mono" style="font-size:12px">' + esc((env.extraPaths || []).join('\n')) + '</textarea></div>' +
+    '<div class="form-actions"><button class="btn xs primary" id="envSavePathsBtn">保存</button></div></div></div>';
+  body.innerHTML = html;
+
+  $('envRefreshBtn').onclick = async () => { toast('探测中…'); await loadEnv(); renderSettings(); };
+  if ($('envSavePathsBtn')) $('envSavePathsBtn').onclick = async () => {
+    const paths = ($('envPaths').value || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const { r, j } = await post('/api/toolchain/save', { extra_paths: paths });
+    if (r.ok) { state.env.extraPaths = j.extra_paths || paths; toast('已保存，新命令立即生效'); await loadEnv(); renderSettings(); }
+    else toast(j.message || '保存失败');
+  };
+  if ($('envInstallAllBtn')) $('envInstallAllBtn').onclick = async () => {
+    const names = missing.map((t) => t.name);
+    toast('开始安装 ' + names.length + ' 个命令…');
+    const { r, j } = await post('/api/toolchain/install', { tools: names });
+    toast(r.ok && j.ok ? j.message : (j.message || '安装失败'));
+    await loadEnv(); renderSettings();
+  };
+  body.querySelectorAll('[data-install]').forEach((b) => {
+    b.onclick = async () => {
+      const name = b.dataset.install;
+      b.disabled = true; b.textContent = '安装中';
+      const { j } = await post('/api/toolchain/install', { tools: [name] });
+      toast(j.ok ? ('已安装 ' + name) : (j.message || '安装失败'));
+      await loadEnv(); renderSettings();
+    };
   });
 }
 function renderMcpPanel(body) {

@@ -21,6 +21,7 @@ import '../build/docker_environment.dart';
 import '../build/native_environment.dart';
 import '../models/model_client.dart';
 import '../project/skill_registry.dart';
+import '../terminal/toolchain.dart';
 import '../models/model_config.dart';
 import '../models/context_catalog.dart';
 import '../rpc/message_schema.dart';
@@ -220,6 +221,9 @@ class WebServer {
       if (project == null) return '';
       return _contextFor(project.rootPath).forTask(taskText);
     });
+    // 工具箱：探测系统命令、把数据目录 bin 与用户配置目录插进 PATH。
+    Toolchain.configure(
+        dataDir: dataDir, extraPaths: Toolchain.readExtraPaths(dataDir));
     // MCP：数据目录下 mcp.json 里的 server 启动后自动注册工具。
     final String? dir = dataDir;
     if (dir != null && dir.isNotEmpty) {
@@ -689,6 +693,38 @@ class WebServer {
         await store.save(configs);
         await mcp.load(configs, registry: toolRegistry);
         _json(res, <String, dynamic>{'ok': true, 'servers': mcp.toJsonList()});
+      } else if (path == '/api/toolchain' && method == 'GET') {
+        final Toolchain tc = Toolchain.active;
+        final List<ToolStatus> tools = await tc.probe();
+        _json(res, <String, dynamic>{
+          'tools': tools.map((ToolStatus t) => t.toJson()).toList(growable: false),
+          'package_manager': tc.packageManager,
+          'bin_dir': tc.binDir,
+          'extra_paths': Toolchain.readExtraPaths(dataDir),
+          'path': tc.pathValue,
+        });
+      } else if (path == '/api/toolchain/save' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final Object? raw = data['extra_paths'];
+        final List<String> paths = (raw is List)
+            ? raw.map((Object? e) => e.toString()).toList(growable: false)
+            : const <String>[];
+        final Toolchain tc = Toolchain.configure(
+            dataDir: dataDir, extraPaths: paths);
+        await tc.saveExtraPaths(paths);
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'extra_paths': Toolchain.readExtraPaths(dataDir),
+          'path': tc.pathValue,
+        });
+      } else if (path == '/api/toolchain/install' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final Object? raw = data['tools'];
+        final List<String> names = (raw is List)
+            ? raw.map((Object? e) => e.toString()).toList(growable: false)
+            : const <String>[];
+        final Map<String, dynamic> r = await Toolchain.active.install(names);
+        _json(res, r);
       } else if (path == '/api/skills' && method == 'GET') {
         final SkillRegistry? sr = _skills();
         if (sr == null) {

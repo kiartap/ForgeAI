@@ -139,6 +139,10 @@ class AppState extends ChangeNotifier {
       final Directory dataDir =
           Directory('${_baseDir()}${Platform.pathSeparator}data');
       if (!dataDir.existsSync()) dataDir.createSync(recursive: true);
+      // 工具箱：把数据目录 bin 与用户配置的额外目录插进命令 PATH。
+      Toolchain.configure(
+          dataDir: dataDir.path,
+          extraPaths: Toolchain.readExtraPaths(dataDir.path));
 
       // 1) 机器种子 + 磁盘加密密钥库（随机种子，绝不用写死的默认值）。
       final String seed = await loadOrCreateMachineSeed(
