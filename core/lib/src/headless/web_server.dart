@@ -22,6 +22,7 @@ import '../build/docker_environment.dart';
 import '../build/native_environment.dart';
 import '../models/model_client.dart';
 import '../project/skill_registry.dart';
+import '../terminal/env_record.dart';
 import '../terminal/toolchain.dart';
 import '../models/model_config.dart';
 import '../models/context_catalog.dart';
@@ -743,6 +744,19 @@ class WebServer {
           'bin_dir': tc.binDir,
           'extra_paths': Toolchain.readExtraPaths(dataDir),
           'path': tc.pathValue,
+          'installed': EnvRecord(dataDir ?? '').toJsonList(binDir: tc.binDir),
+        });
+      } else if (path == '/api/toolchain/record/remove' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final Object? raw = data['names'];
+        final List<String> names = (raw is List)
+            ? raw.map((Object? e) => e.toString()).toList(growable: false)
+            : <String>[];
+        final EnvRecord rec = EnvRecord(dataDir ?? '');
+        await rec.remove(names);
+        _json(res, <String, dynamic>{
+          'ok': true,
+          'installed': rec.toJsonList(binDir: Toolchain.active.binDir),
         });
       } else if (path == '/api/toolchain/save' && method == 'POST') {
         final Map<String, dynamic> data = await _readBody(req);

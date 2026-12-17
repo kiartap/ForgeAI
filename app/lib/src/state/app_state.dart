@@ -477,6 +477,18 @@ class AppState extends ChangeNotifier {
     unawaited(_loadMcp());
   }
 
+  /// 环境记录账本：Agent 给自己补过什么（与网页端 <data-dir>/env.json 同一份）。
+  EnvRecord get envRecord =>
+      EnvRecord('${_baseDir()}${Platform.pathSeparator}data');
+
+  /// 当前可放静态二进制的目录（已插在 Agent PATH 最前面）。
+  String get envBinDir => Toolchain.active.binDir;
+
+  /// 探测本机命令（与网页端「环境自检」同一套探测）。
+  Future<List<ToolStatus>> probeTools() => Toolchain.active.probe();
+
+  String get envPackageManager => Toolchain.active.packageManager;
+
   /// 注册全部角色子 Agent：全部绑定 default 模型并注入内置工具；
   /// code/review 额外绑定 CodeTool（文本文件块落盘，自动快照）。
   void _registerAgents() {

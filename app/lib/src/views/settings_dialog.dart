@@ -65,6 +65,11 @@ class _SettingsDialogState extends State<SettingsDialog>
       'icon': Icons.account_tree_outlined
     },
     <String, dynamic>{
+      'id': 'env',
+      'label': '环境',
+      'icon': Icons.terminal_rounded
+    },
+    <String, dynamic>{
       'id': 'skills',
       'label': '技能',
       'icon': Icons.menu_book_outlined
@@ -377,6 +382,8 @@ class _SettingsDialogState extends State<SettingsDialog>
         return AgentsPanel(state: widget.state);
       case 'supervisor':
         return _supervisorTab();
+      case 'env':
+        return _envTab();
       case 'skills':
         return _skillsTab();
       case 'plugins':
@@ -389,6 +396,183 @@ class _SettingsDialogState extends State<SettingsDialog>
         return _generalTab();
     }
   }
+
+  /// 环境：命令自检 + 环境记录。与网页端「设置 → 环境」同一份数据和同一套语义。
+  Widget _envTab() {
+    final AppState s = widget.state;
+    final String binDir = s.envBinDir;
+    final List<Map<String, dynamic>> installed =
+        s.envRecord.toJsonList(binDir: binDir);
+    return FutureBuilder<List<core.ToolStatus>>(
+      future: s.probeTools(),
+      builder: (BuildContext ctx, AsyncSnapshot<List<core.ToolStatus>> snap) {
+        final List<core.ToolStatus> tools =
+            snap.data ?? const <core.ToolStatus>[];
+        final int okCount = tools.where((core.ToolStatus t) => t.ok).length;
+        return ListView(
+          children: <Widget>[
+            const Text('环境自检',
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink)),
+            const SizedBox(height: 6),
+            Text(
+              snap.connectionState == ConnectionState.waiting
+                  ? '正在探测本机命令…'
+                  : '$okCount/${tools.length} 个命令可用。Agent 跑命令用的就是这个环境，'
+                      '缺什么它会自己查、自己装，装不动就换替代做法。',
+              style: const TextStyle(
+                  fontSize: 12.5, color: AppColors.ink3, height: 1.7),
+            ),
+            const SizedBox(height: 10),
+            _kv('包管理器', s.envPackageManager.isEmpty ? '未识别' : s.envPackageManager),
+            _kv('可放二进制', binDir.isEmpty ? '（需数据目录）' : binDir),
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                const Text('环境记录',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink)),
+                const SizedBox(width: 8),
+                Text('${installed.length} 条',
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.ink4)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Agent 自己补进环境的命令都记在这（数据目录 env.json）。'
+              '换会话后它调 env.list 就能看到这份账本，不用重装；'
+              '“在 bin 里”表示文件确实还在。',
+              style: TextStyle(
+                  fontSize: 12, color: AppColors.ink4, height: 1.7),
+            ),
+            const SizedBox(height: 8),
+            if (installed.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Text('还没有记录。',
+                    style: TextStyle(fontSize: 12.5, color: AppColors.ink4)),
+              )
+            else
+              ...installed.map((Map<String, dynamic> e) {
+                final bool inBin = e['in_bin'] == true;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text('${e['name']}',
+                                style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontFamily: 'monospace',
+                                    color: AppColors.ink)),
+                            Text(
+                              '${(e['command'] ?? '').toString().isEmpty ? (e['source'] ?? '') : e['command']}',
+                              style: const TextStyle(
+                                  fontSize: 11.5, color: AppColors.ink4),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: inBin
+                              ? AppColors.bgActive
+                              : const Color(0x1AD9534F),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          inBin ? '在 bin 里' : '已丢失',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: inBin ? AppColors.ink2 : const Color(0xFFD9534F),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton(
+                        onPressed: () async {
+                          await s.envRecord
+                              .remove(<String>['${e['name']}'.trim()]);
+                          if (mounted) setState(() {});
+                        },
+                        child: const Text('移除记录',
+                            style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            const SizedBox(height: 14),
+            const Text('命令',
+                style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink)),
+            const SizedBox(height: 6),
+            ...tools.map((core.ToolStatus t) => Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text('${t.label}  ${t.name}',
+                                style: const TextStyle(
+                                    fontSize: 12.5, color: AppColors.ink)),
+                            if (!t.ok && t.alternative.isNotEmpty)
+                              Text('替代：${t.alternative}',
+                                  style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppColors.ink4)),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        t.ok ? (t.version.isEmpty ? '可用' : t.version) : '缺失',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: t.ok ? AppColors.ink3 : const Color(0xFFD9534F),
+                        ),
+                      ),
+                    ],
+                  ),
+                )),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _kv(String k, String v) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+                width: 96,
+                child: Text(k,
+                    style: const TextStyle(
+                        fontSize: 12.5, color: AppColors.ink3))),
+            Expanded(
+                child: Text(v,
+                    style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.ink,
+                        fontFamily: 'monospace'))),
+          ],
+        ),
+      );
 
   /// 多 Agent：经理值守参数。与网页端「设置 → 多 Agent」同一套字段。
   Widget _supervisorTab() {

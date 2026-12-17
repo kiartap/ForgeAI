@@ -14,6 +14,7 @@ import '../plugins/mcp_config.dart';
 import '../project/skill_registry.dart';
 import '../runtime/cancellation.dart';
 import '../security/permission_policy.dart';
+import '../terminal/env_record.dart';
 import '../terminal/toolchain.dart';
 
 void registerSelfConfigTools(
@@ -61,6 +62,10 @@ void registerSelfConfigTools(
       final bool onlyMissing = args['only_missing'] == true;
       final List<ToolStatus> list =
           onlyMissing ? all.where((ToolStatus t) => !t.ok).toList() : all;
+      final String binDir = Toolchain.active.binDir;
+      // 环境记录：这台机器上以前给自己补过什么，换会话也不用重新试错。
+      final List<Map<String, dynamic>> installed =
+          EnvRecord(dataDir ?? '').toJsonList(binDir: binDir);
       return <String, dynamic>{
         'tools': list.map((ToolStatus t) => t.toJson()).toList(growable: false),
         'missing': all
@@ -68,9 +73,14 @@ void registerSelfConfigTools(
             .map((ToolStatus t) => t.name)
             .toList(growable: false),
         'package_manager': Toolchain.active.packageManager,
-        'bin_dir': Toolchain.active.binDir,
+        'bin_dir': binDir,
+        'installed': installed,
         'hint': all.any((ToolStatus t) => !t.ok)
-            ? '缺命令可以用 env.install 装，或把静态二进制放进 bin_dir'
+            ? (binDir.isEmpty
+                ? '缺命令用 env.install 装（或让用户在设置里指定数据目录，'
+                    '好把静态二进制放进 <数据目录>/bin）'
+                : '缺命令用 env.install 装；装不上就把静态二进制下载到 $binDir，'
+                    'chmod +x 后立刻可用，再用 env.record 登记')
             : '工具齐全，直接干活',
       };
     },
@@ -103,11 +113,99 @@ void registerSelfConfigTools(
       final Map<String, dynamic> r = await Toolchain.active.install(names);
       final List<ToolStatus> after =
           await Toolchain.active.probe(withVersion: false);
-      r['available_now'] = after
+      final List<String> availableNow = after
           .where((ToolStatus t) => t.ok)
           .map((ToolStatus t) => t.name)
           .toList(growable: false);
+      r['available_now'] = availableNow;
+      // 装成了就自动记账，换会话也知道这机器上有什么。
+      if (r['ok'] == true && dataDir != null && dataDir.isNotEmpty) {
+        final List<EnvRecordEntry> registered = <EnvRecordEntry>[
+          for (final String n in availableNow)
+            if (names.any((String want) => want == n))
+              EnvRecordEntry(
+                name: n,
+                command: 'env.install ${names.join(' ')}',
+                source: 'env.install（${Toolchain.active.packageManager}）',
+              ),
+        ];
+        if (registered.isNotEmpty) {
+          await EnvRecord(dataDir).add(registered);
+        }
+      }
       return r;
+    },
+  );
+
+  registry.registerLocal(
+    name: 'env.record',
+    description: '把你自己补进环境的命令登记到环境记录里（<数据目录>/env.json）。'
+        '手动下载静态二进制、解压到 bin 目录之后必须调一次：'
+        '下次换会话 env.list 会直接带出"这台机器上装过什么、怎么装的"，不用重装。'
+        'env.install 装成的会自动记账，不用重复调。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'tools': <String, dynamic>{
+          'type': 'array',
+          'description': '命令名列表，或带细节的对象列表',
+          'items': <String, dynamic>{
+            'anyOf': <dynamic>[
+              <String, dynamic>{'type': 'string'},
+              <String, dynamic>{
+                'type': 'object',
+                'properties': <String, dynamic>{
+                  'name': <String, dynamic>{'type': 'string'},
+                  'command': <String, dynamic>{'type': 'string'},
+                  'source': <String, dynamic>{'type': 'string'},
+                  'note': <String, dynamic>{'type': 'string'},
+                },
+                'required': <String>['name'],
+              },
+            ],
+          },
+        },
+      },
+      'required': <String>['tools'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.write);
+      if (dataDir == null || dataDir.isEmpty) {
+        return <String, dynamic>{
+          'ok': false,
+          'message': '没有数据目录，无法记账。请让用户在设置里指定数据目录。',
+        };
+      }
+      final Object? raw = args['tools'];
+      final List<EnvRecordEntry> entries = <EnvRecordEntry>[];
+      if (raw is List) {
+        for (final Object? item in raw) {
+          if (item is String) {
+            final String n = item.trim();
+            if (n.isNotEmpty) entries.add(EnvRecordEntry(name: n));
+          } else if (item is Map) {
+            final EnvRecordEntry e =
+                EnvRecordEntry.fromJson(item.cast<String, dynamic>());
+            if (e.name.isNotEmpty) entries.add(e);
+          }
+        }
+      }
+      if (entries.isEmpty) {
+        return <String, dynamic>{'ok': false, 'message': 'tools 不能为空'};
+      }
+      final EnvRecord record = EnvRecord(dataDir);
+      final List<EnvRecordEntry> all = await record.add(entries);
+      final String binDir = Toolchain.active.binDir;
+      return <String, dynamic>{
+        'ok': true,
+        'recorded': entries.map((EnvRecordEntry e) => e.name).toList(),
+        'total': all.length,
+        'file': '${dataDir.replaceAll(r'\', '/')}/env.json',
+        'installed': record.toJsonList(binDir: binDir),
+        'hint': binDir.isEmpty
+            ? '记录已存，但当前没有 bin 目录，PATH 里找不到这些命令'
+            : '记录已存；下次 env.list 会带出这条',
+      };
     },
   );
 
@@ -344,7 +442,11 @@ void registerSelfConfigTools(
 /// 避免模型遇到能力缺口就摆手说做不到。
 const String selfConfigGuide = '''
 自我扩展（遇到能力缺口时先想这里，不要直接说做不到）：
-- 缺命令：env.list 看有什么 → env.install 装（如 unzip / python3 / jq）→ 装不上就按返回的替代方案换命令，别反复重试同一条。
+- 缺命令：env.list 看有什么（顺带看 installed：这台机器以前补过什么）→ env.install 装（如 unzip / python3 / jq）→ 装不上就按返回的替代方案换命令，别反复重试同一条。
+- 自己加环境一律装进 bin_dir（env.list 返回的 <数据目录>/bin），不要往 /usr/local 或别处塞：
+  下载静态二进制 → 解压到 bin_dir → chmod +x → 立刻可用（PATH 每次执行现拼，不用重启）。
+  装完（env.install 之外的手动安装）必须调 env.record 登记名字和来源，这是这台机器唯一的环境账本；
+  没登记的等于下次换会话就得重装一遍。bin_dir 为空时先让用户在设置里指定数据目录。
 - 缺流程：skill.list / skill.read 看项目里有没有现成技能；这次摸索出的稳定做法，用 skill.save 写成技能，后续任务和别的 Agent 都会自动带上。
 - 缺工具：mcp.list 看已接的 MCP；需要新能力时用 mcp.add 接一个 stdio MCP server（如 filesystem、sqlite、playwright），工具会以 mcp.<name>.<tool> 出现。
 - 不确定自己有什么：self.status。

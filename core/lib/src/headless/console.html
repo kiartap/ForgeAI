@@ -2251,6 +2251,7 @@ async function loadEnv() {
       state.env.pm = j.package_manager || '';
       state.env.binDir = j.bin_dir || '';
       state.env.extraPaths = j.extra_paths || [];
+      state.env.installed = j.installed || [];
     }
   } catch (_) { state.env.loaded = true; }
 }
@@ -2262,7 +2263,7 @@ function renderEnvPanel(body) {
   const missing = tools.filter((t) => !t.ok);
   let html = '<div class="panel-section"><div class="sec-title">环境自检 · ' + ok + '/' + tools.length + ' 可用</div>' +
     '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 跑命令用的就是这个环境。缺命令时它会在工具结果里收到“缺什么、怎么绕、怎么装”的提示，不再瞎试探。额外目录会插到 PATH 最前面，静态二进制丢进去就能用，不需要 root。' +
-    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 自己也有 <b class="mono">env.list / env.install</b>：缺什么它会自己查、自己装（装不动就换替代命令），不用你手动补。</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">Agent 自己也有 <b class="mono">env.list / env.install / env.record</b>：缺什么它自己查、自己装（装不动就换替代命令），装进 bin 目录后自己登记，不用你手动补。</div>' +
     '<div class="settings-about-row"><span>包管理器</span><b class="mono">' + esc(env.pm || '未识别') + '</b></div>' +
     '<div class="settings-about-row"><span>可放二进制</span><b class="mono" style="word-break:break-all;text-align:right">' + esc(env.binDir || '（需 --data-dir）') + '</b></div>' +
     '<div class="form-actions" style="margin-top:9px">' +
@@ -2280,6 +2281,21 @@ function renderEnvPanel(body) {
         '<span class="pill err" style="flex:none">缺失</span>' +
         (env.pm ? '<button class="btn xs outline" style="margin-left:6px" data-install="' + esc(t.name) + '">安装</button>' : '')) +
       '</div>').join('') + '</div>';
+
+  const installed = env.installed || [];
+  html += '<div class="panel-section"><div class="sec-title">环境记录 · ' + installed.length + ' 条</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">' +
+    'Agent 给自己补过的命令都记在这（<span class="mono">env.json</span>）。换会话后它查 <span class="mono">env.list</span> 就能看到这份账本，不会重装。' +
+    '<b>在 bin 里</b>表示文件确实存在；显示“已丢失”说明被删了或者换了数据目录。</div>' +
+    (installed.length ? installed.map((e) =>
+      '<div class="list-row env-row"><div style="flex:1;min-width:0">' +
+      '<div class="nm mono" style="font-size:12.5px">' + esc(e.name) + '</div>' +
+      '<div class="ds">' + esc(e.command || e.source || '') + (e.note ? ' · ' + esc(e.note) : '') + '</div>' +
+      '</div>' +
+      (e.in_bin ? '<span class="pill ok" style="flex:none">在 bin 里</span>' : '<span class="pill err" style="flex:none">已丢失</span>') +
+      '<button class="btn xs outline" style="margin-left:6px" data-forget="' + esc(e.name) + '">移除记录</button>' +
+      '</div>').join('')
+      : '<div class="tiny muted">还没有记录。</div>') + '</div>';
 
   html += '<div class="panel-section"><div class="sec-title">额外 PATH 目录</div><div class="card">' +
     '<div class="field"><label>一行一个绝对路径（例如 /opt/node/bin 或 ~/.local/bin）</label>' +
@@ -2301,6 +2317,15 @@ function renderEnvPanel(body) {
     toast(r.ok && j.ok ? j.message : (j.message || '安装失败'));
     await loadEnv(); renderSettings();
   };
+  body.querySelectorAll('[data-forget]').forEach((b) => {
+    b.onclick = async () => {
+      const name = b.dataset.forget;
+      const { r, j } = await post('/api/toolchain/record/remove', { names: [name] });
+      toast(r.ok ? ('已移除记录 ' + name) : '移除失败');
+      if (r.ok) state.env.installed = j.installed || [];
+      renderSettings();
+    };
+  });
   body.querySelectorAll('[data-install]').forEach((b) => {
     b.onclick = async () => {
       const name = b.dataset.install;

@@ -53,6 +53,7 @@ export 'src/project/diff.dart';
 export 'src/project/syntax_highlight.dart';
 export 'src/project/repo_map.dart';
 export 'src/project/skill_registry.dart';
+export 'src/terminal/env_record.dart';
 export 'src/terminal/toolchain.dart';
 export 'src/agents/self_config_tools.dart';
 export 'src/project/workspace_context.dart';

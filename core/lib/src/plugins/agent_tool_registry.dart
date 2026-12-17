@@ -266,6 +266,7 @@ class AgentToolRegistry {
     'shot.page': <String>['截图', '截图看', '看看效果', '预览', '长什么样', '页面效果'],
     'env.list': <String>['环境', '有什么命令', '缺什么', '版本'],
     'env.install': <String>['安装', '装一下', '装上', '依赖', '没有', '缺'],
+    'env.record': <String>['登记', '记一下', '记录', '装过', '环境记录'],
     'skill.list': <String>['技能', '流程', '规范', '规矩'],
     'skill.read': <String>['技能', '流程', '规范'],
     'skill.save': <String>['记住', '写成技能', '规范', '流程'],
