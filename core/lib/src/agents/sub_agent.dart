@@ -78,6 +78,12 @@ class SubAgent extends Agent {
   /// 自动压缩发生次数。
   int compressionCount;
 
+  /// 累计 token 用量（本轮执行的模型调用；上游不返回 usage 时保持 0）。
+  TokenUsage usage = TokenUsage.zero;
+
+  /// 当前执行的任务 ID（压缩等旁路事件需要带上它，前端才能归到对应任务）。
+  String _activeTaskId = '';
+
   bool _summaryDirty;
 
   /// 子 Agent 自己的对话上下文（跨任务累积，可被新子 Agent 继承）。
@@ -421,8 +427,19 @@ class SubAgent extends Agent {
       drop++;
     }
     if (dropped.isEmpty) return history;
+    final int beforeTokens = _messagesTokens(history);
     final String summary = await _summarizeMessages(dropped, cfg);
     if (summary.trim().isNotEmpty) {
+      final int afterEstimate =
+          _messagesTokens(history) - _messagesTokens(dropped);
+      emitStatus(_activeTaskId, TaskState.running,
+          payload: <String, dynamic>{
+            'activity': <String, dynamic>{
+              'kind': 'compaction',
+              'text': '上下文已压缩：约 $beforeTokens → ${afterEstimate < 0 ? 0 : afterEstimate} token'
+                  '（丢弃较早 $drop 轮，保留最近 ${turns.length - drop} 轮）',
+            }
+          });
       final String old = contextSummary.trim();
       String merged = old.isEmpty ? summary.trim() : '$old\n${summary.trim()}';
       if (merged.length > 6000) {
@@ -653,6 +670,8 @@ class SubAgent extends Agent {
       {ExecutionControl? control}) async {
     final Stopwatch sw = Stopwatch()..start();
     final CancelToken? cancel = control?.cancelToken;
+    _activeTaskId = task.id;
+    usage = TokenUsage.zero;
     emitStatus(task.id, TaskState.running,
         payload: <String, dynamic>{'role': role});
 
@@ -910,6 +929,7 @@ class SubAgent extends Agent {
       if (applied != null) 'applied': applied,
       'agent_id': id,
       'role': role,
+      if (!usage.isEmpty) 'usage': usage.toJson(),
     };
     bus.publish(
       id,
@@ -1089,6 +1109,15 @@ class SubAgent extends Agent {
             firstContent = false;
           },
         );
+        final TokenUsage? roundUsage = response.usage;
+        if (roundUsage != null && !roundUsage.isEmpty) {
+          usage = usage + roundUsage;
+          emitActivity(<String, dynamic>{
+            'kind': 'usage',
+            'round': round + 1,
+            'text': '本轮 ${roundUsage.label} · 累计 ${usage.label}',
+          });
+        }
         if (reasoningOpen) {
           emitActivity(<String, dynamic>{
             'kind': 'reasoning',
@@ -1113,7 +1142,11 @@ class SubAgent extends Agent {
           history.add(ChatMessage('assistant', response.text));
           return ToolLoopOutcome(
             response.text,
-            <String, dynamic>{'tools_used': trace, 'rounds': round},
+            <String, dynamic>{
+              'tools_used': trace,
+              'rounds': round,
+              'usage': usage.toJson(),
+            },
             history: history,
           );
         }

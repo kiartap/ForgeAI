@@ -168,6 +168,7 @@ class AgentToolRegistry {
   /// 登记宿主内置工具（本地处理函数，不经过插件进程）。
   RegisteredTool registerLocal({
     required String name,
+    String owner = '__host__',
     required String description,
     required Map<String, dynamic> inputSchema,
     required LocalToolHandler handler,
@@ -178,7 +179,7 @@ class AgentToolRegistry {
     }
     final RegisteredTool tool = RegisteredTool(
       name: name,
-      pluginId: '__host__',
+      pluginId: owner,
       description: description,
       inputSchema: inputSchema,
       localHandler: handler,

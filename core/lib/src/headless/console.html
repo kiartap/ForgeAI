@@ -214,6 +214,13 @@
   .act-row.reasoning .tag { background: #f1f0ef; color: #6b5b45; }
   .act-row.tool_call .tag { background: #eef3fb; color: #3b5b8c; }
   .act-row.tool_result.err { color: #b42318; }
+  .act-row.usage { color: #6b7280; font-variant-numeric: tabular-nums; }
+  .act-row.compaction { color: #8a6d3b; background: rgba(250, 204, 21, .08); }
+  .usage-chip {
+    margin-left: auto; padding: 1px 8px; border-radius: 999px;
+    border: 1px solid rgba(0, 0, 0, .08); background: rgba(255, 255, 255, .7);
+    color: #6b7280; font-size: 11px; font-variant-numeric: tabular-nums;
+  }
   .act-row pre { margin: 2px 0 0; white-space: pre-wrap; font-family: var(--font-mono); font-size: 11px; color: var(--label-secondary); }
   .typing { display: inline-flex; gap: 4px; align-items: center; }
   .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--label-caption); animation: typing 1.2s infinite; }
@@ -298,10 +305,10 @@
   .sub-row:hover { background: var(--hover); }
 
   /* Settings modal (centered secondary page) */
-  .settings-mask { position: fixed; inset: 0; z-index: 85; background: rgba(0, 0, 0, .18); backdrop-filter: blur(2px); display: flex; justify-content: flex-end; }
-  .settings-dialog { width: min(880px, 94vw); height: 100%; background: #fff; border-radius: 18px 0 0 18px; border: .5px solid var(--border-l2); border-right: 0;
-    box-shadow: -24px 0 70px rgba(0, 0, 0, .18); display: flex; overflow: hidden; animation: settingsSlide .34s cubic-bezier(.22, 1, .36, 1); }
-  @keyframes settingsSlide { from { transform: translateX(48px); opacity: .4; } to { transform: translateX(0); opacity: 1; } }
+  .settings-mask { position: fixed; inset: 0; z-index: 85; background: rgba(0, 0, 0, .22); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; }
+  .settings-dialog { width: min(880px, 92vw); height: min(660px, 86vh); background: #fff; border-radius: 18px; border: .5px solid var(--border-l2);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .22); display: flex; overflow: hidden; animation: settingsPop .26s cubic-bezier(.22, 1, .36, 1); }
+  @keyframes settingsPop { from { transform: translateY(10px) scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
   .settings-nav { width: 176px; flex: none; background: var(--sidebar-fill); border-right: .5px solid var(--border-l3); padding: 16px 10px 12px; display: flex; flex-direction: column; gap: 2px; }
   .settings-nav-title { font-size: 15px; font-weight: 600; color: var(--label-primary); padding: 2px 8px 12px; }
   .settings-nav-item { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 9px; border-radius: var(--radius-sm); background: transparent;
@@ -556,7 +563,8 @@ const state = {
   jobTimer: null,
   mobile: false,
   settingsOpen: false,
-  settingsTab: 'models'
+  settingsTab: 'models',
+  mcp: { servers: [], configPath: '', loaded: false },
 };
 const panelTabs = {
   files: [{ id: 'files', label: '文件' }],
@@ -658,6 +666,7 @@ const SETTINGS_TABS = [
   { id: 'agents', label: '子 Agent', icon: 'bot' },
   { id: 'hooks', label: '提示词钩子', icon: 'plugin' },
   { id: 'plugins', label: '插件', icon: 'plugin' },
+  { id: 'mcp', label: 'MCP', icon: 'plugin' },
   { id: 'tools', label: '工具', icon: 'list' }
 ];
 function openSettings(tab) {
@@ -673,7 +682,7 @@ function closeSettings() {
 async function loadSettingsData() {
   try {
     await Promise.all([
-      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools()
+      loadModels(), loadAgents(), loadPromptHooks(), loadPlugins(), loadTools(), loadMcp()
     ]);
   } catch (_) {}
   if (state.settingsOpen) renderSettings();
@@ -721,6 +730,7 @@ function renderSettings() {
   else if (cur.id === 'agents') renderAgentsPanel(body);
   else if (cur.id === 'hooks') renderHooksPanel(body);
   else if (cur.id === 'plugins') renderPluginsPanel(body);
+  else if (cur.id === 'mcp') renderMcpPanel(body);
   else if (cur.id === 'tools') renderToolsPanel(body);
 }
 function renderPanel() {
@@ -932,9 +942,11 @@ function renderChat() {
       : '';
     const acts = Array.isArray(m.activities) && m.activities.length
       ? renderActsHtml(m.activities, false) : '';
+    const usage = m.usage && (m.usage.prompt || m.usage.completion)
+      ? '<div class="tiny muted usage-line">本次用量 ' + esc(fmtUsage(m.usage)) + '</div>' : '';
     return '<div class="msg ai">' +
       '<div class="msg-ai-head"><span class="brand-mark">' + MARK + '</span><span>ForgeAI</span></div>' +
-      '<div class="msg-ai-body md ' + (err ? 'error' : '') + '">' + renderMarkdown(m.content || '') + chips + '</div>' +
+      '<div class="msg-ai-body md ' + (err ? 'error' : '') + '">' + renderMarkdown(m.content || '') + chips + usage + '</div>' +
       acts +
     '</div>';
   }).join('');
@@ -945,6 +957,10 @@ function renderChat() {
   scrollChat();
 }
 // 子 Agent 活动列表：运行时 open，历史消息里收起但可展开。
+function fmtUsage(u) {
+  const fmt = (n) => n >= 1000000 ? (n / 1000000).toFixed(1) + 'm' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n || 0);
+  return '↑' + fmt(u.prompt) + ' ↓' + fmt(u.completion);
+}
 function renderActsHtml(acts, open) {
   const groups = {};
   for (const a of acts) {
@@ -968,6 +984,10 @@ function renderActsHtml(acts, open) {
         html += '<div class="act-row tool_call"><span class="tag">调用指令</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.args || '{}') + '</pre></div>';
       } else if (kind === 'tool_result') {
         html += '<div class="act-row tool_result ' + (a.ok === false ? 'err' : '') + '"><span class="tag">' + (a.ok === false ? '执行失败' : '执行结果') + '</span><b>' + esc(a.tool || '') + '</b><pre>' + esc(a.text || '') + '</pre></div>';
+      } else if (kind === 'usage') {
+        html += '<div class="act-row usage"><span class="tag">用量</span>' + esc(a.text || '') + '</div>';
+      } else if (kind === 'compaction') {
+        html += '<div class="act-row compaction"><span class="tag">压缩</span>' + esc(a.text || '') + '</div>';
       } else if (kind === 'log') {
         html += '<div class="act-row"><span class="tag">日志</span>' + esc(a.text || '') + '</div>';
       }
@@ -981,7 +1001,9 @@ function renderLiveJob() {
   const job = state.job;
   const tasks = job && Array.isArray(job.tasks) ? job.tasks : [];
   const stateText = !job ? '正在规划任务…' : (job.state === 'running' ? 'Agent 执行中' : job.state === 'cancelled' ? '已取消' : '处理中');
-  let html = '<div class="live-job" id="liveJob"><div class="head"><span class="typing"><i></i><i></i><i></i></span><span>' + esc(stateText) + '</span></div>';
+  const usageLabel = job && job.usage_label ? job.usage_label : '';
+  let html = '<div class="live-job" id="liveJob"><div class="head"><span class="typing"><i></i><i></i><i></i></span><span>' + esc(stateText) + '</span>' +
+    (usageLabel ? '<span class="usage-chip" title="prompt / completion tokens">' + esc(usageLabel) + '</span>' : '') + '</div>';
   if (tasks.length) {
     const done = tasks.filter((t) => t.state === 'done').length;
     html += '<div class="tiny muted">' + done + ' / ' + tasks.length + ' 个任务完成</div>';
@@ -1625,6 +1647,64 @@ async function pluginAction(action, id) {
   const { r, j } = await post('/api/plugins/' + action, { id });
   toast(r.ok ? (action === 'disable' ? '已禁用 ' : '已卸载 ') + id : (j.message || '失败'));
   await loadPlugins(); rerenderDataView();
+}
+async function loadMcp() {
+  try {
+    const { j } = await api('/api/mcp');
+    state.mcp.servers = j.servers || [];
+    state.mcp.configPath = j.config_path || '';
+    state.mcp.loaded = true;
+  } catch (_) {}
+}
+function renderMcpPanel(body) {
+  const servers = state.mcp.servers;
+  const total = servers.reduce((n, s) => n + ((s.tools || []).length), 0);
+  let html = '<div class="panel-section"><div class="sec-title">MCP 服务器</div>' +
+    '<div class="tiny muted" style="line-height:1.8;margin-bottom:8px">通过 stdio 连接标准 MCP server（filesystem / sqlite / playwright …），工具会以 <span class="mono">mcp.&lt;server&gt;.&lt;tool&gt;</span> 名字注入模型。</div>' +
+    '<div class="settings-about-row"><span>配置文件</span><b class="mono" style="word-break:break-all;text-align:right">' + esc(state.mcp.configPath || '（未启用，需 --data-dir）') + '</b></div>' +
+    '<div class="settings-about-row"><span>状态</span><b>' + servers.length + ' 个 server · ' + total + ' 个工具</b></div>';
+  html += servers.length ? servers.map((s) => {
+    const ok = s.ok === true;
+    const tools = (s.tools || []).map((t) => '<span class="pill" style="margin:2px 3px 0 0" title="' + esc(t.description || '') + '">' + esc(t.name) + '</span>').join('');
+    return '<div class="card" style="margin-top:8px"><div style="display:flex;align-items:center;gap:8px">' +
+      '<span>' + icon('plugin', 15) + '</span><div style="flex:1;min-width:0"><div class="nm">' + esc(s.name) + '</div>' +
+      '<div class="tiny muted" style="word-break:break-all">' + esc(s.command || '') + ' ' + esc((s.args || []).join(' ')) + '</div></div>' +
+      '<span class="pill ' + (ok ? 'ok' : 'err') + '">' + (ok ? 'connected' : 'failed') + '</span></div>' +
+      (tools ? '<div style="margin-top:6px">' + tools + '</div>' : '') +
+      (s.error ? '<div class="tiny" style="color:var(--danger,#d33);margin-top:6px;word-break:break-all">' + esc(s.error) + '</div>' : '') +
+      '</div>';
+  }).join('') : '<div class="panel-empty" style="padding:12px 0">还没有配置 MCP server</div>';
+  html += '<div class="form-actions" style="margin-top:10px"><button class="btn xs outline" id="mcpReloadBtn">重载全部</button>' +
+    '<button class="btn xs primary" id="mcpEditBtn">编辑 mcp.json</button></div></div>';
+
+  html += '<div class="panel-section"><div class="sec-title">快速添加</div><div class="card">' +
+    '<div class="field"><label>示例：把当前项目目录开放给 filesystem server</label>' +
+    '<textarea id="mcpQuickJson" rows="5" placeholder=\'[{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/path/to/project"]}]\'></textarea></div>' +
+    '<div class="form-actions"><button class="btn xs primary" id="mcpQuickSaveBtn">保存并连接</button></div></div></div>';
+  body.innerHTML = html;
+
+  $('mcpReloadBtn').onclick = async () => {
+    toast('正在重连…');
+    const { j } = await post('/api/mcp/reload', {});
+    if (j.ok) { state.mcp.servers = j.servers || []; toast('已重载'); rerenderDataView(); await loadTools(); }
+    else toast(j.message || j.error || '重载失败');
+  };
+  $('mcpEditBtn').onclick = () => {
+    const cur = servers.map((s) => ({ name: s.name, command: s.command, args: s.args || [], env: s.env || {}, enabled: s.enabled !== false }));
+    $('mcpQuickJson').value = JSON.stringify(cur, null, 2);
+    $('mcpQuickJson').focus();
+  };
+  $('mcpQuickSaveBtn').onclick = async () => {
+    const raw = $('mcpQuickJson').value.trim();
+    if (!raw) { toast('请先填写配置'); return; }
+    let list;
+    try { list = JSON.parse(raw); } catch (e) { toast('JSON 解析失败：' + e.message); return; }
+    if (!Array.isArray(list)) list = list.servers || list.mcpServers || [];
+    if (!Array.isArray(list)) { toast('需要一个数组'); return; }
+    const { j } = await post('/api/mcp/save', { servers: list });
+    if (j.ok) { state.mcp.servers = j.servers || []; toast('已保存并连接'); rerenderDataView(); await loadTools(); }
+    else toast(j.message || j.error || '保存失败');
+  };
 }
 function renderToolsPanel(body) {
   const tools = state.plugins.tools;

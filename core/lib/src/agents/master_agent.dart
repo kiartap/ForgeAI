@@ -93,6 +93,9 @@ class MasterAgent extends Agent {
   /// 主控用它优化任务拆分，子 Agent 用它定位文件；不注入也能跑（降级为旧行为）。
   String Function(String taskText)? contextProvider;
 
+  /// 本次运行累计的 token 用量（按子 Agent 执行结束时的统计汇总）。
+  TokenUsage usageTotals = TokenUsage.zero;
+
   Future<Map<String, AgentResult>>? _runFuture;
 
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
@@ -787,6 +790,7 @@ class MasterAgent extends Agent {
         );
       } on OperationCancelledException {
         if (!task.isTerminal) task.cancel();
+        usageTotals = usageTotals + agent.usage;
         results[task.id] = AgentResult.cancelled();
         continue;
       } catch (e) {
@@ -800,6 +804,7 @@ class MasterAgent extends Agent {
         results[task.id] = result;
         continue;
       }
+      usageTotals = usageTotals + agent.usage;
       results[task.id] = result;
       if (result.ok) {
         task.complete(result.output);

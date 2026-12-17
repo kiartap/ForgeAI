@@ -19,7 +19,7 @@ Future<void> main(List<String> args) async {
 
   // 数据目录：密钥密文、Token、模型配置、随机机器种子。默认放在当前目录。
   final Directory dataDir = Directory(
-    Platform.environment['FORGEAI_DATA_DIR'] ?? 'forgeai_data',
+    opt.dataDir ?? Platform.environment['FORGEAI_DATA_DIR'] ?? 'forgeai_data',
   );
   if (!dataDir.existsSync()) dataDir.createSync(recursive: true);
 
@@ -223,6 +223,7 @@ class _Options {
   String? token;
   String? projectRoot;
   String? webRoot;
+  String? dataDir;
   bool help = false;
   bool status = false;
   bool regenToken = false;
@@ -242,6 +243,7 @@ class _Options {
   --token <token>        用户配置访问 Token（首次启动；不推荐放命令行，建议用 FORGEAI_ACCESS_TOKEN 环境变量）
   --project-root <path>  打开/创建项目根目录
   --web-root <path>      网页资源目录（包含 console.html）
+  --data-dir <path>      数据目录（默认 ./forgeai_data，亦可用 FORGEAI_DATA_DIR）
   --confirm-lan          确认绑定到 0.0.0.0（暴露到网络）
   --https                启用 HTTPS（需同时提供 --cert 与 --key）
   --cert <path>          HTTPS 证书链 PEM 路径
@@ -288,6 +290,9 @@ class _Options {
           break;
         case '--web-root':
           if (i + 1 < args.length) o.webRoot = args[++i];
+          break;
+        case '--data-dir':
+          if (i + 1 < args.length) o.dataDir = args[++i];
           break;
         case '--https':
           o.https = true;

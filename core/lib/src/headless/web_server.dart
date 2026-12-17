@@ -26,6 +26,8 @@ import '../rpc/message_schema.dart';
 import '../runtime/activity_merge.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
+import '../plugins/mcp_client.dart';
+import '../plugins/mcp_config.dart';
 import '../plugins/plugin.dart';
 import '../plugins/plugin_host.dart';
 import '../plugins/plugin_runner.dart';
@@ -73,6 +75,16 @@ class WebServer {
 
   /// 提示词钩子注册中心：插件可改写主控/子 Agent 的提示词。
   late final PromptHookRegistry promptHooks;
+
+  /// MCP server 管理：把外部 server（filesystem / sqlite / playwright…）的工具
+  /// 注册进 [toolRegistry]，模型即可直接调用。
+  late final McpManager mcp = McpManager(logger: logger);
+
+  /// MCP 首次加载完成信号：任务启动前等它，避免首批任务拿不到 MCP 工具。
+  Completer<void>? _mcpReady;
+
+  /// MCP 配置存储（数据目录 `mcp.json`）。
+  McpConfigStore? mcpStore;
 
   /// 代码工具（可选，由 serve.dart 注入），动态创建的子 Agent 也复用它。
   CodeTool? codeTool;
@@ -205,10 +217,34 @@ class WebServer {
       if (project == null) return '';
       return _contextFor(project.rootPath).forTask(taskText);
     });
+    // MCP：数据目录下 mcp.json 里的 server 启动后自动注册工具。
+    final String? dir = dataDir;
+    if (dir != null && dir.isNotEmpty) {
+      mcpStore = McpConfigStore('$dir/mcp.json', logger: logger);
+      _mcpReady = Completer<void>();
+      unawaited(_bootstrapMcp());
+    }
     this.filePolicy = filePolicy ?? PermissionPolicy();
     // 文件读写能力默认开启；危险操作的确认在 API 层用令牌显式完成。
     this.filePolicy.grant(Permission.read);
     this.filePolicy.grant(Permission.write);
+  }
+
+  /// 启动时连接 mcp.json 中启用的 server。失败只记日志，不影响主服务。
+  Future<void> _bootstrapMcp() async {
+    final McpConfigStore? store = mcpStore;
+    if (store == null) return;
+    try {
+      final List<McpServerConfig> configs = store.load();
+      if (configs.isEmpty) return;
+      await mcp.load(configs, registry: toolRegistry);
+      logger.info('mcp', '已加载 ${configs.length} 个 MCP server');
+    } catch (e) {
+      logger.warn('mcp', 'MCP 初始化失败: ${Logger.redact(e.toString())}');
+    } finally {
+      final Completer<void>? ready = _mcpReady;
+      if (ready != null && !ready.isCompleted) ready.complete();
+    }
   }
 
   /// 每个项目根一个上下文对象（内部缓存仓库扫描与规约读取）。
@@ -604,6 +640,33 @@ class WebServer {
       } else if (path == '/api/prompt-hooks/clear' && method == 'POST') {
         promptHooks.clearTraces();
         _json(res, <String, dynamic>{'ok': true});
+      } else if (path == '/api/mcp' && method == 'GET') {
+        _json(res, <String, dynamic>{
+          'servers': mcp.toJsonList(),
+          'config_path': mcpStore?.filePath,
+        });
+      } else if (path == '/api/mcp/reload' && method == 'POST') {
+        await _bootstrapMcp();
+        _json(res, <String, dynamic>{'ok': true, 'servers': mcp.toJsonList()});
+      } else if (path == '/api/mcp/save' && method == 'POST') {
+        final Map<String, dynamic> body = await _readBody(req);
+        final Object? rawList = body['servers'];
+        if (rawList is! List) {
+          res.statusCode = 400;
+          _json(res, <String, dynamic>{'error': 'servers 必须是数组'});
+          return;
+        }
+        final List<McpServerConfig> configs = <McpServerConfig>[];
+        for (final Object? raw in rawList) {
+          final McpServerConfig? cfg = McpServerConfig.fromJson(raw);
+          if (cfg != null) configs.add(cfg);
+        }
+        final McpConfigStore store =
+            mcpStore ?? McpConfigStore('${dataDir ?? '.'}/mcp.json', logger: logger);
+        mcpStore = store;
+        await store.save(configs);
+        await mcp.load(configs, registry: toolRegistry);
+        _json(res, <String, dynamic>{'ok': true, 'servers': mcp.toJsonList()});
       } else if (path == '/api/token' && method == 'POST') {
         final String newToken = await auth.regenerateToken();
         _json(res, <String, dynamic>{
@@ -1456,6 +1519,13 @@ class WebServer {
   }
 
   Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
+    // 等 MCP 工具就绪（最多 8 秒），否则首批任务会看不到这些工具。
+    final Completer<void>? ready = _mcpReady;
+    if (ready != null && !ready.isCompleted) {
+      await ready.future.timeout(const Duration(seconds: 8),
+          onTimeout: () {});
+    }
+    master.usageTotals = TokenUsage.zero;
     // 实时收集子 Agent 的思考、工具调用与执行结果，供网页端展示。
     final StreamSubscription<AgentMessage> activitySub =
         bus.subscribe('all').listen((AgentMessage m) {
@@ -1497,7 +1567,11 @@ class WebServer {
         job.error = Logger.redact(e.toString());
       }
     } finally {
+      // 总线是异步广播：最后几条活动（用量、收尾消息）可能还在派发队列里，
+      // 先让它们落地再退订，否则"跑完刷新看不到最后一条"。
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       await activitySub.cancel();
+      job.usage = master.usageTotals;
       job.finishedAt = DateTime.now();
       if (_activeJobId == job.id) _activeJobId = null;
       // 任务结束后保存动态子 Agent 的最新上下文与总结。
@@ -1516,6 +1590,7 @@ class WebServer {
             'changes': _jobChanges(job),
             // 子 Agent 的思考/工具/结果一起存进消息，刷新或换设备后仍能回看。
             'activities': _compactActivities(job.activities),
+            'usage': job.usage.toJson(),
           },
         );
         sessionStore.setJob(sid, job.id, snapshot: snapshot);
@@ -1941,6 +2016,9 @@ class _RequirementJob {
   Map<String, AgentResult> results = <String, AgentResult>{};
   final List<Map<String, dynamic>> activities = <Map<String, dynamic>>[];
 
+  /// 本次需求的 token 用量（子 Agent 统计之和）。
+  TokenUsage usage = TokenUsage.zero;
+
   /// 本次需求对应的任务 id（共享队列里还留有历史任务，展示时必须过滤）。
   Set<String> taskIds = <String>{};
   String? error;
@@ -1973,6 +2051,8 @@ class _RequirementJob {
         'state': state,
         'requirement': requirement,
         'plan': plan?.toJson(),
+        'usage': usage.toJson(),
+        'usage_label': usage.label,
         'activities': List<Map<String, dynamic>>.from(activities),
         'results': results.map(
           (String k, AgentResult v) =>

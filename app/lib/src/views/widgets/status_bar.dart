@@ -57,6 +57,16 @@ class StatusBar extends StatelessWidget {
             ),
           ],
           const Spacer(),
+          if (!state.lastUsage.isEmpty) ...<Widget>[
+            Text(
+              '用量 ${state.lastUsage.label}',
+              style: const TextStyle(
+                  fontSize: 11, color: AppColors.ink3, fontFeatures: <FontFeature>[
+                FontFeature.tabularFigures()
+              ]),
+            ),
+            const SizedBox(width: 12),
+          ],
           Text(
             '工具 ${state.toolCount} · 插件 ${state.pluginCount}',
             style: const TextStyle(fontSize: 11, color: AppColors.ink4),

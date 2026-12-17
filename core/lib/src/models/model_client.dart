@@ -131,14 +131,90 @@ class ToolCall {
 }
 
 /// 一次带工具的补全结果。
+/// 一次（或累计）模型调用的 token 用量。
+///
+/// 用途：让界面把"这轮花了多少"摆出来——用户看不到用量时，一旦上下文被
+/// 压缩、表现变差，会误以为模型"降智"。
+class TokenUsage {
+  const TokenUsage({
+    this.prompt = 0,
+    this.completion = 0,
+    this.total = 0,
+  });
+
+  static const TokenUsage zero = TokenUsage();
+
+  final int prompt;
+  final int completion;
+  final int total;
+
+  bool get isEmpty => prompt == 0 && completion == 0 && total == 0;
+
+  TokenUsage operator +(TokenUsage other) => TokenUsage(
+        prompt: prompt + other.prompt,
+        completion: completion + other.completion,
+        total: (total == 0 && other.total == 0)
+            ? prompt + other.prompt + completion + other.completion
+            : total + other.total,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'prompt': prompt,
+        'completion': completion,
+        'total': total,
+      };
+
+  /// 人类可读：1.2k / 340。
+  String get label {
+    String fmt(int n) {
+      if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}m';
+      if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}k';
+      return '$n';
+    }
+
+    return '↑${fmt(prompt)} ↓${fmt(completion)}';
+  }
+
+  /// 从兼容接口的 usage 字段解析（字段名各家略有差异）。
+  static TokenUsage? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    int pick(List<String> keys) {
+      for (final String k in keys) {
+        final Object? v = raw[k];
+        if (v is num) return v.toInt();
+        if (v is String) {
+          final int? parsed = int.tryParse(v);
+          if (parsed != null) return parsed;
+        }
+      }
+      return 0;
+    }
+
+    final int prompt =
+        pick(<String>['prompt_tokens', 'input_tokens', 'promptTokens']);
+    final int completion = pick(
+        <String>['completion_tokens', 'output_tokens', 'completionTokens']);
+    final int total =
+        pick(<String>['total_tokens', 'totalTokens']) == 0
+            ? prompt + completion
+            : pick(<String>['total_tokens', 'totalTokens']);
+    if (prompt == 0 && completion == 0 && total == 0) return null;
+    return TokenUsage(prompt: prompt, completion: completion, total: total);
+  }
+}
+
 class CompletionResult {
   final String text;
   final List<ToolCall> toolCalls;
 
+  /// 本次调用的 token 用量（上游未返回时为空）。
+  final TokenUsage? usage;
+
   /// 模型返回的思考内容（reasoning_content / reasoning，若服务端提供）。
   final String reasoning;
 
-  const CompletionResult(this.text, this.toolCalls, {this.reasoning = ''});
+  const CompletionResult(this.text, this.toolCalls,
+      {this.reasoning = '', this.usage});
 
   bool get hasTools => toolCalls.isNotEmpty;
 }
@@ -612,11 +688,13 @@ class ModelClient {
             if (c is Map) calls.add(ToolCall.fromJson(c));
           }
         }
-        return CompletionResult(text, calls, reasoning: reason);
+        return CompletionResult(text, calls,
+            reasoning: reason, usage: TokenUsage.fromJson(json['usage']));
       }
       final StringBuffer content = StringBuffer();
       final StringBuffer reasoning = StringBuffer();
       final Map<int, _ToolCallDraft> drafts = <int, _ToolCallDraft>{};
+      TokenUsage? usage;
       final Stream<String> lines = utf8.decoder
           .bind(res)
           .transform(const LineSplitter())
@@ -632,6 +710,9 @@ class ModelClient {
         } catch (_) {
           continue;
         }
+        // 有些上游把 usage 放在最后一个只带 usage 的块里，先收下。
+        final TokenUsage? chunkUsage = TokenUsage.fromJson(json['usage']);
+        if (chunkUsage != null) usage = chunkUsage;
         final List<dynamic> choices =
             (json['choices'] as List<dynamic>?) ?? <dynamic>[];
         if (choices.isEmpty) continue;
@@ -698,7 +779,7 @@ class ModelClient {
         ));
       }
       return CompletionResult(content.toString(), calls,
-          reasoning: reasoning.toString());
+          reasoning: reasoning.toString(), usage: usage);
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;
@@ -770,7 +851,8 @@ class ModelClient {
           if (c is Map) calls.add(ToolCall.fromJson(c));
         }
       }
-      return CompletionResult(text, calls, reasoning: reasoning);
+      return CompletionResult(text, calls,
+          reasoning: reasoning, usage: TokenUsage.fromJson(json['usage']));
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;

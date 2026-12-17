@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
+import 'package:forgeai_core/forgeai_core.dart'
+    show McpServerStatus, McpToolInfo;
 import '../state/app_state.dart';
 import '../state/update_service.dart';
 import '../theme.dart';
@@ -63,6 +65,11 @@ class _SettingsDialogState extends State<SettingsDialog>
       'icon': Icons.extension_outlined
     },
     <String, dynamic>{
+      'id': 'mcp',
+      'label': 'MCP',
+      'icon': Icons.cable_rounded
+    },
+    <String, dynamic>{
       'id': 'update',
       'label': '更新',
       'icon': Icons.system_update_alt_rounded
@@ -75,7 +82,7 @@ class _SettingsDialogState extends State<SettingsDialog>
     _anim = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 280));
     _slide = Tween<Offset>(
-      begin: const Offset(1, 0),
+      begin: const Offset(0, 0.02),
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic));
     _anim.forward();
@@ -213,6 +220,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   Widget build(BuildContext context) {
     final Size screen = MediaQuery.of(context).size;
     final double w = (screen.width - 72).clamp(320.0, 880.0);
+    final double h = (screen.height - 96).clamp(360.0, 660.0);
     final String title = _tabs.firstWhere(
       (Map<String, dynamic> t) => t['id'] == _tab,
       orElse: () => _tabs.first,
@@ -222,20 +230,20 @@ class _SettingsDialogState extends State<SettingsDialog>
       surfaceTintColor: Colors.transparent,
       insetPadding: EdgeInsets.zero,
       child: Align(
-        alignment: Alignment.centerRight,
+        alignment: Alignment.center,
         child: SlideTransition(
           position: _slide,
           child: Container(
             width: w,
-            height: screen.height,
-            decoration: const BoxDecoration(
+            height: h,
+            decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.horizontal(left: Radius.circular(18)),
-              boxShadow: <BoxShadow>[
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: const <BoxShadow>[
                 BoxShadow(
-                    color: Color(0x33000000),
-                    blurRadius: 60,
-                    offset: Offset(-16, 0)),
+                    color: Color(0x3A000000),
+                    blurRadius: 70,
+                    offset: Offset(0, 24)),
               ],
             ),
             clipBehavior: Clip.antiAlias,
@@ -359,11 +367,137 @@ class _SettingsDialogState extends State<SettingsDialog>
         return AgentsPanel(state: widget.state);
       case 'plugins':
         return PluginsPanel(state: widget.state);
+      case 'mcp':
+        return _mcpTab();
       case 'update':
         return _updateTab();
       default:
         return _generalTab();
     }
+  }
+
+  Widget _mcpTab() {
+    final AppState s = widget.state;
+    final List<McpServerStatus> servers = s.mcpServers;
+    final int toolCount =
+        servers.fold<int>(0, (int n, McpServerStatus x) => n + x.tools.length);
+    return _scroll(<Widget>[
+      const _Label('MCP 服务器'),
+      const Text(
+        '通过 stdio 连接标准 MCP server（filesystem / sqlite / playwright 等），'
+        '工具以 mcp.<server>.<tool> 名字注入模型。配置文件位于数据目录的 mcp.json。',
+        style: TextStyle(fontSize: 12.5, color: AppColors.ink3, height: 1.7),
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          Text('${servers.length} 个 server · $toolCount 个工具',
+              style: const TextStyle(fontSize: 12.5, color: AppColors.ink2)),
+          const Spacer(),
+          _miniButton('重载', () async {
+            await s.reloadMcp();
+            if (!mounted) return;
+            setState(() {});
+          }),
+        ],
+      ),
+      const SizedBox(height: 10),
+      if (servers.isEmpty)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          decoration: BoxDecoration(
+            color: AppColors.sidebar,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Text('还没有配置 MCP server。在数据目录新建 mcp.json 后点「重载」。',
+              style: TextStyle(fontSize: 12.5, color: AppColors.ink3)),
+        )
+      else
+        ...servers.map((McpServerStatus st) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.line, width: 0.8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(st.config.name,
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink)),
+                    const SizedBox(width: 8),
+                    Text(st.ok ? 'connected' : 'failed',
+                        style: TextStyle(
+                            fontSize: 11.5,
+                            color: st.ok ? AppColors.ok : AppColors.err)),
+                    const Spacer(),
+                    Text('${st.tools.length} 工具',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: AppColors.ink3)),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text('${st.config.command} ${st.config.args.join(' ')}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11.5, color: AppColors.ink3)),
+                if (st.error != null) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(st.error!,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 11.5, color: AppColors.err)),
+                ],
+                if (st.tools.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: st.tools
+                        .map((McpToolInfo t) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.bgHover,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(t.name,
+                                  style: const TextStyle(
+                                      fontSize: 11, color: AppColors.ink2)),
+                            ))
+                        .toList(),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }),
+    ]);
+  }
+
+  Widget _miniButton(String label, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(7),
+      hoverColor: AppColors.bgHover,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: AppColors.line, width: 0.8),
+        ),
+        child: Text(label,
+            style: const TextStyle(fontSize: 12, color: AppColors.ink2)),
+      ),
+    );
   }
 
   Widget _scroll(List<Widget> children) {

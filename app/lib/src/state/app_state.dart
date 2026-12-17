@@ -44,6 +44,10 @@ class AppState extends ChangeNotifier {
 
   /// 工具注册中心（宿主内置工具 + 插件工具）。
   AgentToolRegistry toolRegistry = AgentToolRegistry();
+
+  /// MCP server 管理：数据目录 `mcp.json` 里的 server 启动后自动注册工具。
+  final McpManager mcp = McpManager();
+  List<McpServerStatus> mcpServers = const <McpServerStatus>[];
   PluginManager pluginManager = PluginManager();
   late PluginHost pluginHost;
   late PluginRunner pluginRunner;
@@ -76,6 +80,9 @@ class AppState extends ChangeNotifier {
   final List<Map<String, dynamic>> changeLog = <Map<String, dynamic>>[];
   Map<String, dynamic>? lastPlan;
   bool busy = false;
+
+  /// 最近一次需求执行的累计 token 用量（状态栏展示）。
+  TokenUsage lastUsage = TokenUsage.zero;
 
   ServerConfig headlessConfig = ServerConfig();
   bool headlessRunning = false;
@@ -323,6 +330,30 @@ class AppState extends ChangeNotifier {
   }
 
   /// 为项目创建工作区（带确认回调、版本快照、内置工具）。
+  /// 读取 mcp.json 并连接启用的 MCP server（失败只记日志）。
+  Future<void> _loadMcp() async {
+    try {
+      final Directory dataDir =
+          Directory('${_baseDir()}${Platform.pathSeparator}data');
+      final String path = '${dataDir.path}${Platform.pathSeparator}mcp.json';
+      final List<McpServerConfig> configs = McpConfigStore(path).load();
+      mcpServers = await mcp.load(configs, registry: toolRegistry);
+      if (configs.isNotEmpty) {
+        logger.info('mcp', '已加载 ${configs.length} 个 MCP server');
+      }
+      _safeNotify();
+    } catch (e) {
+      logger.warn('mcp', 'MCP 初始化失败: $e');
+    }
+  }
+
+  /// 重新读取 mcp.json 并重连全部 MCP server（设置页「重载」用）。
+  Future<void> reloadMcp() async {
+    await _loadMcp();
+    mcpServers = await mcp.reloadAll();
+    _safeNotify();
+  }
+
   void _bindWorkspace(Project project) {
     workspace = Workspace(
       project: project,
@@ -342,6 +373,7 @@ class AppState extends ChangeNotifier {
     // 项目规约 + 仓库地图：让主控与子 Agent 先认识仓库再动手。
     final WorkspaceContext ctx = WorkspaceContext(root: project.rootPath);
     master.attachContextProvider((String taskText) => ctx.forTask(taskText));
+    unawaited(_loadMcp());
   }
 
   /// 注册全部角色子 Agent：全部绑定 default 模型并注入内置工具；
@@ -620,6 +652,7 @@ class AppState extends ChangeNotifier {
     }
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
+    master.usageTotals = TokenUsage.zero;
     _safeNotify();
     try {
       final AgentResult r = await master.execute(AgentTask(
@@ -644,6 +677,7 @@ class AppState extends ChangeNotifier {
           role: 'system', title: '执行失败', text: e.toString(), error: true));
     } finally {
       busy = false;
+      lastUsage = master.usageTotals;
       _saveCustomAgents();
       _safeNotify();
     }
