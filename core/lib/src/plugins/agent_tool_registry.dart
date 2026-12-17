@@ -230,8 +230,8 @@ class AgentToolRegistry {
   static const List<String> minimalToolNames = <String>[
     'fs.list',
     'fs.read',
-    'fs.create',
     'fs.write',
+    'fs.patch',
     'terminal.run',
   ];
 
@@ -256,6 +256,7 @@ class AgentToolRegistry {
     'fs.search',
     'fs.create',
     'fs.write',
+    'fs.patch',
     'terminal.run',
   ];
 
@@ -274,6 +275,7 @@ class AgentToolRegistry {
     'self.status': <String>['你自己', '有什么能力', '有什么工具'],
     'fs.delete': <String>['删除', '删掉', '删了'],
     'fs.create': <String>['新建', '创建', '加一个文件'],
+    'fs.patch': <String>['修改', '改一下', '改成', '替换', '修掉', '调整'],
     'terminal.run': <String>['运行', '执行', '命令', '跑一下', '构建', '编译', '测试'],
   };
 

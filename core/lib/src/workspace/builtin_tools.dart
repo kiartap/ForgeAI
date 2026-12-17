@@ -185,6 +185,92 @@ void registerBuiltinTools(
     },
   );
 
+  // 精准改几行：比整文件重写省 token，也不会把没动过的部分改走样。
+  // 语义照 Claude Code 的 Edit / dsh 的 apply_patch：old 必须在文件里唯一命中。
+  registry.registerLocal(
+    name: 'fs.patch',
+    description: '精准修改文件里的几处文本：给 path 和一组 edits，每条 {old, new}。'
+        'old 是当前文件里的原文（要带上足够上下文，保证在文件里只出现一次），'
+        'new 是替换后的内容。所有 edit 先整体校验，有一条对不上就整批不改，'
+        '结果会告诉你哪一条没匹配。改几行用这个，整文件重写才用 fs.write。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{
+          'type': 'string',
+          'description': '项目内相对路径，必填，例如 lib/main.dart',
+        },
+        'edits': <String, dynamic>{
+          'type': 'array',
+          'description': '替换列表，每项 {old, new}；old 必须在该文件里唯一命中',
+          'items': <String, dynamic>{
+            'type': 'object',
+            'properties': <String, dynamic>{
+              'old': <String, dynamic>{
+                'type': 'string',
+                'description': '要被替换的原文，含足够上下文以保证唯一',
+              },
+              'new': <String, dynamic>{
+                'type': 'string',
+                'description': '替换成的内容，可为空字符串（等于删除这几行）',
+              },
+            },
+            'required': <String>['old', 'new'],
+          },
+        },
+      },
+      'required': <String>['path', 'edits'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.write);
+      final String path = _requireString(args, 'path');
+      final Object? rawEdits = args['edits'];
+      if (rawEdits is! List || rawEdits.isEmpty) {
+        throw ArgumentError('缺少必填参数 "edits"（收到了 ${args.keys.join(', ')}）。'
+            '传一组 {old, new}，不要只给 path。');
+      }
+      String content = workspace.repo.read(path);
+      final List<Map<String, dynamic>> applied = <Map<String, dynamic>>[];
+      int i = 0;
+      for (final Object? item in rawEdits) {
+        i++;
+        if (item is! Map) {
+          throw ArgumentError('第 $i 条 edit 不是对象，应该写成 {"old": "...", "new": "..."}');
+        }
+        final String oldText = (item['old'] ?? '').toString();
+        final String newText = (item['new'] ?? '').toString();
+        if (oldText.isEmpty) {
+          throw ArgumentError('第 $i 条 edit 的 old 为空。old 必须是文件里真实存在的原文。');
+        }
+        final int hits = _countOccurrences(content, oldText);
+        if (hits == 0) {
+          throw ArgumentError('第 $i 条 edit 没匹配到：${_excerpt(oldText)}。'
+              '先用 fs.read 看当前文件内容，old 必须逐字一致（含缩进）。');
+        }
+        if (hits > 1) {
+          throw ArgumentError('第 $i 条 edit 命中了 $hits 处：${_excerpt(oldText)}。'
+              'old 要多带几行上下文，保证只命中一处。');
+        }
+        content = content.replaceFirst(oldText, newText);
+        applied.add(<String, dynamic>{'index': i, 'lines': _lineDelta(oldText, newText)});
+      }
+      final Map<String, dynamic> r = await workspace.writeFile(
+        path,
+        content,
+        reason: 'agent-tool-patch',
+        confirmed: true,
+      );
+      RepoMapBuilder.invalidate(workspace.project.rootPath);
+      return <String, dynamic>{
+        'path': r['path'],
+        'written': r['written'],
+        'edits_applied': applied.length,
+        'details': applied,
+        'diff_lines': (r['diff'] as List<dynamic>?)?.length ?? 0,
+      };
+    },
+  );
+
   registry.registerLocal(
     name: 'fs.delete',
     description: '删除项目内单个文件（需用户确认），path 必填。'
@@ -361,4 +447,28 @@ String _requireString(Map<String, dynamic> args, String key) {
         '参数必须是对象，不要只给 content。');
   }
   return v.toString().trim();
+}
+
+int _countOccurrences(String haystack, String needle) {
+  int count = 0;
+  int from = 0;
+  while (true) {
+    final int at = haystack.indexOf(needle, from);
+    if (at < 0) break;
+    count++;
+    from = at + needle.length;
+    if (count > 1) break;
+  }
+  return count;
+}
+
+/// 把多行原文压成一行摘要，报错时能一眼看出是哪段没对上。
+String _excerpt(String text) {
+  final String flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return flat.length > 60 ? '${flat.substring(0, 60)}…' : flat;
+}
+
+int _lineDelta(String oldText, String newText) {
+  int count(String s) => '\n'.allMatches(s).length + 1;
+  return count(newText) - count(oldText);
 }

@@ -29,6 +29,7 @@ void main() {
       'fs.search',
       'fs.create',
       'fs.write',
+      'fs.patch',
       'terminal.run',
       'shot.page',
       'env.list',
