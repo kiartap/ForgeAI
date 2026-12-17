@@ -1288,8 +1288,23 @@ class SubAgent extends Agent {
             'ok': r.ok,
             'text': clip(r.ok ? r.toModelText() : (r.error ?? '执行失败'), 2000),
           });
-          final String resultText = r.toModelText();
-          history.add(ChatMessage.toolResult(call.id, resultText));
+          // 图片工具：base64 不进工具消息（会白烧几万 token），
+          // 改成下一条 user 消息把图直接交给模型，工具消息只留一句说明。
+          final UnwrappedImageResult unwrapped = unwrapImageResult(
+            ok: r.ok,
+            value: r.value,
+            rawText: r.toModelText(),
+          );
+          history.add(ChatMessage.toolResult(call.id, unwrapped.text));
+          final ChatImage? image = unwrapped.image;
+          if (image != null) {
+            history.add(ChatMessage(
+              'user',
+              '以下是 img.view 读取的图片（${image.path ?? '图片'}）。'
+              '按需结合当前任务看，不要凭空描述看不到的细节。',
+              images: <ChatImage>[image],
+            ));
+          }
           trace.add(<String, dynamic>{
             'name': call.name,
             'arguments': call.arguments,

@@ -34,9 +34,42 @@ class ModelCallException implements Exception {
   String toString() => 'ModelCallException: $message';
 }
 
+/// 一条图片附件。模型看到的是 data URL，宿主看到的是同一个字符串。
+///
+/// 图片只在"模型真的要看"时才进对话（由 `img.view` 工具带回），
+/// 不随每条消息硬塞，否则一轮上下文里全是 base64。
+class ChatImage {
+  /// `data:image/png;base64,...`
+  final String dataUrl;
+
+  /// 图片在项目里的相对路径（给事件流、日志用，不给模型）。
+  final String? path;
+
+  /// 一句话说明这张图是什么（可选）。
+  final String? caption;
+
+  const ChatImage(this.dataUrl, {this.path, this.caption});
+
+  /// 从 Anthropic / OpenAI 的图片块里取回来。
+  static ChatImage? fromUrl(Object? url) {
+    if (url is Map) {
+      final Object? u = url['url'];
+      if (u is String && u.startsWith('data:')) {
+        return ChatImage(u, path: url['path']?.toString());
+      }
+      return null;
+    }
+    if (url is String && url.startsWith('data:')) return ChatImage(url);
+    return null;
+  }
+}
+
 class ChatMessage {
   final String role;
   final String content;
+
+  /// 随这条消息一起发给模型的图片（只有 user 消息会带）。
+  final List<ChatImage> images;
 
   /// assistant 消息携带的工具调用（function calling）。
   final List<ToolCall>? toolCalls;
@@ -49,6 +82,7 @@ class ChatMessage {
     this.content, {
     this.toolCalls,
     this.toolCallId,
+    this.images = const <ChatImage>[],
   });
 
   /// 工具结果消息。
@@ -68,11 +102,31 @@ class ChatMessage {
       if (parsed.isNotEmpty) calls = parsed;
     }
     final Object? rawId = json['tool_call_id'];
+    final Object? rawContent = json['content'];
+    String text = '';
+    final List<ChatImage> images = <ChatImage>[];
+    if (rawContent is List) {
+      for (final Object? part in rawContent) {
+        if (part is! Map) continue;
+        final String type = (part['type'] ?? '').toString();
+        if (type == 'text') {
+          text = text.isEmpty
+              ? (part['text'] ?? '').toString()
+              : '$text\n${part['text'] ?? ''}';
+        } else if (type == 'image_url') {
+          final ChatImage? img = ChatImage.fromUrl(part['image_url']);
+          if (img != null) images.add(img);
+        }
+      }
+    } else {
+      text = (rawContent ?? '').toString();
+    }
     return ChatMessage(
       (json['role'] ?? 'user').toString(),
-      (json['content'] ?? '').toString(),
+      text,
       toolCalls: calls,
       toolCallId: rawId == null ? null : rawId.toString(),
+      images: images,
     );
   }
 
@@ -81,6 +135,21 @@ class ChatMessage {
       'role': role,
       'content': content,
     };
+    // 带图的消息用内容块数组：先文字，再图片。纯文本消息保持原样，
+    // 免得给所有上游都换一套结构。
+    if (images.isNotEmpty && role == 'user') {
+      final List<Map<String, dynamic>> parts = <Map<String, dynamic>>[];
+      if (content.trim().isNotEmpty) {
+        parts.add(<String, dynamic>{'type': 'text', 'text': content});
+      }
+      for (final ChatImage img in images) {
+        parts.add(<String, dynamic>{
+          'type': 'image_url',
+          'image_url': <String, dynamic>{'url': img.dataUrl},
+        });
+      }
+      m['content'] = parts;
+    }
     if (toolCalls != null && toolCalls!.isNotEmpty) {
       m['tool_calls'] = toolCalls!
           .map((ToolCall t) => <String, dynamic>{

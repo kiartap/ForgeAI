@@ -9,6 +9,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../models/model_client.dart';
 import '../plugins/agent_tool_registry.dart';
 import '../runtime/cancellation.dart';
 import '../security/permission_policy.dart';
@@ -58,6 +59,64 @@ void registerMediaTools(
   void require(Permission p) {
     if (!allowed(p)) throw StateError('permission_denied: ${p.wireName}');
   }
+
+  // 看图片：图片只有模型主动要看时才进对话，不随消息硬塞。
+  registry.registerLocal(
+    name: 'img.view',
+    description: '看一张图片的内容（png/jpg/webp/gif，8MB 以内）。'
+        '传项目内相对路径（如 screenshots/a.png）或绝对路径。'
+        '用户发来图片、你要看自己截的图、要看设计稿时用它；'
+        '不看就不要调，图片进上下文会占不少 token。'
+        '返回 data_url，宿主会把这张图直接交给模型。',
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'path': <String, dynamic>{
+          'type': 'string',
+          'description': '图片路径，项目内相对路径或绝对路径',
+        },
+        'note': <String, dynamic>{
+          'type': 'string',
+          'description': '一句话说明为什么看这张图（可选，帮你自己保持目的）',
+        },
+      },
+      'required': <String>['path'],
+    },
+    handler: (Map<String, dynamic> args, {CancelToken? cancel}) async {
+      require(Permission.read);
+      final String raw = (args['path'] ?? '').toString().trim();
+      if (raw.isEmpty) {
+        throw StateError('path 不能为空，例如 {"path": "screenshots/a.png"}');
+      }
+      final String abs = workspace.repo.resolve(raw);
+      final File file = File(abs);
+      if (!file.existsSync()) {
+        throw StateError(
+            '图片不存在：$raw。先用 fs.list 看目录，确认路径拼对了');
+      }
+      final int size = file.lengthSync();
+      if (size > kMaxViewImageBytes) {
+        throw StateError(
+            '图片 ${(size / 1024 / 1024).toStringAsFixed(1)}MB，超过 8MB 上限。'
+            '用 terminal.run 压一下再读，例如 '
+            'python3 -c "from PIL import Image;im=Image.open(\'$raw\');'
+            'im.thumbnail((1600,1600));im.save(\'small.png\')"');
+      }
+      final List<int> bytes = file.readAsBytesSync();
+      final String? mime = sniffImageMime(bytes);
+      if (mime == null) {
+        throw StateError('这不是可识别的图片格式（只支持 png/jpg/webp/gif）：$raw');
+      }
+      return <String, dynamic>{
+        'ok': true,
+        'path': _relToWorkspace(workspace, abs),
+        'bytes': size,
+        'mime': mime,
+        'note': (args['note'] ?? '').toString(),
+        'data_url': 'data:$mime;base64,${base64Encode(bytes)}',
+      };
+    },
+  );
 
   registry.registerLocal(
     name: 'shot.page',
@@ -164,8 +223,9 @@ void registerMediaTools(
 
 /// 图片 / HTML 预览提示，注入到 Agent 的系统提示词。
 const String mediaGuide = '''
-给用户看图、看页面：
-- 截图：`shot.page` 传网址或项目内 .html 路径，得到 `path` 与 `markdown`；把那行 `![截图](...)` 原样写进回复，用户就能直接看到图。
+看图、看页面：
+- 看图：`img.view` 传图片路径，你会真的收到这张图（用户发来的图、你自己截的图、设计稿都行）。不确定图里是什么就调它，别猜；确定不需要就别调，图片很吃上下文。
+- 截图：`shot.page` 传网址或项目内 .html 路径，得到 `path` 与 `markdown`；把那行 `![截图](...)` 原样写进回复，用户就能直接看到图。想自己也看一眼，接着 img.view 那张 png。
 - 任何项目内图片都可以这样贴：`![说明](相对路径)`（如 `![预览](.forgeai/shots/shot.png)`），不要写宿主机绝对路径。
 - 写完 HTML 页面时，在回复里给出该文件的项目内相对路径（如 `web/index.html`），客户端会渲染成可内嵌预览的卡片；不要只丢一句"已生成"。
 ''';
@@ -195,3 +255,71 @@ String? fileUrlToPath(String url) {
 /// 供测试用：JSON 序列化截图结果（保证 markdown 里没有多余转义）。
 String shotJson(Map<String, dynamic> r) =>
     const JsonEncoder.withIndent('  ').convert(r);
+
+/// 绝对路径压回项目内相对路径（在项目外就读原样），给模型看更好认。
+String _relToWorkspace(Workspace workspace, String abs) {
+  final String root =
+      workspace.project.rootPath.replaceAll(RegExp(r'/+\$'), '');
+  return abs.startsWith('$root/') ? abs.substring(root.length + 1) : abs;
+}
+
+/// 单张图片进上下文的上限。再大就既费 token 又没意义，让模型自己先压。
+const int kMaxViewImageBytes = 8 * 1024 * 1024;
+
+/// 按文件头判断图片类型；不是图片返回 null。
+String? sniffImageMime(List<int> b) {
+  bool starts(List<int> sig) {
+    if (b.length < sig.length) return false;
+    for (int i = 0; i < sig.length; i++) {
+      if (b[i] != sig[i]) return false;
+    }
+    return true;
+  }
+
+  if (starts(<int>[0x89, 0x50, 0x4E, 0x47])) return 'image/png';
+  if (starts(<int>[0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+  if (starts(<int>[0x47, 0x49, 0x46, 0x38])) return 'image/gif';
+  if (b.length > 12 &&
+      starts(<int>[0x52, 0x49, 0x46, 0x46]) &&
+      b[8] == 0x57 &&
+      b[9] == 0x45 &&
+      b[10] == 0x42 &&
+      b[11] == 0x50) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/// img.view 的结果拆成两半：给模型的文字摘要（不含 base64）和真正的图片。
+///
+/// base64 如果跟着工具消息进对话，一张 1MB 的图就是几万 token 的白烧，
+/// 所以图片单独走一条 user 消息，工具消息只留路径与尺寸。
+class UnwrappedImageResult {
+  final String text;
+  final ChatImage? image;
+  const UnwrappedImageResult(this.text, this.image);
+}
+
+UnwrappedImageResult unwrapImageResult({
+  required bool ok,
+  required Object? value,
+  required String rawText,
+}) {
+  if (!ok || value is! Map || value['data_url'] is! String) {
+    return UnwrappedImageResult(rawText, null);
+  }
+  final Map<String, dynamic> v = Map<String, dynamic>.from(value);
+  final ChatImage image = ChatImage(
+    v.remove('data_url') as String,
+    path: v['path']?.toString(),
+    caption: v['note']?.toString(),
+  );
+  return UnwrappedImageResult(
+    jsonEncode(<String, dynamic>{
+      ...v,
+      'attached': true,
+      'note': '这张图会在下一条消息里作为图片给你，不要把它当文本读',
+    }),
+    image,
+  );
+}

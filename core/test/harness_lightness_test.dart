@@ -92,7 +92,7 @@ void main() {
   });
 
   group('提示词按需注入', () {
-    test('与截图无关的任务不注入贴图说明，相关任务才注入', () async {
+    test('与看图无关的任务不注入贴图说明，相关任务才注入', () async {
       final List<String> systems = <String>[];
       final HttpServer server =
           await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -146,13 +146,13 @@ void main() {
       }
 
       await run('改名', '把变量 a 改成 b');
-      await run('截图', '给首页截图');
+      await run('看图', '看一下这张截图里的报错');
       await server.close(force: true);
 
       expect(systems, hasLength(2));
-      expect(systems[0], isNot(contains('给用户看图')));
+      expect(systems[0], isNot(contains('img.view')));
       expect(systems[0], isNot(contains('env.install 装')));
-      expect(systems[1], contains('给用户看图'));
+      expect(systems[1], contains('img.view'));
     });
   });
 

@@ -276,6 +276,10 @@ class AgentToolRegistry {
     'fs.delete': <String>['删除', '删掉', '删了'],
     'fs.create': <String>['新建', '创建', '加一个文件'],
     'fs.patch': <String>['修改', '改一下', '改成', '替换', '修掉', '调整'],
+    'img.view': <String>[
+      '图片', '看图', '看一下图', '这张图', '截图', '设计稿', '海报',
+      '界面', '颜色', '照片', 'image', 'png', 'jpg', 'jpeg', 'webp',
+    ],
     'terminal.run': <String>['运行', '执行', '命令', '跑一下', '构建', '编译', '测试'],
   };
 

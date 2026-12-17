@@ -26,6 +26,7 @@ import '../models/model_config.dart';
 import '../models/context_catalog.dart';
 import '../rpc/message_schema.dart';
 import '../runtime/activity_merge.dart';
+import '../workspace/media_tools.dart';
 import 'job_reply.dart';
 import '../models/model_manager.dart';
 import '../plugins/agent_tool_registry.dart';
@@ -448,6 +449,8 @@ class WebServer {
         await _handleFiles(req, res, 'rename');
       } else if (path == '/api/files/delete' && method == 'POST') {
         await _handleFiles(req, res, 'delete');
+      } else if (path == '/api/attachments' && method == 'POST') {
+        await _handleAttachmentUpload(req, res);
       } else if (path == '/api/files/blob' && method == 'GET') {
         await _handleBlob(req, res);
       } else if (path == '/api/files/search' && method == 'GET') {
@@ -977,6 +980,78 @@ class WebServer {
   ///
   /// 网页端把回复里的 `![x](相对路径)` 改写成本接口地址；
   /// HTML 走 CSP sandbox，脚本能跑但拿不到同源 cookie / DOM。
+  /// 用户从聊天框粘贴/上传的图片：落到项目里，模型需要时用 img.view 看。
+  Future<void> _handleAttachmentUpload(
+      HttpRequest req, HttpResponse res) async {
+    final Workspace? ws = _lastWorkspace;
+    if (ws == null) {
+      res.statusCode = 503;
+      _json(res, <String, dynamic>{'error': 'workspace_unavailable'});
+      return;
+    }
+    final Map<String, dynamic> data = await _readBody(req);
+    final String rawName = (data['name'] ?? 'image.png').toString();
+    final String b64 = (data['data_base64'] ?? '').toString();
+    if (b64.isEmpty) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'empty_data'});
+      return;
+    }
+    List<int> bytes;
+    try {
+      bytes = base64Decode(b64.contains(',') ? b64.split(',').last : b64);
+    } catch (_) {
+      res.statusCode = 400;
+      _json(res, <String, dynamic>{'error': 'bad_base64'});
+      return;
+    }
+    if (bytes.length > kMaxViewImageBytes) {
+      res.statusCode = 413;
+      _json(res, <String, dynamic>{
+        'error': 'too_large',
+        'message': '图片超过 8MB，先压一下再发',
+      });
+      return;
+    }
+    final String? mime = sniffImageMime(bytes);
+    if (mime == null) {
+      res.statusCode = 415;
+      _json(res, <String, dynamic>{
+        'error': 'unsupported_type',
+        'message': '只支持 png / jpg / webp / gif',
+      });
+      return;
+    }
+    final String ext = mime.split('/').last.replaceAll('jpeg', 'jpg');
+    final String safe = rawName
+        .replaceAll(RegExp(r'\.(png|jpe?g|webp|gif)$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'[^\w.\-\u4e00-\u9fa5]'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final String stamp = DateTime.now()
+        .toIso8601String()
+        .replaceAll(RegExp(r'[:.]'), '-')
+        .substring(0, 19);
+    final String rel = '.forgeai/uploads/$stamp-$safe.$ext';
+    try {
+      final File f = File(ws.repo.resolve(rel));
+      f.parent.createSync(recursive: true);
+      f.writeAsBytesSync(bytes, flush: true);
+    } catch (e) {
+      res.statusCode = 500;
+      _json(res, <String, dynamic>{
+        'error': 'write_failed',
+        'message': Logger.redact(e.toString()),
+      });
+      return;
+    }
+    _json(res, <String, dynamic>{
+      'ok': true,
+      'path': rel,
+      'bytes': bytes.length,
+      'mime': mime,
+    });
+  }
+
   Future<void> _handleBlob(HttpRequest req, HttpResponse res) async {
     final Map<String, dynamic> data = <String, dynamic>{};
     req.uri.queryParameters.forEach((String k, String v) => data[k] = v);
@@ -1718,11 +1793,25 @@ class WebServer {
     final String toolMode =
         AgentToolRegistry.toolModes.contains(rawToolMode) ? rawToolMode : 'standard';
     final String? requestedSession = (data['session_id'] as String?)?.trim();
-    if (requirement.isEmpty) {
+    // 用户附的图片：只给路径，模型想看再 img.view，不硬塞进每一轮。
+    final List<String> attachments = <String>[];
+    final Object? rawAttachments = data['attachments'];
+    if (rawAttachments is List) {
+      for (final Object? item in rawAttachments) {
+        final String p = (item ?? '').toString().trim();
+        if (p.isNotEmpty) attachments.add(p);
+      }
+    }
+    if (requirement.isEmpty && attachments.isEmpty) {
       res.statusCode = 400;
       _json(res, <String, dynamic>{'error': 'empty_requirement'});
       return;
     }
+    final String requirementText = attachments.isEmpty
+        ? requirement
+        : '$requirement\n\n[用户附了 ${attachments.length} 张图片，需要看就用 img.view 读取；'
+            '用不到就别调]\n'
+            '${attachments.map((String p) => '- $p').join('\n')}';
     final _RequirementJob? running = _activeJob;
     if (running != null && running.state == 'running') {
       res.statusCode = 409;
@@ -1738,7 +1827,7 @@ class WebServer {
     final String jobId = 'job-${now.microsecondsSinceEpoch}';
     // 会话持久化：首次提交自动建会话，刷新网页后能恢复对话。
     final Map<String, dynamic> session =
-        sessionStore.ensure(requestedSession, title: requirement);
+        sessionStore.ensure(requestedSession, title: requirement.isEmpty ? '图片' : requirement);
     final String sessionId = session['id'] as String;
     // 主控 AI 需要拿到本会话中用户发过的全部内容（以及助手回复）；
     // 优先使用客户端传来桌面端完整历史，否则用服务端持久化的会话消息。
@@ -1758,10 +1847,15 @@ class WebServer {
     final List<ChatMessage> historyMessages = historyFromClient.isNotEmpty
         ? historyFromClient
         : _historyMessagesFromSession(session['messages']);
-    sessionStore.appendMessage(sessionId, role: 'user', content: requirement);
+    // 会话里存用户原话 + 附件路径：那句"需要看就用 img.view"只是给模型的指令，
+    // 不该出现在用户自己的气泡里。
+    sessionStore.appendMessage(sessionId, role: 'user', content: requirement,
+        extra: attachments.isEmpty
+            ? null
+            : <String, dynamic>{'attachments': attachments});
     final _RequirementJob job = _RequirementJob(
       id: jobId,
-      requirement: requirement,
+      requirement: requirementText,
       historyContext: clientHistory,
       historyMessages: historyMessages,
       planMode: planMode,
