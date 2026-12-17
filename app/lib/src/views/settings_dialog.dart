@@ -441,22 +441,24 @@ class _SettingsDialogState extends State<SettingsDialog>
         style: TextStyle(fontSize: 12.5, color: AppColors.ink3, height: 1.7),
       ),
       const SizedBox(height: 12),
-      Row(
-        children: <Widget>[
-          const Text('开启值守',
-              style: TextStyle(fontSize: 12.5, color: AppColors.ink)),
-          const SizedBox(width: 10),
-          Switch(
-            value: cfg.enabled,
-            onChanged: (bool v) =>
-                s.setSupervisorConfig(cfg.copyWith(enabled: v)),
-          ),
-          const SizedBox(width: 8),
-          const Expanded(
-            child: Text('关掉＝拆完计划一次性跑完，主控不参与过程',
-                style: TextStyle(fontSize: 11.5, color: AppColors.ink4)),
-          ),
+      const Text('值守模式', style: TextStyle(fontSize: 12.5, color: AppColors.ink)),
+      const SizedBox(height: 8),
+      SegmentedButton<String>(
+        segments: const <ButtonSegment<String>>[
+          ButtonSegment<String>(value: 'auto', label: Text('自动')),
+          ButtonSegment<String>(value: 'on', label: Text('每次都值守')),
+          ButtonSegment<String>(value: 'off', label: Text('不值守')),
         ],
+        selected: <String>{cfg.mode},
+        showSelectedIcon: false,
+        onSelectionChanged: (Set<String> v) => s.setSupervisorConfig(
+            cfg.copyWith(mode: v.first, enabled: v.first != 'off')),
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        '自动＝主控看这次需求自己决定要不要盯着。你在需求里说“直到完成”“盯着做完”'
+        '“别停”，或“不用巡检”“直接给结果”，会直接盖过这里的设置。',
+        style: TextStyle(fontSize: 11.5, color: AppColors.ink4, height: 1.7),
       ),
       const SizedBox(height: 10),
       num('并发数', '同时跑几个子 Agent（默认 5）', cfg.concurrency,

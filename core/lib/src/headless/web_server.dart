@@ -664,7 +664,10 @@ class WebServer {
         });
       } else if (path == '/api/supervisor' && method == 'POST') {
         final Map<String, dynamic> data = await _readBody(req);
-        final SupervisorConfig next = SupervisorConfig.fromJson(data);
+        // 只改传上来的字段，没传的沿用当前值（否则前端只改一个开关会把别的参数重置）。
+        final SupervisorConfig base = master?.supervisor ?? SupervisorConfig();
+        final SupervisorConfig next = SupervisorConfig.fromJson(
+            <String, dynamic>{...base.toJson(), ...data});
         master?.supervisor = next;
         // 已在跑的 Agent 也要拿到新的层级上限。
         for (final SubAgent a in master?.subAgents ?? <SubAgent>[]) {
@@ -2025,6 +2028,8 @@ class WebServer {
           master.queue.tasks.map((Task t) => t.id).toSet();
       // 档位在跑之前落到注册表上，子 Agent 拿到的工具与提示词随之变化。
       master.toolRegistry?.toolMode = job.toolMode;
+      // 值守判定要看用户原话（“直到完成”会强制盯到底，“不用巡检”会强制不盯）。
+      master.currentRequirement = job.requirement;
       final bool direct = job.toolMode == 'minimal' ||
           MasterAgent.looksTrivial(job.requirement);
       final Plan plan = direct

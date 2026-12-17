@@ -839,16 +839,22 @@ async function renderSupervisorPanel(body) {
     '<div class="tiny" style="color:var(--label-secondary);line-height:1.8;margin-bottom:10px">' +
     '主控像一个产品经理：派活给多个子 Agent 并行干，自己值班；子任务有动静会把它叫醒检查，' +
     '也可以按自己的节奏巡检。下面这些上限只是为了不让它无限给自己加活。</div>' +
-    '<label class="row" style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' +
-    '<input type="checkbox" id="svEnabled" ' + (s.enabled === false ? '' : 'checked') + '>' +
-    '<span class="tiny">开启值守（关掉＝拆完计划一次性跑完，主控不参与过程）</span></label>' +
+    '<div class="field"><label>值守模式</label>' +
+    '<select id="svMode" class="input">' +
+    '<option value="auto"' + ((s.mode || 'auto') === 'auto' ? ' selected' : '') + '>自动：由主控模型自己判断</option>' +
+    '<option value="on"' + (s.mode === 'on' ? ' selected' : '') + '>每次都值守</option>' +
+    '<option value="off"' + (s.mode === 'off' ? ' selected' : '') + '>从不值守（拆完一次跑完）</option>' +
+    '</select>' +
+    '<div class="tiny" style="color:var(--label-secondary);line-height:1.8">' +
+    '自动＝主控看这次需求自己决定要不要盯着；你在需求里说“直到完成”“盯着做完”“别停”，' +
+    '或者“不用巡检”“直接给结果”，会直接覆盖这里的设置。</div></div>' +
     SUPERVISOR_FIELDS.map((f) => '<div class="field"><label>' + f[1] + '</label>' +
       '<input id="sv_' + f[0] + '" type="number" min="1" value="' + (s[f[0]] != null ? s[f[0]] : '') + '">' +
       '<div class="tiny" style="color:var(--label-secondary)">' + f[2] + '</div></div>').join('') +
     '<div class="row" style="margin-top:12px"><button class="btn primary" id="svSave">保存</button>' +
     '<span class="tiny" id="svMsg" style="margin-left:10px;color:var(--label-secondary)"></span></div></div>';
   $('svSave').onclick = async () => {
-    const payload = { enabled: $('svEnabled').checked };
+    const payload = { mode: $('svMode').value, enabled: $('svMode').value !== 'off' };
     SUPERVISOR_FIELDS.forEach((f) => {
       const v = parseInt($('sv_' + f[0]).value || '', 10);
       if (!isNaN(v)) payload[f[0]] = v;

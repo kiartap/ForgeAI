@@ -32,10 +32,15 @@ import '../tools/logger.dart';
 /// 解析后的执行计划。
 class Plan {
   final List<PlanItem> tasks;
-  Plan(this.tasks);
+
+  /// 主控模型自己判断：这次该不该开值守（盯着子 Agent 干完再验收）。
+  /// null = 模型没表态，交给宿主决定。
+  final bool? supervise;
+  Plan(this.tasks, {this.supervise});
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'tasks': tasks.map((PlanItem t) => t.toJson()).toList(),
+        if (supervise != null) 'supervise': supervise,
       };
 }
 
@@ -102,6 +107,15 @@ class MasterAgent extends Agent {
   ///
   /// 默认并发 5、各种上限 3；两端设置面板都会写这里。
   SupervisorConfig supervisor = SupervisorConfig();
+
+  /// 本次需求原文（值守判定要看用户有没有说“直到完成/不用巡检”）。
+  String _currentRequirement = '';
+
+  /// 由宿主在拆计划前告知本次需求原文（网页端直接 makePlan/enqueuePlan 时用）。
+  set currentRequirement(String text) => _currentRequirement = text;
+
+  /// 计划里主控模型自己给的值守意愿（null = 没表态）。
+  bool? _planSupervise;
 
   /// 子任务状态事件（完成/失败/取消），值守循环靠它被唤醒。
   final List<Map<String, dynamic>> _events = <Map<String, dynamic>>[];
@@ -283,6 +297,7 @@ class MasterAgent extends Agent {
       {ExecutionControl? control}) async {
     final Stopwatch sw = Stopwatch()..start();
     try {
+      _currentRequirement = task.description;
       _sessionHistory =
           (task.context['history_messages'] as List?)
               ?.whereType<ChatMessage>()
@@ -423,6 +438,7 @@ class MasterAgent extends Agent {
     bool validateAgents = false,
   }) {
     final List<String> issues = <String>[];
+    bool? wantSupervise;
     List<PlanItem> parsed = <PlanItem>[];
     final String fallbackDesc = (fallbackRequirement ?? raw).trim().isEmpty
         ? '实现需求'
@@ -437,6 +453,8 @@ class MasterAgent extends Agent {
         if (decoded is! Map) {
           issues.add('计划顶层必须是 JSON 对象');
         } else {
+          final Object? sup = decoded['supervise'];
+          if (sup is bool) wantSupervise = sup;
           final Object? arr = decoded['tasks'];
           if (arr is! List || arr.isEmpty) {
             issues.add('计划缺少非空 tasks 数组');
@@ -497,7 +515,7 @@ class MasterAgent extends Agent {
       return PlanValidationResult(
         Plan(<PlanItem>[
           PlanItem(title: '实现需求', description: fallbackDesc, role: 'code'),
-        ]),
+        ], supervise: wantSupervise),
         issues,
       );
     }
@@ -576,7 +594,7 @@ class MasterAgent extends Agent {
         dependsOn: deps[i],
       ));
     }
-    return PlanValidationResult(Plan(normalized), issues);
+    return PlanValidationResult(Plan(normalized, supervise: wantSupervise), issues);
   }
 
   /// 生成计划：优先调用主控模型；计划不合法时带问题反馈重试一次；
@@ -750,6 +768,7 @@ class MasterAgent extends Agent {
   Future<Plan> makePlan(String requirement,
       {String historyContext = '',
       List<ChatMessage> history = const <ChatMessage>[]}) async {
+    _currentRequirement = requirement;
     PlanValidationResult result =
         validatePlanText(requirement, fallbackRequirement: requirement);
     final String? cid = modelConfigId;
@@ -781,9 +800,17 @@ class MasterAgent extends Agent {
           '4. 若下方存在专长子 Agent 与任务高度匹配，可在任务中填写 '
           '"agent_id" 指定它；不确定就省略，由宿主按 role 自动分配。\n'
           '5. 只输出合法 JSON 对象：'
-          '{"tasks":[{"title":"简短标题","description":"自包含任务描述",'
+          '{"supervise":true或false,'
+          '"tasks":[{"title":"简短标题","description":"自包含任务描述",'
           '"role":"code","agent_id":"可选","depends_on":[依赖任务索引]}]}。'
           '不要输出解释文字或 Markdown 代码块标记。\n'
+          '6. supervise 由你自己判断要不要开值守（开了你就是全程在场的经理：'
+          '子任务一有结果就看一眼，能给自己加活、打回重做、验收后才收工）。\n'
+          '   开（true）：交付物要一次做到底、多步且要反复验收、用户明确说'
+          '“直到完成/直到产出/盯着做完/别停”，或者这件事容易半途而废、需要有人兜底。\n'
+          '   不开（false）：一句话能答完的问题、单文件小改、纯查询或解释、'
+          '用户只想马上看到结果不想被过程打扰。\n'
+          '   拿不准时：任务之间有依赖或总步数 ≥3 就给 true。\n'
           '可用子 Agent：\n${agentsInfo.toString()}';
       planSystem = '$planSystem\n\n'
           '拆任务时按真实能力规划：子 Agent 可以自己装命令、自己写技能、自己接 MCP，'
@@ -908,6 +935,7 @@ class MasterAgent extends Agent {
 
   /// 把计划落进队列并广播。抽出来是为了让"短需求免规划"走同一条入队路径。
   Plan enqueuePlan(Plan plan) {
+    _planSupervise = plan.supervise;
     // 使用时间戳前缀保证多次提交的 id 唯一。
     final String prefix = 'task-${DateTime.now().microsecondsSinceEpoch}-';
     final List<String> ids = <String>[];
@@ -1081,6 +1109,74 @@ class MasterAgent extends Agent {
     return sb.toString().trimRight();
   }
 
+  /// 用户原话里明确要求「盯到底」的说法。
+  static const List<String> _superviseOnHints = <String>[
+    '巡检',
+    '盯',
+    '守着',
+    '直到完成',
+    '直到做完',
+    '直到交付',
+    '直到产出',
+    '做完为止',
+    '完成为止',
+    '完成之前',
+    '持续跟进',
+    '一直跟进',
+    '别停',
+    '不要停',
+    '全部做完',
+    '验收为止',
+  ];
+
+  /// 用户原话里明确说「别盯」的说法。
+  static const List<String> _superviseOffHints = <String>[
+    '不用巡检',
+    '不要巡检',
+    '别巡检',
+    '不用盯着',
+    '不要盯着',
+    '别盯着',
+    '不用管过程',
+    '别管过程',
+    '一次性做完就行',
+    '直接给结果就行',
+  ];
+
+  /// 决定这次要不要值守。优先级：用户原话 > 设置里的模式 > 主控模型自己的判断。
+  ({bool on, String why}) _resolveSupervise(SupervisorConfig cfg) {
+    if (!cfg.allows) {
+      return (
+        on: false,
+        why: cfg.enabled ? '设置里选了不值守（off），直接跑完交付' : '值守已停用',
+      );
+    }
+    final String req = _currentRequirement;
+    for (final String hint in _superviseOffHints) {
+      if (req.contains(hint)) {
+        return (on: false, why: '你说了“$hint”，这次不值守，直接跑完交付');
+      }
+    }
+    for (final String hint in _superviseOnHints) {
+      if (req.contains(hint)) {
+        return (on: true, why: '你说了“$hint”，这次全程值守，做到你自己验收通过');
+      }
+    }
+    if (cfg.mode == 'on') {
+      return (on: true, why: '设置里选了每次都值守');
+    }
+    if (_planSupervise == true) {
+      return (on: true, why: '主控模型判断这次要盯着做完');
+    }
+    if (_planSupervise == false) {
+      return (on: false, why: '主控模型判断这次不用值守，直接交付');
+    }
+    if (queue.tasks.length > 1) {
+      return (on: true, why: '计划有多步，按默认盯着');
+    }
+    return (on: false, why: '单任务，不值守直接干完');
+  }
+
   Future<Map<String, AgentResult>> _runQueueInner() async {
     _handoffs.clear();
     _takeEvents();
@@ -1096,8 +1192,18 @@ class MasterAgent extends Agent {
     Duration idle = Duration(seconds: cfg.idleReviewSeconds);
     bool stop = false;
     int parallelBatches = 0;
-    // 单任务计划没有"管理"可言：不巡检、不追加，直接干完（也省 token）。
-    final bool supervise = cfg.enabled && queue.tasks.length > 1;
+    // 值守开不开不由代码写死：用户原话 > 设置里的模式 > 主控模型自己的判断。
+    final ({bool on, String why}) mode = _resolveSupervise(cfg);
+    final bool supervise = mode.on;
+    logger.info(id, '值守${supervise ? '开启' : '关闭'}：${mode.why}');
+    emitStatus('plan', TaskState.pending, payload: <String, dynamic>{
+      'activity': <String, dynamic>{
+        'kind': 'supervisor',
+        'action': supervise ? 'supervise-on' : 'supervise-off',
+        'reason': mode.why,
+        'trigger': 'mode',
+      }
+    });
 
     /// 同一个子 Agent 实例正在跑几个任务（>1 时新任务用隔离副本）。
     final Map<String, int> agentBusy = <String, int>{};
@@ -1235,7 +1341,7 @@ class MasterAgent extends Agent {
         events.addAll(_takeEvents());
       }
       if (events.isEmpty) {
-        if (!cfg.enabled || reviews >= cfg.maxReviews) {
+        if (!supervise || reviews >= cfg.maxReviews) {
           // 额度用完就放慢节奏，别空烧 token。
           idle = Duration(
               seconds: (idle.inSeconds * 2).clamp(cfg.idleReviewSeconds, 900));

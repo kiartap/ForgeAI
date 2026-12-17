@@ -19,6 +19,12 @@ class _FakeUpstream {
   int supervisorCalls = 0;
   int agentCalls = 0;
   Map<String, dynamic> decision = <String, dynamic>{'action': 'continue'};
+  Map<String, dynamic> plan = <String, dynamic>{
+    'tasks': <Map<String, dynamic>>[
+      <String, dynamic>{'title': '模块 A', 'description': '改 A', 'role': 'code'},
+      <String, dynamic>{'title': '模块 B', 'description': '改 B', 'role': 'code'},
+    ],
+  };
 
   _FakeUpstream._(this.server);
 
@@ -54,20 +60,7 @@ class _FakeUpstream {
           content = jsonEncode(up.decision);
         } else if (sys.contains('主控规划')) {
           up.plannerCalls += 1;
-          content = jsonEncode(<String, dynamic>{
-            'tasks': <Map<String, dynamic>>[
-              <String, dynamic>{
-                'title': '模块 A',
-                'description': '改 A 模块，验收：能跑',
-                'role': 'code'
-              },
-              <String, dynamic>{
-                'title': '模块 B',
-                'description': '改 B 模块，验收：能跑',
-                'role': 'code'
-              },
-            ],
-          });
+          content = jsonEncode(up.plan);
         } else {
           content = '好的';
         }
@@ -129,6 +122,21 @@ Future<MasterAgent> _master(_FakeUpstream up,
   ));
   return master;
 }
+
+/// 从消息历史里捞出主控广播的「这次开不开值守」。
+String _superviseMode(MasterAgent master) {
+  for (final AgentMessage m in master.bus.history.reversed) {
+    final Object? a = m.payload['activity'];
+    if (a is Map && a['trigger'] == 'mode') {
+      return '${a['action']}';
+    }
+  }
+  return '';
+}
+
+const String _longRequirement =
+    '帮我看看这个项目里的两个模块，分别整理出它们各自的职责与调用关系，写成两份说明文档';
+
 
 void main() {
   group('多 Agent 调度', () {
@@ -226,6 +234,86 @@ void main() {
             .where((Task t) => t.id.startsWith('extra-'))
             .toList();
         expect(extra, hasLength(1), reason: 'maxSelfAssign=1 只应追加一个任务');
+      } finally {
+        await up.close();
+      }
+    });
+
+    test('mode 默认自动，老配置 enabled=false 迁移成 off', () {
+      expect(SupervisorConfig().mode, 'auto');
+      expect(SupervisorConfig().allows, isTrue);
+      expect(SupervisorConfig(mode: 'off').allows, isFalse);
+      final SupervisorConfig legacy = SupervisorConfig.fromJson(
+          <String, dynamic>{'enabled': false});
+      expect(legacy.mode, 'off');
+      expect(legacy.allows, isFalse);
+      expect(SupervisorConfig.fromJson(<String, dynamic>{'mode': 'on'}).mode,
+          'on');
+    });
+
+    test('用户说“不用巡检”，多任务也不值守', () async {
+      final _FakeUpstream up = await _FakeUpstream.start(delayMs: 10);
+      try {
+        final MasterAgent master = await _master(up);
+        await master.execute(AgentTask(
+            id: 'm1',
+            title: '整理模块',
+            description: '$_longRequirement，不用巡检，直接给结果就行',
+            role: 'code'));
+        expect(_superviseMode(master), 'supervise-off');
+      } finally {
+        await up.close();
+      }
+    });
+
+    test('用户说“直到完成”，单任务也值守', () async {
+      final _FakeUpstream up = await _FakeUpstream.start(delayMs: 10);
+      up.plan = <String, dynamic>{
+        'supervise': false,
+        'tasks': <Map<String, dynamic>>[
+          <String, dynamic>{'title': '写文档', 'description': '写一份文档', 'role': 'code'},
+        ],
+      };
+      try {
+        final MasterAgent master = await _master(up);
+        await master.execute(AgentTask(
+            id: 'm1',
+            title: '写文档',
+            description: '$_longRequirement，直到完成再停',
+            role: 'code'));
+        expect(_superviseMode(master), 'supervise-on',
+            reason: '用户明确要求盯到完成，不该被模型或单任务规则压掉');
+      } finally {
+        await up.close();
+      }
+    });
+
+    test('模型自己给 supervise=true 就值守，给 false 就不值守', () async {
+      final _FakeUpstream up = await _FakeUpstream.start(delayMs: 10);
+      try {
+        up.plan = <String, dynamic>{
+          'supervise': true,
+          'tasks': <Map<String, dynamic>>[
+            <String, dynamic>{'title': 'A', 'description': '干 A', 'role': 'code'},
+          ],
+        };
+        MasterAgent m1 = await _master(up);
+        await m1.execute(AgentTask(
+            id: 'm1', title: 'A', description: _longRequirement, role: 'code'));
+        expect(_superviseMode(m1), 'supervise-on');
+
+        up.plan = <String, dynamic>{
+          'supervise': false,
+          'tasks': <Map<String, dynamic>>[
+            <String, dynamic>{'title': 'A', 'description': '干 A', 'role': 'code'},
+            <String, dynamic>{'title': 'B', 'description': '干 B', 'role': 'code'},
+          ],
+        };
+        final MasterAgent m2 = await _master(up);
+        await m2.execute(AgentTask(
+            id: 'm2', title: 'AB', description: _longRequirement, role: 'code'));
+        expect(_superviseMode(m2), 'supervise-off',
+            reason: '模型判断不用值守时应尊重它，即使有两个任务');
       } finally {
         await up.close();
       }

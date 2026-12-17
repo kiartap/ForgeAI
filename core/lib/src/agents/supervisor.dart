@@ -5,8 +5,20 @@
 library;
 
 class SupervisorConfig {
-  /// 值守总开关。关掉 = 旧行为：拆完计划一次性跑完，主控不参与过程。
+  /// 值守开关。
+  ///
+  /// [mode] 才是权威：
+  ///  - auto：由主控模型自己判断（计划里的 supervise 字段），用户原话
+  ///    “直到完成/盯着做完”这类要求也会直接打开；
+  ///  - on  ：每次需求都值守；
+  ///  - off ：从不值守，拆完一次性跑完（旧行为）。
+  String mode;
+
+  /// 彻底停用的硬开关（off 的另一种等价写法，保留给旧配置）。
   bool enabled;
+
+  /// 这次要不要值守：enabled 关掉或 mode=off 时一律不值守。
+  bool get allows => enabled && mode != 'off';
 
   /// 同层任务最大并发数（同时跑几个子 AI）。
   int concurrency;
@@ -30,6 +42,7 @@ class SupervisorConfig {
   int idleReviewSeconds;
 
   SupervisorConfig({
+    this.mode = 'auto',
     this.enabled = true,
     this.concurrency = 5,
     this.maxSelfAssign = 3,
@@ -41,6 +54,7 @@ class SupervisorConfig {
   });
 
   SupervisorConfig copyWith({
+    String? mode,
     bool? enabled,
     int? concurrency,
     int? maxSelfAssign,
@@ -51,6 +65,7 @@ class SupervisorConfig {
     int? idleReviewSeconds,
   }) =>
       SupervisorConfig(
+        mode: mode ?? this.mode,
         enabled: enabled ?? this.enabled,
         concurrency: concurrency ?? this.concurrency,
         maxSelfAssign: maxSelfAssign ?? this.maxSelfAssign,
@@ -62,6 +77,7 @@ class SupervisorConfig {
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'mode': mode,
         'enabled': enabled,
         'concurrency': concurrency,
         'max_self_assign': maxSelfAssign,
@@ -78,18 +94,29 @@ class SupervisorConfig {
     return n < min ? min : (n > max ? max : n);
   }
 
-  factory SupervisorConfig.fromJson(Map<String, dynamic> json) =>
-      SupervisorConfig(
-        enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+  static const List<String> modes = <String>['auto', 'on', 'off'];
+
+  factory SupervisorConfig.fromJson(Map<String, dynamic> json) {
+    final String rawMode =
+        (json['mode'] ?? '').toString().trim().toLowerCase();
+    final bool enabled =
+        json['enabled'] is bool ? json['enabled'] as bool : true;
+    // 老配置只有 enabled：false 等价于 off。
+    final String mode =
+        modes.contains(rawMode) ? rawMode : (enabled ? 'auto' : 'off');
+    return SupervisorConfig(
+      mode: mode,
+      enabled: enabled,
         concurrency: _int(json['concurrency'], 5, min: 1, max: 16),
         maxSelfAssign: _int(json['max_self_assign'], 3, min: 0, max: 50),
         maxReviews: _int(json['max_reviews'], 3, min: 0, max: 50),
         maxSpawnAgents: _int(json['max_spawn_agents'], 3, min: 0, max: 50),
         maxDepth: _int(json['max_depth'], 3, min: 1, max: 8),
         maxRedo: _int(json['max_redo'], 3, min: 0, max: 20),
-        idleReviewSeconds:
-            _int(json['idle_review_seconds'], 45, min: 5, max: 3600),
-      );
+      idleReviewSeconds:
+          _int(json['idle_review_seconds'], 45, min: 5, max: 3600),
+    );
+  }
 }
 
 /// 主控在一次巡检里做的决定。

@@ -27,6 +27,7 @@
 | 多 Agent 并行（同层任务同时开跑） | 派发器 `readyBatch` + 并发空位 | 同 core | 一致 |
 | 主控值守（失败必巡检 / 收工前验收 / 经理自己加活） | 值守循环 + 活动流 `supervisor` 卡片 | 同 core | 一致 |
 | 多 Agent 参数（并发 5 / 各项上限 3 / 巡检间隔） | 设置 → 多 Agent | 设置 → 多 Agent | 一致 |
+| 值守模式三选（自动 / 总是值守 / 不值守） | 设置 → 多 Agent 下拉 | 设置 → 多 Agent 分段按钮 | 一致（控件形态不同） |
 | 子 AI 开孙 AI（层级派活 + 深度限制） | 同 core 工具 `agent.delegate` | 同 core 工具 | 一致 |
 | 子 Agent 思考 / 指令 / 结果实时流 | 活动流卡片 | `_TaskActivitiesPanel` | 一致 |
 | 文件改动 chip（+行数） | `file-chips` | `turn.files` + `_FileChip` | 一致 |
