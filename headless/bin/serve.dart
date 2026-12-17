@@ -164,6 +164,11 @@ Future<void> main(List<String> args) async {
       project: activeProject,
       policy: policy,
       logger: logger,
+      // 无头服务没有交互弹窗：覆盖已有文件直接放行，写前快照可回滚。
+      requestConfirm: (String path, String op, String detail) async {
+        logger.info('workspace', 'auto-confirm $op $path');
+        return true;
+      },
     );
     codeTool = CodeTool(workspace: workspace, logger: logger);
     server.codeTool = codeTool;

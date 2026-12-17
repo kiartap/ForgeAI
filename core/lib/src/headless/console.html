@@ -305,6 +305,20 @@
   .sub-row:hover { background: var(--hover); }
 
   /* Settings modal (centered secondary page) */
+  .plan-card { margin: 10px 0 4px; border: .5px solid var(--border-l2); border-radius: 12px; background: #fff; padding: 12px 14px; }
+  .plan-head { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--label-primary); margin-bottom: 8px; }
+  .plan-head .tiny { margin-left: auto; }
+  .plan-file { border-top: .5px solid var(--border-l3); padding: 7px 0; }
+  .plan-file:first-child { border-top: 0; }
+  .plan-file-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .plan-file-head .tiny { margin-left: auto; color: var(--label-secondary); }
+  .plan-file details { margin-top: 5px; }
+  .plan-file summary { cursor: pointer; font-size: 12px; color: var(--label-secondary); }
+  .plan-diff { margin: 6px 0 0; padding: 8px 10px; background: var(--sidebar-fill); border-radius: 8px; font-size: 12px; line-height: 1.6; overflow-x: auto; white-space: pre; }
+  .plan-diff .d-add { color: #1a7f4b; display: block; }
+  .plan-diff .d-del { color: #c0392b; display: block; }
+  .plan-diff .d-ctx { color: var(--label-secondary); display: block; }
+  .plan-actions { display: flex; gap: 8px; margin-top: 10px; }
   .settings-mask { position: fixed; inset: 0; z-index: 85; background: rgba(0, 0, 0, .22); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; }
   .settings-dialog { width: min(880px, 92vw); height: min(660px, 86vh); background: #fff; border-radius: 18px; border: .5px solid var(--border-l2);
     box-shadow: 0 24px 70px rgba(0, 0, 0, .22); display: flex; overflow: hidden; animation: settingsPop .26s cubic-bezier(.22, 1, .36, 1); }
@@ -940,8 +954,16 @@ function renderChat() {
       return '<div class="msg user"><div class="msg-user-bubble">' + esc(m.content || '') + '</div></div>';
     }
     const err = m.job_state === 'failed';
-    const chips = Array.isArray(m.changes) && m.changes.length
-      ? '<div class="file-chips">' + m.changes.map((c) =>
+    const uniqChanges = (() => {
+      const seen = new Set(); const out = [];
+      (Array.isArray(m.changes) ? m.changes : []).forEach((c) => {
+        if (!c || !c.path || seen.has(c.path)) return;
+        seen.add(c.path); out.push(c);
+      });
+      return out;
+    })();
+    const chips = uniqChanges.length
+      ? '<div class="file-chips">' + uniqChanges.map((c) =>
           '<span class="file-chip" data-open-file="' + esc(c.path) + '">' + icon('file', 12) + esc(c.path) + ' <b>+' + esc(c.diff || 0) + ' 行</b></span>').join('') + '</div>'
       : '';
     const acts = Array.isArray(m.activities) && m.activities.length
@@ -955,6 +977,8 @@ function renderChat() {
     '</div>';
   }).join('');
   if (state.activeJobId) inner.insertAdjacentHTML('beforeend', renderLiveJob());
+  else if (state.job && state.job.state !== 'running') inner.insertAdjacentHTML('beforeend', renderPlanCard());
+  bindPlanActions();
   inner.querySelectorAll('[data-open-file]').forEach((el) => el.onclick = () => openFileAndShow(el.dataset.openFile));
   placeComposer();
   renderPlanCount();
@@ -1000,6 +1024,71 @@ function renderActsHtml(acts, open) {
   }
   html += '</details>';
   return html;
+}
+function renderPlanCard() {
+  const j = state.job;
+  if (!j) return '';
+  const pend = Array.isArray(j.pending_edits) ? j.pending_edits : [];
+  const applied = Array.isArray(j.applied_paths) ? j.applied_paths : [];
+  const isApplied = !!j.applied;
+  if (!pend.length && !applied.length) return '';
+  let html = '<div class="plan-card" id="planCard"><div class="plan-head">' + icon('check', 15) +
+    '<b>' + (isApplied ? '已应用改动' : '计划待确认（还没写盘）') + '</b>' +
+    '<span class="tiny">' + (isApplied ? applied.length : pend.length) + ' 个文件</span></div>';
+  if (!isApplied) {
+    html += '<div class="plan-files">' + pend.map((p) =>
+      '<div class="plan-file"><div class="plan-file-head"><span class="mono">' + esc(p.path) + '</span>' +
+      '<span class="tiny">' + (p.created ? '新增' : '修改') + ' +' + esc(p.added || 0) + ' -' + esc(p.removed || 0) + '</span></div>' +
+      ((p.preview || []).length
+        ? '<details><summary>查看 diff（' + esc(p.diff_lines || 0) + ' 行）</summary><pre class="plan-diff">' +
+          (p.preview || []).map((d) => '<span class="' + (d.type === '+' ? 'd-add' : d.type === '-' ? 'd-del' : 'd-ctx') + '">' + esc(d.type === ' ' ? '  ' : d.type + ' ') + esc(d.text) + '</span>').join('') +
+          '</pre></details>'
+        : '') +
+      '</div>').join('') + '</div>' +
+      '<div class="plan-actions"><button class="btn xs primary" id="planApplyBtn">应用改动</button>' +
+      '<button class="btn xs outline" id="planDiscardBtn">放弃</button></div>';
+  } else {
+    html += '<div class="plan-actions"><button class="btn xs outline" id="planRollbackBtn">撤销本次</button></div>';
+  }
+  return html + '</div>';
+}
+function bindPlanActions() {
+  const j = state.job;
+  if (!j || !j.id) return;
+  const ap = $('planApplyBtn');
+  if (ap) ap.onclick = async () => {
+    ap.disabled = true;
+    const { r, j: res } = await post('/api/plan/apply', { job_id: j.id });
+    if (r.ok) {
+      j.applied = true;
+      j.applied_paths = res.applied || [];
+      j.pending_edits = [];
+      toast('已应用 ' + j.applied_paths.length + ' 个文件');
+      renderChat();
+      if (state.panel === 'changes' || state.panel === 'plan') renderPanel();
+    } else {
+      ap.disabled = false;
+      toast(res.message || res.error || '应用失败');
+    }
+  };
+  const dis = $('planDiscardBtn');
+  if (dis) dis.onclick = async () => {
+    await post('/api/plan/discard', { job_id: j.id });
+    j.pending_edits = [];
+    j.applied = false;
+    toast('已放弃本次改动');
+    renderChat();
+  };
+  const rb = $('planRollbackBtn');
+  if (rb) rb.onclick = async () => {
+    const { r, j: res } = await post('/api/plan/rollback', { job_id: j.id });
+    if (r.ok) {
+      j.applied = false;
+      j.applied_paths = [];
+      toast('已撤销 ' + (res.restored || []).length + ' 个文件');
+      renderChat();
+    } else toast(res.message || '撤销失败');
+  };
 }
 function renderLiveJob() {
   const job = state.job;

@@ -346,6 +346,88 @@ List<String> extractReasoningEfforts(Object? node) {
   return out.toList(growable: false);
 }
 
+
+/// 解析响应体：正常是 JSON；有些网关即使 `stream:false` 也回 SSE，
+/// 这里把 `data:` 分片拼回一个 OpenAI 风格的对象，避免直接 JSON 解析失败。
+Map<String, dynamic> decodeResponseBody(String body) {
+  final String t = body.trim();
+  if (t.startsWith('{') || t.startsWith('[')) {
+    final Object? v = jsonDecode(t);
+    if (v is Map<String, dynamic>) return v;
+    if (v is Map) return Map<String, dynamic>.from(v);
+    throw ModelCallException('响应不是 JSON 对象');
+  }
+  final StringBuffer content = StringBuffer();
+  final StringBuffer reasoning = StringBuffer();
+  final Map<int, Map<String, dynamic>> toolCalls = <int, Map<String, dynamic>>{};
+  Object? usage;
+  String finish = '';
+  for (final String raw in t.split('\n')) {
+    final String line = raw.trim();
+    if (!line.startsWith('data:')) continue;
+    final String payload = line.substring(5).trim();
+    if (payload.isEmpty || payload == '[DONE]') continue;
+    Object? parsed;
+    try {
+      parsed = jsonDecode(payload);
+    } catch (_) {
+      continue;
+    }
+    if (parsed is! Map) continue;
+    if (parsed['usage'] != null) usage = parsed['usage'];
+    final Object? choices = parsed['choices'];
+    if (choices is! List || choices.isEmpty) continue;
+    final Object? first = choices.first;
+    if (first is! Map) continue;
+    if (first['finish_reason'] != null) finish = first['finish_reason'].toString();
+    final Object? delta = first['delta'] ?? first['message'];
+    if (delta is! Map) continue;
+    final Object? c = delta['content'];
+    if (c is String && c.isNotEmpty) content.write(c);
+    final Object? r = delta['reasoning_content'] ?? delta['reasoning'];
+    if (r is String && r.isNotEmpty) reasoning.write(r);
+    final Object? tc = delta['tool_calls'];
+    if (tc is List) {
+      for (final Object? item in tc) {
+        if (item is! Map) continue;
+        final int idx = (item['index'] is num) ? (item['index'] as num).toInt() : toolCalls.length;
+        final Map<String, dynamic> acc =
+            toolCalls.putIfAbsent(idx, () => <String, dynamic>{'index': idx});
+        final Object? id = item['id'];
+        if (id is String && id.isNotEmpty) acc['id'] = id;
+        final Object? type = item['type'];
+        if (type is String && type.isNotEmpty) acc['type'] = type;
+        final Object? fn = item['function'];
+        if (fn is Map) {
+          final Map<String, dynamic> f =
+              (acc['function'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+          final Object? name = fn['name'];
+          if (name is String && name.isNotEmpty) f['name'] = name;
+          final Object? args = fn['arguments'];
+          if (args is String) f['arguments'] = '${f['arguments'] ?? ''}$args';
+          acc['function'] = f;
+        }
+      }
+    }
+  }
+  return <String, dynamic>{
+    'choices': <dynamic>[
+      <String, dynamic>{
+        'finish_reason': finish.isEmpty ? 'stop' : finish,
+        'message': <String, dynamic>{
+          'content': content.toString(),
+          if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
+          if (toolCalls.isNotEmpty)
+            'tool_calls': (toolCalls.values.toList()
+              ..sort((Map<String, dynamic> a, Map<String, dynamic> b) =>
+                  (a['index'] as int).compareTo(b['index'] as int))),
+        },
+      }
+    ],
+    if (usage != null) 'usage': usage,
+  };
+}
+
 class ModelClient {
   final SecretStore secrets;
   final Logger logger;
@@ -421,7 +503,7 @@ class ModelClient {
             statusCode: res.statusCode);
       }
       final Map<String, dynamic> json =
-          jsonDecode(body) as Map<String, dynamic>;
+          decodeResponseBody(body);
       final List<dynamic> data =
           (json['data'] as List<dynamic>?) ?? <dynamic>[];
       return data
@@ -465,7 +547,7 @@ class ModelClient {
             statusCode: res.statusCode);
       }
       final Map<String, dynamic> json =
-          jsonDecode(body) as Map<String, dynamic>;
+          decodeResponseBody(body);
       final List<dynamic> data =
           (json['data'] as List<dynamic>?) ?? <dynamic>[];
       return data
@@ -668,7 +750,7 @@ class ModelClient {
         final String body =
             await utf8.decoder.bind(res).join().timeout(cfg.timeout);
         final Map<String, dynamic> json =
-            jsonDecode(body) as Map<String, dynamic>;
+            decodeResponseBody(body);
         final List<dynamic> choices =
             (json['choices'] as List<dynamic>?) ?? <dynamic>[];
         if (choices.isEmpty) throw ModelCallException('响应无 choices');
@@ -834,7 +916,7 @@ class ModelClient {
             statusCode: res.statusCode);
       }
       final Map<String, dynamic> json =
-          jsonDecode(body) as Map<String, dynamic>;
+          decodeResponseBody(body);
       final List<dynamic> choices =
           (json['choices'] as List<dynamic>?) ?? <dynamic>[];
       if (choices.isEmpty) throw ModelCallException('响应无 choices');
@@ -903,7 +985,7 @@ class ModelClient {
             statusCode: res.statusCode);
       }
       final Map<String, dynamic> json =
-          jsonDecode(body) as Map<String, dynamic>;
+          decodeResponseBody(body);
       final List<dynamic> choices =
           (json['choices'] as List<dynamic>?) ?? <dynamic>[];
       if (choices.isEmpty) throw ModelCallException('响应无 choices');

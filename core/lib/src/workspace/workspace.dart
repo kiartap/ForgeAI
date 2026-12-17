@@ -38,8 +38,57 @@ class Workspace {
             logger: logger),
         diff = DiffEngine();
 
+  /// 计划模式：只计算差异、不落盘；改动挂在 [pendingEdits] 里等用户确认。
+  bool dryRun = false;
+
+  /// 计划模式下待确认的写入。
+  final List<Map<String, dynamic>> pendingEdits = <Map<String, dynamic>>[];
+
+  /// 进入计划模式（每次需求开始时调用）。
+  void beginPlan() {
+    dryRun = true;
+    pendingEdits.clear();
+  }
+
+  /// 退出计划模式。
+  List<Map<String, dynamic>> endPlan() {
+    dryRun = false;
+    return List<Map<String, dynamic>>.from(pendingEdits);
+  }
+
+  Map<String, dynamic> _recordDry(String path, String content, String before) {
+    final List<DiffLine> changes = diff.diff(before, content);
+    pendingEdits.removeWhere((Map<String, dynamic> e) => e['path'] == path);
+    pendingEdits.add(<String, dynamic>{
+      'path': path,
+      'content': content,
+      'before': before,
+      'created': before.isEmpty,
+      'diff_lines': changes.length,
+      'added': changes.where((DiffLine d) => d.type == '+').length,
+      'removed': changes.where((DiffLine d) => d.type == '-').length,
+      'preview': changes
+          .take(40)
+          .map((DiffLine d) => <String, dynamic>{
+                'type': d.type,
+                'text': d.text.length > 300 ? '${d.text.substring(0, 300)}…' : d.text,
+              })
+          .toList(),
+    });
+    logger.info('workspace', 'plan: $path (${changes.length} diff lines)');
+    return <String, dynamic>{
+      'path': path,
+      'written': false,
+      'dry_run': true,
+      'created': before.isEmpty,
+      'diff_lines': changes.length,
+      'note': '计划模式：改动已挂起，等用户确认后落盘',
+    };
+  }
+
   /// 新建文件（已存在则拒绝）。
   Map<String, dynamic> createFile(String path, String content) {
+    if (dryRun) return _recordDry(path, content, '');
     repo.create(path, content: content);
     logger.info('workspace', 'created $path');
     return <String, dynamic>{
@@ -69,6 +118,7 @@ class Workspace {
         throw FileAccessException('覆盖文件未获用户确认: $path');
       }
     }
+    if (dryRun) return _recordDry(path, content, before);
     versions.snapshot(path, reason: reason);
     repo.write(path, content, confirmed: true);
     final List<DiffLine> changes = diff.diff(before, content);

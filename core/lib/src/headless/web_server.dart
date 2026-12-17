@@ -133,8 +133,10 @@ class WebServer {
   final Map<String, Workspace> _workspaces = <String, Workspace>{};
 
   /// 注入外部创建的工作区（如 serve.dart 中供 CodeTool 使用的实例）。
-  void registerWorkspace(Project project, Workspace workspace) =>
-      _workspaces[project.id] = workspace;
+  void registerWorkspace(Project project, Workspace workspace) {
+    _workspaces[project.id] = workspace;
+    _lastWorkspace = workspace;
+  }
 
   HttpServer? _server;
 
@@ -261,7 +263,16 @@ class WebServer {
             project: project,
             policy: filePolicy,
             logger: logger,
+            // 无头端没有弹窗可点：覆盖已有文件直接放行，靠写前快照兜底回滚。
+            // 之前这里为 null，导致 AI 改不动已存在的文件（只能新建）。
+            requestConfirm: (String path, String op, String detail) async {
+              logger.info('workspace', 'auto-confirm $op $path ($detail)');
+              return true;
+            },
           ));
+
+  /// 最近一次激活的工作区（任务串行执行，计划模式直接用它）。
+  Workspace? _lastWorkspace;
 
   File? _agentsFile() {
     final String? dir = dataDir;
@@ -669,6 +680,77 @@ class WebServer {
         await store.save(configs);
         await mcp.load(configs, registry: toolRegistry);
         _json(res, <String, dynamic>{'ok': true, 'servers': mcp.toJsonList()});
+      } else if (path == '/api/plan/apply' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final _RequirementJob? job =
+            _jobs[(data['job_id'] ?? '').toString()];
+        final Workspace? ws = _lastWorkspace;
+        if (job == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'job_not_found'});
+          return;
+        }
+        if (ws == null || job.pendingEdits.isEmpty) {
+          res.statusCode = 400;
+          _json(res, <String, dynamic>{'error': 'no_pending_edits'});
+          return;
+        }
+        final List<Map<String, dynamic>> applied = <Map<String, dynamic>>[];
+        for (final Map<String, dynamic> e in job.pendingEdits) {
+          final String p = (e['path'] ?? '').toString();
+          final String content = (e['content'] ?? '').toString();
+          if (p.isEmpty) continue;
+          await ws.writeFile(p, content,
+              reason: 'plan-apply', confirmed: true);
+          applied.add(<String, dynamic>{
+            'path': p,
+            'created': e['created'] == true,
+          });
+        }
+        job.appliedPaths = applied;
+        job.applied = true;
+        job.pendingEdits = <Map<String, dynamic>>[];
+        logger.info('plan', '已应用 ${applied.length} 个文件');
+        _json(res, <String, dynamic>{'ok': true, 'applied': applied});
+      } else if (path == '/api/plan/discard' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final _RequirementJob? job =
+            _jobs[(data['job_id'] ?? '').toString()];
+        if (job == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'job_not_found'});
+          return;
+        }
+        job.pendingEdits = <Map<String, dynamic>>[];
+        job.applied = false;
+        _json(res, <String, dynamic>{'ok': true});
+      } else if (path == '/api/plan/rollback' && method == 'POST') {
+        final Map<String, dynamic> data = await _readBody(req);
+        final _RequirementJob? job =
+            _jobs[(data['job_id'] ?? '').toString()];
+        final Workspace? ws = _lastWorkspace;
+        if (job == null || ws == null) {
+          res.statusCode = 404;
+          _json(res, <String, dynamic>{'error': 'job_not_found'});
+          return;
+        }
+        final List<String> restored = <String>[];
+        for (final Map<String, dynamic> e in job.appliedPaths) {
+          final String p = (e['path'] ?? '').toString();
+          if (p.isEmpty) continue;
+          if (e['created'] == true) {
+            try {
+              ws.repo.delete(p, confirmed: true);
+            } catch (_) {}
+          } else {
+            ws.versions.undo(p);
+          }
+          restored.add(p);
+        }
+        job.appliedPaths = <Map<String, dynamic>>[];
+        job.applied = false;
+        logger.info('plan', '已撤销 ${restored.length} 个文件');
+        _json(res, <String, dynamic>{'ok': true, 'restored': restored});
       } else if (path == '/api/token' && method == 'POST') {
         final String newToken = await auth.regenerateToken();
         _json(res, <String, dynamic>{
@@ -1590,6 +1672,12 @@ class WebServer {
           onTimeout: () {});
     }
     master.usageTotals = TokenUsage.zero;
+    // 计划模式：只算 diff 不落盘，改动挂起等用户确认。
+    final Workspace? planWs = job.planMode ? _lastWorkspace : null;
+    if (planWs != null) {
+      planWs.beginPlan();
+      logger.info('plan', '计划模式：本次只出 diff，不落盘');
+    }
     // 实时收集子 Agent 的思考、工具调用与执行结果，供网页端展示。
     final StreamSubscription<AgentMessage> activitySub =
         bus.subscribe('all').listen((AgentMessage m) {
@@ -1631,6 +1719,9 @@ class WebServer {
         job.error = Logger.redact(e.toString());
       }
     } finally {
+      if (planWs != null) {
+        job.pendingEdits = planWs.endPlan();
+      }
       // 总线是异步广播：最后几条活动（用量、收尾消息）可能还在派发队列里，
       // 先让它们落地再退订，否则"跑完刷新看不到最后一条"。
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -1644,7 +1735,6 @@ class WebServer {
       final String? sid = job.sessionId ?? _jobSessions[job.id];
       if (sid != null) {
         final Map<String, dynamic> snapshot = job.toJson(master.queue.tasks);
-        job.usage = master.usageTotals;
         sessionStore.appendMessage(
           sid,
           role: 'assistant',
@@ -1985,42 +2075,44 @@ class WebServer {
   }
 
   List<Map<String, dynamic>> _jobChanges(_RequirementJob job) {
-    final List<Map<String, dynamic>> changes = <Map<String, dynamic>>[];
+    final Map<String, int> byPath = <String, int>{};
+    void add(String path, int diff) {
+      if (path.isEmpty) return;
+      final int prev = byPath[path] ?? 0;
+      if (diff > prev) byPath[path] = diff;
+    }
+
     job.results.forEach((String _, AgentResult r) {
       final Map<dynamic, dynamic> out = r.output;
       final Object? applied = out['applied'];
       if (applied is Map && applied['edits'] is List) {
         for (final Object? e in applied['edits'] as List) {
           if (e is Map && e['ok'] == true) {
-            changes.add(<String, dynamic>{
-              'path': e['path']?.toString() ?? '',
-              'diff': e['diff'] is List ? (e['diff'] as List).length : 0,
-            });
+            add(e['path']?.toString() ?? '',
+                e['diff'] is List ? (e['diff'] as List).length : 0);
           }
         }
       }
       final Object? toolOutput = out['tool_output'];
       if (toolOutput is Map && toolOutput['tools_used'] is List) {
         for (final Object? u in toolOutput['tools_used'] as List) {
-          if (u is Map &&
-              u['ok'] == true &&
-              (u['name'] == 'fs.write' || u['name'] == 'fs.create') &&
-              u['result'] is Map) {
-            final Map result = u['result'] as Map;
-            if (result['path'] != null) {
-              changes.add(<String, dynamic>{
-                'path': result['path'].toString(),
-                'diff': result['diff_lines'] is num
-                    ? (result['diff_lines'] as num).toInt()
-                    : 0,
-              });
-            }
-          }
+          if (u is! Map || u['ok'] != true) continue;
+          if (u['name'] != 'fs.write' && u['name'] != 'fs.create') continue;
+          if (u['result'] is! Map) continue;
+          final Map result = u['result'] as Map;
+          // 计划模式（dry_run / written:false）没有真正落盘，不算改动。
+          if (result['written'] == false || result['dry_run'] == true) continue;
+          add(result['path']?.toString() ?? '',
+              result['diff_lines'] is num ? (result['diff_lines'] as num).toInt() : 0);
         }
       }
     });
-    return changes;
+    return byPath.entries
+        .map((MapEntry<String, int> e) =>
+            <String, dynamic>{'path': e.key, 'diff': e.value})
+        .toList(growable: false);
   }
+
 
   String _jobReplyText(_RequirementJob job) {
     if (job.state == 'cancelled') return '任务已取消。';
@@ -2084,6 +2176,13 @@ class _RequirementJob {
   /// 本次需求的 token 用量（子 Agent 统计之和）。
   TokenUsage usage = TokenUsage.zero;
 
+  /// 计划模式下挂起的改动（等你点「应用」才落盘）。
+  List<Map<String, dynamic>> pendingEdits = <Map<String, dynamic>>[];
+
+  /// 已应用的改动路径，用于「撤销本次」。
+  List<Map<String, dynamic>> appliedPaths = <Map<String, dynamic>>[];
+  bool applied = false;
+
   /// 本次需求对应的任务 id（共享队列里还留有历史任务，展示时必须过滤）。
   Set<String> taskIds = <String>{};
   String? error;
@@ -2129,6 +2228,20 @@ class _RequirementJob {
             'output': v.output,
           }),
         ),
+        'plan_mode': planMode,
+        'pending_edits': pendingEdits
+            .map((Map<String, dynamic> e) => <String, dynamic>{
+                  'path': e['path'],
+                  'created': e['created'] == true,
+                  'diff_lines': e['diff_lines'] ?? 0,
+                  'added': e['added'] ?? 0,
+                  'removed': e['removed'] ?? 0,
+                  'preview': e['preview'] ?? const <Map<String, dynamic>>[],
+                })
+            .toList(growable: false),
+        'can_apply': pendingEdits.isNotEmpty && !applied,
+        'applied': applied,
+        'applied_paths': appliedPaths,
         'tasks': (tasks ?? <Task>[])
             .where((Task t) => taskIds.contains(t.id))
             .map((Task t) => <String, dynamic>{
