@@ -198,34 +198,31 @@ class SkillRegistry {
     return cur.copyWith(enabled: enabled);
   }
 
-  /// 拼进系统提示词的部分：默认给"名字 + 描述 + 正文"，
-  /// 总预算用完后只留名字和路径，让 Agent 需要时自己 fs.read 全文。
-  /// 关闭的技能不出现。
-  String promptSection({int maxChars = 6000, int perSkillChars = 1800}) {
+  /// 拼进系统提示词的部分：默认只给索引（名字 + 一句描述 + 怎么取全文）。
+  /// 正文塞进提示词等于每次都让模型读一遍无关手册，真正要用的那份反而被淹。
+  /// 任务命中某个技能时，执行者自己 skill.read / fs.read 取全文再照做。
+  String promptSection({int maxChars = 6000, bool inlineBody = false}) {
     final List<Skill> enabled = scan().where((Skill s) => s.enabled).toList();
     if (enabled.isEmpty) return '';
     final StringBuffer sb = StringBuffer()
-      ..writeln('可用技能（项目已启用的工作手册。任务命中某个技能时，'
-          '必须按它的步骤执行，不要凭习惯自创流程）：');
+      ..writeln('项目技能（命中就先用 skill.read 取全文，按里面的步骤做，别凭习惯自创流程）：');
     int budget = maxChars;
     for (final Skill s in enabled) {
-      final String head = '- ${s.name}：${s.description.isEmpty ? '（无描述）' : s.description}';
+      final String head = '- ${s.name}（${s.id}）：'
+          '${s.description.isEmpty ? '（无描述）' : s.description}';
       if (head.length > budget) break;
       sb.writeln(head);
       budget -= head.length;
-      if (s.content.isEmpty) continue;
-      final String body = s.content.length > perSkillChars
-          ? '${s.content.substring(0, perSkillChars)}\n…（已截断，全文见 ${s.path}）'
+      if (!inlineBody || s.content.isEmpty) continue;
+      final String body = s.content.length > 600
+          ? '${s.content.substring(0, 600)}\n…（已截断，全文用 skill.read ${s.id}）'
           : s.content;
-      if (body.length + 4 <= budget) {
-        sb
-          ..writeln('  ```')
-          ..writeln(body.trimRight())
-          ..writeln('  ```');
-        budget -= body.length + 4;
-      } else {
-        sb.writeln('  正文见 ${s.path}，需要时先用 fs.read 读取再动手。');
-      }
+      if (body.length + 4 > budget) continue;
+      sb
+        ..writeln('  ```')
+        ..writeln(body.trimRight())
+        ..writeln('  ```');
+      budget -= body.length + 4;
     }
     return sb.toString().trimRight();
   }

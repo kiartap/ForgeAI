@@ -48,16 +48,18 @@ void main() {
     final String prompt = reg.promptSection();
     expect(prompt, isNot(contains('A 技能')));
     expect(prompt, contains('B 技能'));
-    expect(prompt, contains('b 正文'));
+    // 默认只给索引，正文让执行者按需 skill.read，避免每次都塞一遍无关手册。
+    expect(prompt, isNot(contains('b 正文')));
+    expect(prompt, contains('skill.read'));
   });
 
-  test('超长正文按预算截断，并指向 SKILL.md 让 Agent 自己读', () async {
+  test('需要内联正文时按预算截断，并指向 skill.read', () async {
     final String long = List<String>.generate(400, (int i) => '步骤 $i：做点什么').join('\n');
     await reg.save(name: '长技能', description: '很长', content: long);
-    final String prompt = reg.promptSection(perSkillChars: 200);
+    final String prompt = reg.promptSection(inlineBody: true);
     expect(prompt, contains('长技能'));
     expect(prompt, contains('已截断'));
-    expect(prompt.contains('.forgeai/skills'), isTrue);
+    expect(prompt, contains('skill.read'));
     expect(prompt.length, lessThan(long.length));
   });
 
@@ -76,9 +78,8 @@ void main() {
     await reg.save(name: '发布流程', description: '打 tag 前要跑测试', content: '1. dart test\n2. git tag');
     final WorkspaceContext ctx = WorkspaceContext(root: tmp.path);
     final String task = ctx.forTask('准备发布');
-    expect(task, contains('可用技能'));
+    expect(task, contains('项目技能'));
     expect(task, contains('发布流程'));
-    expect(task, contains('dart test'));
 
     final String plan = ctx.forPlan('准备发布');
     expect(plan, contains('发布流程'));

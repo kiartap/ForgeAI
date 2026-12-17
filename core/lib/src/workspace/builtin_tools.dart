@@ -67,7 +67,9 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'fs.read',
-    description: '读取项目内文本文件的内容。',
+    description: '读取项目内文本文件的完整内容，返回 content 与 bytes。'
+        '看文本一律用这个，不要用 terminal.run 拼 cat/head/tail。'
+        '不确定文件在哪先 fs.list 或 fs.search。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
@@ -91,7 +93,8 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'fs.search',
-    description: '在项目内搜索包含指定文本的文件行，返回 path:line 列表。',
+    description: '按文本内容在项目里搜，返回 path:line 与命中行，用来定位文件与符号。'
+        '找文件内容用这个，不要用 terminal.run 跑 grep/rg。只找文件名用 fs.list。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
@@ -184,7 +187,8 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'fs.delete',
-    description: '删除项目内的文件（需用户确认）。',
+    description: '删除项目内单个文件（需用户确认），path 必填。'
+        '删除目录或不存在的文件会失败；只想清空内容用 fs.write 写空。',
     inputSchema: <String, dynamic>{
       'type': 'object',
       'properties': <String, dynamic>{
@@ -204,7 +208,9 @@ void registerBuiltinTools(
 
   registry.registerLocal(
     name: 'terminal.run',
-    description: '执行一条 shell 命令，返回 stdout/stderr 与退出码。适合构建、测试、运行脚本、装工具。'
+    description: '执行一条 shell 命令，返回 stdout/stderr 与退出码。构建、跑测试、装工具、跑脚本都走这里。'
+        '非 0 退出码就是失败，读 stderr 再决定下一步，不要原样重试。'
+        '读写搜文件优先用 fs.* 工具，别拼 cat/sed/grep。'
         '默认在项目根执行；working_directory 可传项目内相对路径，也可传绝对路径（如 /tmp、数据目录）。'
         '环境缺命令时结果里会带 hint（替代做法与安装命令），按 hint 换法子，别反复重试同一条命令。',
     inputSchema: <String, dynamic>{
