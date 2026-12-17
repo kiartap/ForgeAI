@@ -12,8 +12,9 @@ class Composer extends StatefulWidget {
   final AppState state;
   final TextEditingController controller;
   final VoidCallback onSubmit;
-  final ValueChanged<bool> onTogglePlan;
+  final ValueChanged<String> onPlanMode;
   final bool planMode;
+  final bool autoApply;
   final bool hero;
   final VoidCallback? onOpenFiles;
   final VoidCallback? onOpenModels;
@@ -23,8 +24,9 @@ class Composer extends StatefulWidget {
     required this.state,
     required this.controller,
     required this.onSubmit,
-    required this.onTogglePlan,
+    required this.onPlanMode,
     required this.planMode,
+    this.autoApply = false,
     this.hero = false,
     this.onOpenFiles,
     this.onOpenModels,
@@ -120,11 +122,10 @@ class _ComposerState extends State<Composer> {
                             onTap: widget.onOpenFiles ?? () {},
                           ),
                           const SizedBox(width: 8),
-                          _ChipButton(
-                            icon: Icons.format_list_bulleted_rounded,
-                            label: '计划',
-                            active: widget.planMode,
-                            onTap: () => widget.onTogglePlan(!widget.planMode),
+                          _PlanModeChip(
+                            planMode: widget.planMode,
+                            autoApply: widget.autoApply,
+                            onPick: widget.onPlanMode,
                           ),
                           const Spacer(),
                           Flexible(
@@ -496,53 +497,110 @@ class _RoundIconButton extends StatelessWidget {
   }
 }
 
-class _ChipButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
+/// 执行方式芯片：直接执行 / 计划后确认 / 计划后自动应用（Claude Code / Codex 风格弹层）。
+class _PlanModeChip extends StatelessWidget {
+  final bool planMode;
+  final bool autoApply;
+  final ValueChanged<String> onPick;
 
-  const _ChipButton({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.onTap,
+  const _PlanModeChip({
+    required this.planMode,
+    required this.autoApply,
+    required this.onPick,
   });
+
+  String get _mode => !planMode ? 'off' : (autoApply ? 'auto' : 'plan');
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: active ? AppColors.bgActive : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        hoverColor: AppColors.bgHover,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(icon, size: 14, color: AppColors.ink2),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.ink2,
-                  ),
-                ),
+    final String label = _mode == 'auto' ? '计划 · 自动' : '计划';
+    final bool on = _mode != 'off';
+    return PopupMenuButton<String>(
+      tooltip: '执行方式',
+      offset: const Offset(0, -6),
+      color: AppColors.bg,
+      elevation: 16,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppColors.line, width: 0.5),
+      ),
+      padding: EdgeInsets.zero,
+      onSelected: onPick,
+      itemBuilder: (BuildContext ctx) => <PopupMenuEntry<String>>[
+        _planEntry('off', '直接执行', '边想边改，改完立即落盘（默认）'),
+        _planEntry('plan', '计划后确认', '只算出 diff，你点「应用」才写盘'),
+        _planEntry('auto', '计划后自动应用', '算出 diff 直接写盘，可一键撤销'),
+      ],
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: on
+              ? (_mode == 'auto' ? AppColors.ink : AppColors.bgActive)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(Icons.format_list_bulleted_rounded,
+                size: 14,
+                color: _mode == 'auto' ? AppColors.bg : AppColors.ink2),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: _mode == 'auto' ? AppColors.bg : AppColors.ink2,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400,
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.keyboard_arrow_down_rounded,
+                size: 14,
+                color: _mode == 'auto'
+                    ? AppColors.bg.withValues(alpha: 0.7)
+                    : AppColors.ink4),
+          ],
         ),
       ),
     );
   }
+
+  PopupMenuEntry<String> _planEntry(String id, String title, String desc) {
+    final bool sel = id == _mode;
+    return PopupMenuItem<String>(
+      value: id,
+      height: 52,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 2, right: 8),
+            child: Icon(Icons.check_rounded,
+                size: 15,
+                color: sel ? AppColors.ink : Colors.transparent),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(title,
+                    style: const TextStyle(fontSize: 12.5, color: AppColors.ink)),
+                const SizedBox(height: 1),
+                Text(desc,
+                    style:
+                        const TextStyle(fontSize: 11, color: AppColors.ink4)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
+
 
 class _SendButton extends StatelessWidget {
   final bool busy;

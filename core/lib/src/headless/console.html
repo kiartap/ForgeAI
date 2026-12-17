@@ -338,6 +338,19 @@
   .settings-about-row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 2px; border-bottom: .5px solid var(--border-l3); font-size: 12.5px; color: var(--label-secondary); }
   .settings-about-row b { color: var(--label-primary); font-weight: 500; }
 
+  /* Composer 计划模式菜单（Claude Code / Codex 风格三档） */
+  .plan-menu-wrap { position: relative; display: flex; align-items: center; }
+  .plan-pop { position: absolute; left: 0; bottom: 38px; width: 286px; padding: 8px; background: rgba(255,255,255,.97); backdrop-filter: blur(18px);
+    border: .5px solid var(--border-l2); border-radius: 16px; box-shadow: 0 18px 50px rgba(0,0,0,.16); z-index: 60; animation: popUp .2s cubic-bezier(.22,1,.36,1); }
+  .plan-pop[hidden] { display: none; }
+  .plan-opt { display: flex; gap: 9px; align-items: flex-start; width: 100%; padding: 8px 9px; border: 0; border-radius: 10px; background: transparent; text-align: left; cursor: pointer; }
+  .plan-opt:hover { background: var(--hover); }
+  .plan-opt .tick { flex: none; width: 15px; height: 15px; margin-top: 1px; color: transparent; }
+  .plan-opt.on .tick { color: var(--label-primary); }
+  .plan-opt .t { font-size: 13px; color: var(--label-primary); line-height: 1.35; }
+  .plan-opt .d { font-size: 11.5px; color: var(--label-caption); line-height: 1.45; margin-top: 1px; }
+  .mode-chip.on.auto { background: #151618; border-color: #151618; color: #fff; }
+  .mode-chip.on.auto span:last-child { color: #fff; }
   /* Composer model / effort popover (Codex-style) */
   .model-menu-wrap { position: relative; display: flex; align-items: center; }
   .model-chip-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 10px; border: .5px solid transparent;
@@ -566,6 +579,7 @@ const state = {
   job: null,
   activeJobId: null,
   planMode: localStorage.getItem('forgeai_plan') === '1',
+  autoApply: localStorage.getItem('forgeai_auto_apply') === '1',
   panel: null,
   panelTab: 'files',
   status: null,
@@ -1157,6 +1171,7 @@ async function submitRequirement() {
     const { r, j } = await post('/api/requirement', {
       requirement: text,
       plan_mode: state.planMode,
+      auto_apply: state.planMode && state.autoApply,
       session_id: state.activeSessionId || undefined
     });
     if (r.status === 202 && j.job_id) {
@@ -1255,6 +1270,46 @@ function scheduleLiveRender() {
     if (!next) return;
     live.replaceWith(next);
     if (nearBottom && c) c.scrollTop = c.scrollHeight;
+  });
+}
+const PLAN_MODES = [
+  { id: 'off', t: '直接执行', d: '边想边改，改完立即落盘（默认）' },
+  { id: 'plan', t: '计划后确认', d: '只算出 diff，你点「应用」才写盘' },
+  { id: 'auto', t: '计划后自动应用', d: '算出 diff 直接写盘，可一键撤销' }
+];
+function planModeId() {
+  if (!state.planMode) return 'off';
+  return state.autoApply ? 'auto' : 'plan';
+}
+function syncPlanChip() {
+  const chip = $('planChip'), label = $('planChipLabel');
+  if (!chip) return;
+  const id = planModeId();
+  chip.classList.toggle('on', id !== 'off');
+  chip.classList.toggle('auto', id === 'auto');
+  if (label) label.textContent = id === 'auto' ? '计划 · 自动' : '计划';
+  chip.title = id === 'off' ? '执行方式：直接执行（点击切换）' : (id === 'auto' ? '计划后自动应用（点击切换）' : '计划后确认（点击切换）');
+}
+function renderPlanPopover() {
+  const pop = $('planPop');
+  if (!pop) return;
+  const cur = planModeId();
+  pop.innerHTML = PLAN_MODES.map((m) =>
+    '<button class="plan-opt ' + (m.id === cur ? 'on' : '') + '" data-plan="' + m.id + '">' +
+      '<span class="tick">' + icon('check', 14) + '</span>' +
+      '<span><span class="t">' + esc(m.t) + '</span><div class="d">' + esc(m.d) + '</div></span>' +
+    '</button>').join('');
+  pop.querySelectorAll('[data-plan]').forEach((b) => {
+    b.onclick = () => {
+      const id = b.dataset.plan;
+      state.planMode = id !== 'off';
+      state.autoApply = id === 'auto';
+      localStorage.setItem('forgeai_plan', state.planMode ? '1' : '0');
+      localStorage.setItem('forgeai_auto_apply', state.autoApply ? '1' : '0');
+      pop.hidden = true;
+      syncPlanChip();
+      toast(id === 'off' ? '直接执行' : id === 'auto' ? '计划后自动应用' : '计划后确认');
+    };
   });
 }
 function startPollJob() {
@@ -1926,7 +1981,8 @@ function buildComposer() {
       '<div class="composer-row">' +
         '<div class="composer-left">' +
           '<button class="add-btn" id="addFileBtn" title="打开文件">' + icon('plus', 16) + '</button>' +
-          '<button class="mode-chip" id="planChip" title="计划模式">' + icon('list', 14) + '<span>计划</span></button>' +
+          '<div class="plan-menu-wrap"><button class="mode-chip" id="planChip" title="执行方式：直接执行 / 计划后确认 / 计划后自动应用">' + icon('list', 14) + '<span id="planChipLabel">计划</span></button>' +
+            '<div class="plan-pop" id="planPop" hidden></div></div>' +
         '</div>' +
         '<div class="composer-right">' +
           '<div class="model-menu-wrap">' +
@@ -1949,13 +2005,16 @@ function buildComposer() {
   });
   $('sendBtn').onclick = () => state.activeJobId ? cancelJob() : submitRequirement();
   $('addFileBtn').onclick = () => { if (state.panel === 'files') closePanel(); else openPanel('files', 'files'); };
-  $('planChip').onclick = () => {
-    state.planMode = !state.planMode;
-    localStorage.setItem('forgeai_plan', state.planMode ? '1' : '0');
-    $('planChip').classList.toggle('on', state.planMode);
-    toast(state.planMode ? '已开启计划模式' : '已关闭计划模式');
+  const planPop = $('planPop');
+  $('planChip').onclick = (e) => {
+    e.stopPropagation();
+    planPop.hidden = !planPop.hidden;
+    if (!planPop.hidden) renderPlanPopover();
   };
-  $('planChip').classList.toggle('on', state.planMode);
+  document.addEventListener('click', (e) => {
+    if (!planPop.hidden && !planPop.contains(e.target) && e.target !== $('planChip')) planPop.hidden = true;
+  });
+  syncPlanChip();
   const modelBtn = $('modelChip'), modelPop = $('modelPop');
   if (modelBtn && modelPop) {
     modelBtn.onclick = (e) => {

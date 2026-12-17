@@ -1521,6 +1521,7 @@ class WebServer {
     final String clientHistory =
         (data['history_context'] as String?)?.trim() ?? '';
     final bool planMode = (data['plan_mode'] as bool?) ?? false;
+    final bool autoApply = (data['auto_apply'] as bool?) ?? false;
     final bool sync = (data['sync'] as bool?) ?? false;
     final String? requestedSession = (data['session_id'] as String?)?.trim();
     if (requirement.isEmpty) {
@@ -1570,6 +1571,7 @@ class WebServer {
       historyContext: clientHistory,
       historyMessages: historyMessages,
       planMode: planMode,
+      autoApply: autoApply,
       startedAt: now,
       sessionId: sessionId,
     );
@@ -1721,6 +1723,25 @@ class WebServer {
     } finally {
       if (planWs != null) {
         job.pendingEdits = planWs.endPlan();
+        // 自动确认模式：计划跑完直接把 diff 落盘，仍记 appliedPaths 供「撤销本次」。
+        if (job.autoApply && job.pendingEdits.isNotEmpty) {
+          final List<Map<String, dynamic>> applied = <Map<String, dynamic>>[];
+          for (final Map<String, dynamic> e in job.pendingEdits) {
+            final String path = (e['path'] ?? '').toString();
+            if (path.isEmpty) continue;
+            try {
+              await planWs.writeFile(path, (e['content'] ?? '').toString(),
+                  reason: 'plan-auto-apply', confirmed: true);
+              applied.add(<String, dynamic>{'path': path, 'created': e['created'] == true});
+            } catch (err) {
+              logger.warn('plan', '自动应用失败 $path: $err');
+            }
+          }
+          job.appliedPaths = applied;
+          job.applied = applied.isNotEmpty;
+          job.pendingEdits = <Map<String, dynamic>>[];
+          logger.info('plan', '自动应用 ${applied.length} 个文件');
+        }
       }
       // 总线是异步广播：最后几条活动（用量、收尾消息）可能还在派发队列里，
       // 先让它们落地再退订，否则"跑完刷新看不到最后一条"。
@@ -2179,6 +2200,9 @@ class _RequirementJob {
   /// 计划模式下挂起的改动（等你点「应用」才落盘）。
   List<Map<String, dynamic>> pendingEdits = <Map<String, dynamic>>[];
 
+  /// 计划模式下是否自动应用（不再逐个确认）。
+  bool autoApply = false;
+
   /// 已应用的改动路径，用于「撤销本次」。
   List<Map<String, dynamic>> appliedPaths = <Map<String, dynamic>>[];
   bool applied = false;
@@ -2194,6 +2218,7 @@ class _RequirementJob {
     required this.id,
     required this.requirement,
     required this.planMode,
+    this.autoApply = false,
     required this.startedAt,
     this.historyContext = '',
     this.historyMessages = const <ChatMessage>[],
@@ -2229,6 +2254,7 @@ class _RequirementJob {
           }),
         ),
         'plan_mode': planMode,
+        'auto_apply': autoApply,
         'pending_edits': pendingEdits
             .map((Map<String, dynamic> e) => <String, dynamic>{
                   'path': e['path'],

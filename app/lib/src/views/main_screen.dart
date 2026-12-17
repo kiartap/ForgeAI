@@ -34,6 +34,7 @@ class _MainScreenState extends State<MainScreen> {
   bool _showRight = false;
   bool _collapsed = false;
   bool _planMode = false;
+  bool _autoApply = false;
   bool _startupUpdateChecked = false;
   String _dockTab = 'files';
   String? _pendingOpenFile;
@@ -251,7 +252,7 @@ class _MainScreenState extends State<MainScreen> {
     final String text = _requirement.text.trim();
     if (text.isEmpty || _s.busy) return;
     _requirement.clear();
-    _s.submitRequirement(text, planMode: _planMode);
+    _s.submitRequirement(text, planMode: _planMode, autoApply: _autoApply);
   }
 
   void _openDock(String tab) {
@@ -348,9 +349,13 @@ class _MainScreenState extends State<MainScreen> {
             controller: _requirement,
             onSubmit: _submit,
             planMode: _planMode,
-            onTogglePlan: (bool v) {
-              setState(() => _planMode = v);
-              if (v) {
+            autoApply: _autoApply,
+            onPlanMode: (String m) {
+              setState(() {
+                _planMode = m != 'off';
+                _autoApply = m == 'auto';
+              });
+              if (m != 'off') {
                 _dockTab = 'plan';
                 _showRight = true;
                 setState(() {});
@@ -502,10 +507,14 @@ class _MainScreenState extends State<MainScreen> {
                 controller: _requirement,
                 onSubmit: _submit,
                 planMode: _planMode,
+                autoApply: _autoApply,
                 hero: true,
-                onTogglePlan: (bool v) {
-                  setState(() => _planMode = v);
-                  if (v) _openDock('plan');
+                onPlanMode: (String m) {
+                  setState(() {
+                    _planMode = m != 'off';
+                    _autoApply = m == 'auto';
+                  });
+                  if (m != 'off') _openDock('plan');
                 },
                 onOpenFiles: () => _openDock('files'),
                 onOpenModels: () => _openSettings(tab: 'models'),

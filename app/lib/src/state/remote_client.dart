@@ -206,10 +206,12 @@ class RemoteClient {
 
   Future<Map<String, dynamic>> submitRequirement(String requirement,
           {bool planMode = false,
+          bool autoApply = false,
           List<Map<String, String>> history = const <Map<String, String>>[]}) =>
       postJson('/api/requirement', <String, dynamic>{
         'requirement': requirement,
         'plan_mode': planMode,
+        'auto_apply': planMode && autoApply,
         if (history.isNotEmpty) 'history': history,
       });
 

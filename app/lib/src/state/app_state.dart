@@ -639,7 +639,7 @@ class AppState extends ChangeNotifier {
 
   /// 提交需求：后台执行，不阻塞 UI；期间可取消。
   Future<void> submitRequirement(String requirement,
-      {bool planMode = false}) async {
+      {bool planMode = false, bool autoApply = false}) async {
     final String text = requirement.trim();
     if (text.isEmpty || busy) return;
     // 主控 AI 拿到本会话中用户发过的全部内容（含助手回复），
@@ -647,7 +647,8 @@ class AppState extends ChangeNotifier {
     final List<ChatMessage> history = _conversationMessages();
     taskActivities.clear();
     if (isRemote) {
-      await _submitRemote(text, planMode: planMode, history: history);
+      await _submitRemote(text,
+          planMode: planMode, autoApply: autoApply, history: history);
       return;
     }
     turns.add(ChatTurn(role: 'user', text: text));
@@ -1305,6 +1306,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _submitRemote(String text,
       {bool planMode = false,
+      bool autoApply = false,
       List<ChatMessage> history = const <ChatMessage>[]}) async {
     turns.add(ChatTurn(role: 'user', text: text));
     busy = true;
@@ -1319,6 +1321,7 @@ class AppState extends ChangeNotifier {
       final Map<String, dynamic> r = await _remote!.submitRequirement(
         text,
         planMode: planMode,
+        autoApply: autoApply,
         history: history
             .map((ChatMessage m) =>
                 <String, String>{'role': m.role, 'content': m.content})
