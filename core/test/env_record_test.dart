@@ -116,4 +116,43 @@ void main() {
     expect((installed.first as Map<String, dynamic>)['name'], 'jq');
     expect(out['bin_dir'], '${tmp.path}/bin');
   });
+
+  group('装不动时的兜底', () {
+    test('没有 root 的报错能被识别成静态二进制场景', () {
+      final Map<String, String> d =
+          Toolchain.diagnoseInstall('sudo: not found', 127);
+      expect(d['reason'], contains('root'));
+      expect(d['next'], contains('静态二进制'));
+    });
+
+    test('源里没这个包 / 网络不通 / 磁盘满分别给出不同下一步', () {
+      expect(
+          Toolchain.diagnoseInstall(
+                  'E: Unable to locate package ffmpeg', 100)['reason'],
+          contains('源里没有'));
+      expect(
+          Toolchain.diagnoseInstall(
+                  'Temporary failure resolving archive.ubuntu.com', 100)['reason'],
+          contains('网络'));
+      expect(
+          Toolchain.diagnoseInstall('No space left on device', 1)['reason'],
+          contains('磁盘'));
+    });
+
+    test('ffmpeg 有静态构建方案，命令里带 bin 目录和 URL', () {
+      final Directory tmp2 =
+          Directory.systemTemp.createTempSync('forgeai_bin_');
+      Toolchain.configure(dataDir: tmp2.path);
+      final Map<String, dynamic>? plan = Toolchain.staticPlan('ffmpeg');
+      expect(plan, isNotNull);
+      expect('${plan!['command']}', contains(tmp2.path));
+      expect('${plan['command']}', contains('FFmpeg-Builds'));
+      expect('${plan['command']}', contains('chmod +x ffmpeg'));
+      expect('${plan['fallback_command']}', contains('johnvansickle.com'),
+          reason: '主源拉不动要能换备选源');
+      expect('${plan['command']}', isNot(contains('johnvansickle')));
+      expect(Toolchain.staticPlan('git'), isNull, reason: '没登记静态方案的类型不该编一个');
+      tmp2.deleteSync(recursive: true);
+    });
+  });
 }

@@ -443,6 +443,9 @@ void registerSelfConfigTools(
 const String selfConfigGuide = '''
 自我扩展（遇到能力缺口时先想这里，不要直接说做不到）：
 - 缺命令：env.list 看有什么（顺带看 installed：这台机器以前补过什么）→ env.install 装（如 unzip / python3 / jq）→ 装不上就按返回的替代方案换命令，别反复重试同一条。
+- 包管理器装不动时（没有 root/sudo、源里没这个包、太大超时）：env.install 会回 static_plans，
+  照着 command 在 terminal.run 里执行即可（不需要 root），装完 env.record 登记；
+  不要反复重试同一条 apt 命令。
 - 自己加环境一律装进 bin_dir（env.list 返回的 <数据目录>/bin），不要往 /usr/local 或别处塞：
   下载静态二进制 → 解压到 bin_dir → chmod +x → 立刻可用（PATH 每次执行现拼，不用重启）。
   装完（env.install 之外的手动安装）必须调 env.record 登记名字和来源，这是这台机器唯一的环境账本；

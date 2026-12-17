@@ -189,6 +189,102 @@ class Toolchain {
     ),
   ];
 
+  /// 包管理器装不动的常见大件：给一条「下载静态二进制 → 放进 bin」的可执行路径。
+  ///
+  /// 为什么需要：很多运行环境没有 root、没有 sudo，或者 apt 源被裁掉，
+  /// ffmpeg 这种依赖上百 MB 的包基本装不上。走静态构建既不需要 root，也不用装依赖。
+  static const Map<String, Map<String, String>> staticBuilds =
+      <String, Map<String, String>>{
+    'ffmpeg': <String, String>{
+      // 主源用 BtbN 的 GitHub 构建（实测 20MB/s，本机 12 秒下完 64MB）；
+      // johnvansickle 官方静态包作备选（国内常常只有十几 KB/s，会等到超时）。
+      'url':
+          'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz',
+      'fallback_url':
+          'https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz',
+      'note': '静态构建（GPL，含 ffmpeg/ffprobe）；主源拉不动就换 fallback_url',
+      'command':
+          'cd "{bin}" && curl -fL --retry 2 -o ff.tar.xz "{url}" && tar -xf ff.tar.xz '
+              '&& cp ffmpeg-*/bin/ffmpeg ffmpeg-*/bin/ffprobe . 2>/dev/null '
+              '|| cp ffmpeg-*-static/ffmpeg ffmpeg-*-static/ffprobe . ; '
+              'rm -rf ff.tar.xz ffmpeg-master-latest-linux64-gpl ffmpeg-*-static ; '
+              'chmod +x ffmpeg ffprobe',
+      'fallback_command':
+          'cd "{bin}" && curl -fL -o ff.tar.xz "{fallback_url}" && tar -xf ff.tar.xz '
+              '&& cp ffmpeg-*-static/ffmpeg ffmpeg-*-static/ffprobe . '
+              '&& rm -rf ff.tar.xz ffmpeg-*-static && chmod +x ffmpeg ffprobe',
+    },
+  };
+
+  /// 把静态构建方案渲染成可直接执行的命令（bin 目录为空时用占位符）。
+  static Map<String, dynamic>? staticPlan(String name) {
+    final Map<String, String>? spec = staticBuilds[name];
+    if (spec == null) return null;
+    final String bin = active.binDir.isEmpty ? '<数据目录>/bin' : active.binDir;
+    String fill(String raw) => raw
+        .replaceAll('{bin}', bin)
+        .replaceAll('{url}', spec['url']!)
+        .replaceAll('{fallback_url}', spec['fallback_url'] ?? '');
+    return <String, dynamic>{
+      'name': name,
+      'url': spec['url'],
+      if (spec['fallback_url'] != null) 'fallback_url': spec['fallback_url'],
+      'note': spec['note'],
+      'command': fill(spec['command']!),
+      if (spec['fallback_command'] != null)
+        'fallback_command': fill(spec['fallback_command']!),
+      'after': '跑通后必须 env.record 登记 $name，并核对它真的在 PATH 里（直接敲 $name -version）。',
+    };
+  }
+
+  /// 从包管理器输出里认出失败类型，给出具体下一步，而不是只说"需要 root 或网络"。
+  static Map<String, String> diagnoseInstall(String output, int exitCode) {
+    final String o = output.toLowerCase();
+    if (o.contains('unable to locate package') ||
+        o.contains('no package') ||
+        o.contains('has no installation candidate')) {
+      return <String, String>{
+        'reason': '源里没有这个包（apt 源被裁过，或缺 universe 仓库）',
+        'next': '别在 apt 上重试：改用静态二进制方案，或换等价命令。',
+      };
+    }
+    if (o.contains('sudo: not found') ||
+        o.contains('sudo: command not found') ||
+        o.contains('permission denied') ||
+        o.contains('are you root') ||
+        o.contains('must be run as root')) {
+      return <String, String>{
+        'reason': '没有 root，也没有可用的 sudo（容器里很常见）',
+        'next': '不要再用包管理器：下载静态二进制放进 bin 目录（无需 root），'
+            'chmod +x 后直接用，最后 env.record 登记。',
+      };
+    }
+    if (o.contains('temporary failure resolving') ||
+        o.contains('could not resolve') ||
+        o.contains('connection timed out') ||
+        o.contains('failed to fetch') ||
+        o.contains('network is unreachable')) {
+      return <String, String>{
+        'reason': '网络不通（DNS 或代理挡住了 apt 源）',
+        'next': '先确认能不能访问外网；装不了就走静态二进制，'
+            '但同样需要网络——两个都不行时改用系统已有的等价命令。',
+      };
+    }
+    if (o.contains('no space left')) {
+      return <String, String>{
+        'reason': '磁盘满了',
+        'next': '先清理（缓存、旧构建产物）再装；大件优先考虑不用装的做法。',
+      };
+    }
+    if (exitCode == 0) {
+      return <String, String>{'reason': '成功', 'next': '直接干活'};
+    }
+    return <String, String>{
+      'reason': '包管理器返回 $exitCode，原因不明',
+      'next': '看 output 里的最后几行真实报错；仍装不上就换静态二进制或等价命令。',
+    };
+  }
+
   /// 拼进子进程的 PATH：额外目录 → 数据目录 bin → 系统 PATH。
   String get pathValue {
     final List<String> parts = <String>[];
@@ -296,8 +392,14 @@ class Toolchain {
     if (spec != null) {
       sb.write('环境缺少 `${spec.name}`（${spec.purpose}）。');
       if (spec.alternative.isNotEmpty) sb.write('可替代：${spec.alternative}。');
-      sb.write('安装：${_installHint(spec.package)}；'
-          '或把静态二进制放进 ${binDir.isEmpty ? '<数据目录>/bin' : binDir} 后重试。');
+      final Map<String, dynamic>? plan = staticPlan(spec.name);
+      if (plan != null) {
+        sb.write('装法：没有 root 时直接用静态构建 —— '
+            '`${plan['command']}`；装完把 ${spec.name} 加进 PATH 再重试。');
+      } else {
+        sb.write('安装：${_installHint(spec.package)}；'
+            '或把静态二进制放进 ${binDir.isEmpty ? '<数据目录>/bin' : binDir} 后重试。');
+      }
     } else {
       sb.write('环境里没有 `$base` 这条命令。先换等价命令，'
           '或把二进制放进 ${binDir.isEmpty ? '<数据目录>/bin' : binDir}；'
@@ -347,6 +449,27 @@ class Toolchain {
       return <String, dynamic>{'ok': false, 'message': '没有要安装的包'};
     }
     final bool root = await _isRoot();
+    // 没有 root 也没有免密 sudo 时，apt 一定装不了：直接给静态二进制方案，
+    // 不要先跑一次注定失败的 sudo（那会让人以为"安装坏了"）。
+    if (pm == 'apt-get' && !root && !await _sudoAvailable()) {
+      final Map<String, dynamic>? plan = staticPlan(packages.first);
+      final List<Map<String, dynamic>> plans = <Map<String, dynamic>>[
+        for (final String n in packages)
+          if (staticPlan(n) != null) staticPlan(n)!,
+      ];
+      return <String, dynamic>{
+        'ok': false,
+        'needs_root': true,
+        'message': '这台机器没有 root，也没有可用的 sudo，包管理器装不了。'
+            '改走静态二进制：下载后放进 bin 目录即可，不需要 root。',
+        'packages': pkgs,
+        if (plan != null) 'static_install': plan,
+        if (plans.isNotEmpty) 'static_plans': plans,
+        if (plan == null)
+          'next': '先找这个命令的官方静态构建（通常叫 *-linux-amd64 或 *-static），'
+              '解压进 bin 目录，chmod +x，再用 env.record 登记。',
+      };
+    }
     final List<String> cmd;
     switch (pm) {
       case 'apk':
@@ -377,28 +500,62 @@ class Toolchain {
           ).timeout(const Duration(minutes: 2));
         } catch (_) {}
       }
+      // ffmpeg 这类大件要下上百 MB 依赖，3 分钟根本不够，给 8 分钟。
       final ProcessResult r = await Process.run(
         cmd.first,
         cmd.skip(1).toList(),
         environment: <String, String>{'DEBIAN_FRONTEND': 'noninteractive'},
         includeParentEnvironment: true,
-      ).timeout(const Duration(minutes: 3));
+      ).timeout(const Duration(minutes: 8));
       final String out = '${r.stdout}\n${r.stderr}'.trim();
+      final Map<String, String> diag = diagnoseInstall(out, r.exitCode);
+      final List<Map<String, dynamic>> plans = <Map<String, dynamic>>[
+        for (final String n in packages)
+          if (r.exitCode != 0 && staticPlan(n) != null) staticPlan(n)!,
+      ];
       return <String, dynamic>{
         'ok': r.exitCode == 0,
         'exit_code': r.exitCode,
         'command': cmd.join(' '),
         'output': out.length > 4000 ? out.substring(out.length - 4000) : out,
+        'reason': diag['reason'],
+        'next': diag['next'],
+        if (plans.isNotEmpty) 'static_plans': plans,
         'message': r.exitCode == 0
             ? '已安装 ${pkgs.join(', ')}'
-            : '安装失败（exit ${r.exitCode}），可能需要 root 或网络',
+            : '安装失败（exit ${r.exitCode}）：${diag['reason']}',
       };
     } catch (e) {
+      final String msg = e.toString();
+      final bool timedOut = msg.contains('TimeoutException');
+      final List<Map<String, dynamic>> plans = <Map<String, dynamic>>[
+        for (final String n in packages)
+          if (staticPlan(n) != null) staticPlan(n)!,
+      ];
       return <String, dynamic>{
         'ok': false,
-        'message': '安装失败：$e',
+        'message': timedOut
+            ? '安装超时（8 分钟）：包太大或网络慢，apt 走不通，改走静态二进制。'
+            : '安装失败：$msg',
         'command': cmd.join(' '),
+        if (plans.isNotEmpty) 'static_plans': plans,
+        'next': '不要原样重试同一条命令：换静态二进制方案，或改用系统已有的等价命令。',
       };
+    }
+  }
+
+  /// 有 sudo 且免密可用（`sudo -n true` 成功）。容器里常常两者都没有。
+  Future<bool> _sudoAvailable() async {
+    if (Platform.isWindows) return false;
+    try {
+      final ProcessResult r = await Process.run(
+        'sudo',
+        <String>['-n', 'true'],
+        includeParentEnvironment: true,
+      ).timeout(const Duration(seconds: 8));
+      return r.exitCode == 0;
+    } catch (_) {
+      return false;
     }
   }
 

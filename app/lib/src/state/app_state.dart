@@ -489,6 +489,9 @@ class AppState extends ChangeNotifier {
 
   String get envPackageManager => Toolchain.active.packageManager;
 
+  /// 这个命令有没有「不用 root 的静态二进制」装法。
+  Map<String, dynamic>? envStaticPlan(String name) => Toolchain.staticPlan(name);
+
   /// 注册全部角色子 Agent：全部绑定 default 模型并注入内置工具；
   /// code/review 额外绑定 CodeTool（文本文件块落盘，自动快照）。
   void _registerAgents() {

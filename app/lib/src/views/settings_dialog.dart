@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:forgeai_core/forgeai_core.dart' as core;
 import 'package:forgeai_core/forgeai_core.dart'
@@ -535,6 +536,33 @@ class _SettingsDialogState extends State<SettingsDialog>
                                   style: const TextStyle(
                                       fontSize: 11.5,
                                       color: AppColors.ink4)),
+                            if (!t.ok && s.envStaticPlan(t.name) != null)
+                              GestureDetector(
+                                onTap: () async {
+                                  final Map<String, dynamic>? p =
+                                      s.envStaticPlan(t.name);
+                                  if (p == null) return;
+                                  await Clipboard.setData(ClipboardData(
+                                      text:
+                                          '把 ${t.name} 用静态二进制装进 bin 目录，'
+                                          '不要用包管理器，装完 env.record 登记：\n'
+                                          '${p['command']}'));
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context)
+                                        .showSnackBar(const SnackBar(
+                                      content: Text('安装命令已复制，粘到对话里发出去即可'),
+                                      duration: Duration(seconds: 2),
+                                    ));
+                                  }
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Text('不用 root：复制静态安装命令',
+                                      style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: Color(0xFF2F6FEB))),
+                                ),
+                              ),
                           ],
                         ),
                       ),

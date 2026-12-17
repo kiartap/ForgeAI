@@ -36,6 +36,7 @@
 | 插件 | 设置 → 插件 | `plugins_panel.dart` | 一致 |
 | 环境自检 / 自装工具（`env.list` / `env.install`） | 同 core 工具 | 同 core 工具 | 一致 |
 | 环境记录（Agent 补过什么、是否还在 bin、可移除） | 设置 → 环境（`env.json`，`/api/toolchain`） | 设置 → 环境（读同一份 `env.json`） | 一致 |
+| 装不上时给原因 + 静态二进制方案 | 失败弹窗：原因/下一步/命令 + 「让 Agent 执行这条」 | 缺命令行「不用 root：复制静态安装命令」 | 一致（网页可直接派活，桌面复制到对话） |
 | 自我扩展（`skill.save` / `mcp.add` / `self.status`） | 同 core 工具 | 同 core 工具 | 一致 |
 | 会话记录（换设备/刷新后还在） | `sessions.json` + 侧栏会话列表 | `turns.json` | 一致 |
 | 本次用量 token 显示 | `usage-line` | 状态栏 / 消息下方 | 一致 |

@@ -2314,7 +2314,8 @@ function renderEnvPanel(body) {
     const names = missing.map((t) => t.name);
     toast('开始安装 ' + names.length + ' 个命令…');
     const { r, j } = await post('/api/toolchain/install', { tools: names });
-    toast(r.ok && j.ok ? j.message : (j.message || '安装失败'));
+    if (j.ok) toast(j.message);
+    else showInstallFailure(j);
     await loadEnv(); renderSettings();
   };
   body.querySelectorAll('[data-forget]').forEach((b) => {
@@ -2331,8 +2332,50 @@ function renderEnvPanel(body) {
       const name = b.dataset.install;
       b.disabled = true; b.textContent = '安装中';
       const { j } = await post('/api/toolchain/install', { tools: [name] });
-      toast(j.ok ? ('已安装 ' + name) : (j.message || '安装失败'));
+      if (j.ok) toast('已安装 ' + name); else showInstallFailure(j);
       await loadEnv(); renderSettings();
+    };
+  });
+}
+// 安装失败别只弹一句 toast：把原因、下一步、以及可直接复制的静态安装命令摆出来。
+function showInstallFailure(j) {
+  const plans = j.static_plans || (j.static_install ? [j.static_install] : []);
+  const lines = [];
+  if (j.message) lines.push(j.message);
+  if (j.reason) lines.push('原因：' + j.reason);
+  if (j.next) lines.push('下一步：' + j.next);
+  const html = '<div class="modal-mask"><div class="modal" style="max-width:640px"><h3>安装失败</h3>' +
+    '<div class="tiny" style="line-height:1.9;white-space:pre-wrap;color:var(--label-secondary)">' +
+    esc(lines.join('\n')) + '</div>' +
+    plans.map((p) => '<div class="card" style="margin-top:10px">' +
+      '<div class="nm" style="font-size:12.5px">静态安装 ' + esc(p.name) + '（不需要 root）</div>' +
+      '<div class="tiny muted" style="margin:4px 0 6px">' + esc(p.note || '') + '</div>' +
+      '<pre class="mono" style="font-size:11.5px;white-space:pre-wrap;word-break:break-all;margin:0">' + esc(p.command) + '</pre>' +
+      '<div class="form-actions" style="margin-top:8px"><button class="btn xs primary" data-runcmd="' + esc(p.name) + '">让 Agent 执行这条</button>' +
+      '<button class="btn xs outline" id="copyCmd" style="margin-left:6px">复制命令</button></div></div>').join('') +
+    '<div class="modal-actions"><button class="btn outline" id="instClose">关闭</button></div></div></div>';
+  $('modalRoot').innerHTML = html;
+  $('instClose').onclick = () => { $('modalRoot').innerHTML = ''; };
+  $('modalRoot').querySelector('.modal-mask').onclick = (e) => {
+    if (e.target.classList.contains('modal-mask')) $('modalRoot').innerHTML = '';
+  };
+  if ($('copyCmd') && plans.length) {
+    $('copyCmd').onclick = async () => {
+      try { await navigator.clipboard.writeText(plans[0].command); toast('命令已复制'); }
+      catch (_) { toast('复制失败，请手动选中命令'); }
+    };
+  }
+  document.querySelectorAll('[data-runcmd]').forEach((b) => {
+    b.onclick = async () => {
+      const plan = plans.find((p) => p.name === b.dataset.runcmd);
+      if (!plan) return;
+      await post('/api/requirement', {
+        requirement: '按下面这条命令把 ' + plan.name + ' 装进 bin 目录，不要用包管理器。'
+          + '装完运行 ' + plan.name + ' -version 验证，再用 env.record 登记'
+          + '（source 写“静态二进制”，command 写这条命令）：\n' + plan.command,
+      });
+      $('modalRoot').innerHTML = '';
+      toast('已把安装任务交给 Agent');
     };
   });
 }
