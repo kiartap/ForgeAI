@@ -741,6 +741,14 @@ class SubAgent extends Agent {
               '上游任务留下的结论（背景参考；与当前任务或现场核实结果冲突时，以当前任务为准）：')
           ..writeln(inheritedSummary.trim());
       }
+      final Object? handoff = task.context['handoff'];
+      if (handoff is String && handoff.trim().isNotEmpty) {
+        sys
+          ..writeln()
+          ..writeln('前序任务的实际结果（可核对的事实：改过哪些文件、跑过什么命令、成败如何。'
+              '直接引用，不必重复验证；与现场实际情况冲突时以现场为准）：')
+          ..writeln(handoff.trim());
+      }
       if (contextSummary.trim().isNotEmpty) {
         sys
           ..writeln()
@@ -1049,6 +1057,9 @@ class SubAgent extends Agent {
       // 死循环保护见下方「同一调用连续失败」检测。
       String lastSig = '';
       int repeatCount = 0;
+      // 输出被长度上限截断时自动续写：同一轮里最多续 2 次，拼成完整答复。
+      int continues = 0;
+      final StringBuffer answerBuf = StringBuffer();
       for (int round = 0; _unlimitedRounds || round < maxToolRounds; round++) {
         await control?.checkpoint();
         // 单轮工具回路内也可能累积大量工具输出：超阈值时先压缩/裁剪再请求模型。
@@ -1152,13 +1163,34 @@ class SubAgent extends Agent {
           });
         }
         if (!response.hasTools) {
-          history.add(ChatMessage('assistant', response.text));
+          answerBuf.write(response.text);
+          if (response.truncated && continues < 2) {
+            continues += 1;
+            emitActivity(<String, dynamic>{
+              'kind': 'thinking',
+              'round': round + 1,
+              'text': '输出触发长度上限，自动续写第 $continues 次（已收 ${answerBuf.length} 字）',
+            });
+            history.add(ChatMessage('assistant', response.text));
+            history.add(ChatMessage(
+                'user',
+                '你上一条回复被输出长度上限截断了。请从中断处继续输出剩余内容：'
+                '不要重复已经写过的部分，不要重新开头，不要解释原因，直接接着写。'));
+            currentPrompt = '';
+            continue;
+          }
+          final String full = answerBuf.toString();
+          if (continues == 0) {
+            history.add(ChatMessage('assistant', response.text));
+          }
           return ToolLoopOutcome(
-            response.text,
+            full,
             <String, dynamic>{
               'tools_used': trace,
               'rounds': round,
               'usage': usage.toJson(),
+              'truncated': response.truncated,
+              'continued': continues,
             },
             history: history,
           );
@@ -1237,6 +1269,12 @@ class SubAgent extends Agent {
             history: history,
           );
         }
+        if (response.truncated) {
+          history.add(ChatMessage(
+              'user',
+              '注意：上一轮输出触达长度上限，工具参数可能被截断。'
+              '要写长文件请拆成多次小写入（先写骨架，再用 cat >> 追加）。'));
+        }
         // 下一轮让模型基于 tool 结果继续；prompt 置空避免重复原始需求。
         currentPrompt = '';
       }
@@ -1250,6 +1288,12 @@ class SubAgent extends Agent {
       // 主动取消：向上抛出，由 execute 处理为 cancelled。
       if (e.cancelled) rethrow;
       // 降级路径：模型/服务不支持 function calling，改用文本协议解析工具指令。
+      // 明确广播出来：这是能力降级（少了结构化参数校验），不是"模型突然变笨"。
+      emitActivity(<String, dynamic>{
+        'kind': 'thinking',
+        'text': '上游不支持工具调用（${Logger.redact(e.toString())}），'
+            '已降级为文本协议继续执行，能力受限',
+      });
       return _runTextProtocolLoop(
         taskId: taskId,
         configId: configId,

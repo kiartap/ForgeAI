@@ -99,6 +99,9 @@ class MasterAgent extends Agent {
 
   Future<Map<String, AgentResult>>? _runFuture;
 
+  /// 已完成任务的事实交接（按完成顺序，给后续子 Agent 直接引用）。
+  final List<String> _handoffs = <String>[];
+
   /// 注入工具注册中心；对已注册与未来的子 Agent 均生效。
   void attachToolRegistry(AgentToolRegistry registry) {
     toolRegistry = registry;
@@ -207,6 +210,77 @@ class MasterAgent extends Agent {
 
   static const int maxPlanTasks = 30;
 
+  /// 从被截断的计划 JSON 里抢救出「已经写完整」的任务对象。
+  ///
+  /// 纯字符串扫描 + 花括号配平：跳过字符串内的括号与转义，逐个对象尝试解析，
+  /// 解析成功的才收，残缺的那个直接丢弃。
+  static List<PlanItem> salvageTruncatedPlan(String raw) {
+    final int arrStart = raw.indexOf('[');
+    if (arrStart < 0) return <PlanItem>[];
+    final List<Map<String, dynamic>> objects = <Map<String, dynamic>>[];
+    int depth = 0;
+    int objStart = -1;
+    bool inString = false;
+    bool escaped = false;
+    for (int i = arrStart + 1; i < raw.length; i++) {
+      final String ch = raw[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == r'\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"') {
+        inString = true;
+        continue;
+      }
+      if (ch == '{') {
+        if (depth == 0) objStart = i;
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0 && objStart >= 0) {
+          try {
+            final Object? decoded = jsonDecode(raw.substring(objStart, i + 1));
+            if (decoded is Map) {
+              objects.add(Map<String, dynamic>.from(decoded));
+            }
+          } catch (_) {
+            // 这个对象本身有问题，跳过。
+          }
+          objStart = -1;
+        }
+      }
+    }
+    final List<PlanItem> out = <PlanItem>[];
+    for (final Map<String, dynamic> e in objects) {
+      final String title = (e['title'] ?? '').toString().trim();
+      final String desc = (e['description'] ?? '').toString().trim();
+      if (title.isEmpty || desc.isEmpty) continue;
+      final List<int> deps = <int>[];
+      final Object? rawDeps = e['depends_on'];
+      if (rawDeps is List) {
+        for (final Object? d in rawDeps) {
+          if (d is num) deps.add(d.toInt());
+        }
+      }
+      final String? agentId = e['agent_id']?.toString().trim();
+      out.add(PlanItem(
+        title: title,
+        description: desc,
+        role: (e['role'] ?? 'code').toString().trim(),
+        agentId: (agentId == null || agentId.isEmpty) ? null : agentId,
+        dependsOn: deps,
+      ));
+      if (out.length >= maxPlanTasks) break;
+    }
+    return out;
+  }
+
   /// 从模型输出中解析计划 JSON。容错：无法解析时退化为单个 code 任务。
   Plan parsePlan(String raw) {
     return validatePlanText(raw).plan;
@@ -274,6 +348,18 @@ class MasterAgent extends Agent {
       }
     } catch (_) {
       issues.add('计划 JSON 解析失败');
+    }
+
+    // 输出被长度上限截断时，JSON 会断在半截。此时不要整份丢掉退化成单个任务，
+    // 先把已经完整的任务对象抢救出来（这是"同一需求在这里变笨"的常见成因）。
+    if (parsed.isEmpty) {
+      final List<PlanItem> salvaged = salvageTruncatedPlan(raw);
+      if (salvaged.isNotEmpty) {
+        parsed = salvaged;
+        issues.removeWhere((String i) =>
+            i == '计划 JSON 解析失败' || i == '回复不是合法 JSON 计划');
+        issues.add('计划 JSON 不完整（疑似触及输出上限），已保留 ${salvaged.length} 个完整任务');
+      }
     }
 
     if (parsed.length > maxPlanTasks) {
@@ -669,9 +755,13 @@ class MasterAgent extends Agent {
         if (!first.ok) {
           logger.warn(
               id, '计划校验发现问题，反馈模型重试一次: ${first.issues.take(6).join('; ')}');
+          final bool looksTruncated = first.issues.any(
+              (String i) => i.contains('不完整') || i.contains('解析失败'));
           final String feedback =
               '上一次计划存在以下问题：\n- ${first.issues.take(10).join('\n- ')}\n'
-              '请重新输出完整、合法的 JSON 计划（只输出 JSON，不要解释）。';
+              '请重新输出完整、合法的 JSON 计划（只输出 JSON，不要解释）。'
+              '${looksTruncated ? '如果是因为内容太长被截断：把任务数量减少到 3 个以内，'
+                  '每个 description 控制在 200 字内，先出可执行的最小计划。' : ''}';
           final PlanValidationResult? second =
               await requestPlan('$basePrompt\n\n$feedback');
           if (second != null) {
@@ -751,7 +841,76 @@ class MasterAgent extends Agent {
     return future;
   }
 
+  /// 把已完成任务的真实产出压成给后续子 Agent 的交接文本。
+  ///
+  /// 目的：让后续任务从"既定事实"开始，而不是重新猜上一步做了什么。
+  /// 只记录可核对的东西：改过的文件、跑过的命令与成败、结论摘要。
+  static String describeHandoff(Task task, AgentResult result) {
+    final StringBuffer sb = StringBuffer()
+      ..writeln('[${task.title}｜${task.role}｜${result.ok ? '完成' : '失败'}]');
+    final Object? toolOutput = result.output['tool_output'];
+    final Object? used =
+        toolOutput is Map ? toolOutput['tools_used'] : null;
+    final List<String> files = <String>[];
+    final List<String> commands = <String>[];
+    if (used is List) {
+      for (final Object? item in used) {
+        if (item is! Map) continue;
+        final String name = (item['name'] ?? '').toString();
+        final Object? args = item['arguments'];
+        final Map<dynamic, dynamic> a =
+            args is Map ? args : <dynamic, dynamic>{};
+        final bool ok = item['ok'] == true;
+        if (name == 'fs.write' || name == 'fs.create' || name == 'fs.delete') {
+          final String p = (a['path'] ?? '').toString();
+          if (p.isNotEmpty) {
+            files.add('$p${ok ? '' : '（失败）'}');
+          }
+        } else if (name == 'terminal.run') {
+          final String cmd = (a['command'] ?? '').toString().replaceAll('\n', ' ');
+          if (cmd.isNotEmpty) {
+            final String shortCmd =
+                cmd.length > 120 ? '${cmd.substring(0, 120)}…' : cmd;
+            commands.add('$shortCmd → ${ok ? '成功' : '失败'}');
+          }
+        }
+      }
+    }
+    if (files.isNotEmpty) {
+      sb.writeln('- 涉及文件：${files.toSet().join('、')}');
+    }
+    if (commands.isNotEmpty) {
+      sb.writeln('- 执行命令：${commands.take(6).join('；')}');
+    }
+    if (!result.ok && (result.error ?? '').isNotEmpty) {
+      final String err = result.error!;
+      sb.writeln(
+          '- 失败原因：${err.length > 400 ? '${err.substring(0, 400)}…' : err}');
+    }
+    final Object? modelOutput = result.output['model_output'];
+    if (modelOutput is String && modelOutput.trim().isNotEmpty) {
+      final String t = modelOutput.trim();
+      sb.writeln('- 结论：${t.length > 500 ? '${t.substring(0, 500)}…' : t}');
+    }
+    return sb.toString().trimRight();
+  }
+
+  /// 汇总给下一个子 Agent 的交接文本，控制在约 3000 字（保留最近的）。
+  String _handoffDigest({int maxChars = 3000}) {
+    if (_handoffs.isEmpty) return '';
+    final StringBuffer sb = StringBuffer();
+    for (int i = _handoffs.length - 1; i >= 0; i--) {
+      final String piece = _handoffs[i];
+      if (sb.length + piece.length + 2 > maxChars) break;
+      sb
+        ..writeln(piece)
+        ..writeln();
+    }
+    return sb.toString().trimRight();
+  }
+
   Future<Map<String, AgentResult>> _runQueueInner() async {
+    _handoffs.clear();
     final Map<String, AgentResult> results = <String, AgentResult>{};
     while (true) {
       final Task? task = queue.next();
@@ -785,6 +944,9 @@ class MasterAgent extends Agent {
       try {
         result = await agent.execute(
           AgentTask(
+            context: <String, dynamic>{
+              'handoff': _handoffDigest(),
+            },
             id: task.id,
             parentId: 'plan',
             title: task.title,
@@ -811,6 +973,7 @@ class MasterAgent extends Agent {
       }
       usageTotals = usageTotals + agent.usage;
       results[task.id] = result;
+      _handoffs.add(describeHandoff(task, result));
       if (result.ok) {
         task.complete(result.output);
       } else {

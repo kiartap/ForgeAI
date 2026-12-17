@@ -104,20 +104,37 @@ class ToolCall {
   final String name;
   final Map<String, dynamic> arguments;
 
-  const ToolCall(this.id, this.name, this.arguments);
+  /// 上游返回的 arguments 原始文本（流式拼装后的完整串）。
+  final String rawArguments;
+
+  /// 原始文本非空却不是合法 JSON 对象。
+  ///
+  /// 绝大多数情况是单次输出被 max_tokens 截断：JSON 在中途断掉，参数全丢。
+  /// 旧实现把它静默当成 `{}` 去执行，于是出现"模型老是忘记写 path"的假象。
+  final bool argumentsBroken;
+
+  const ToolCall(this.id, this.name, this.arguments,
+      {this.rawArguments = '', this.argumentsBroken = false});
 
   factory ToolCall.fromJson(Map<dynamic, dynamic> json) {
     final Map<dynamic, dynamic> fn = (json['function'] is Map)
         ? json['function'] as Map<dynamic, dynamic>
         : <dynamic, dynamic>{};
     Map<String, dynamic> args = <String, dynamic>{};
+    bool broken = false;
+    String rawText = '';
     final Object? raw = fn['arguments'];
     if (raw is String && raw.isNotEmpty) {
+      rawText = raw;
       try {
         final Object? decoded = jsonDecode(raw);
-        if (decoded is Map) args = Map<String, dynamic>.from(decoded);
+        if (decoded is Map) {
+          args = Map<String, dynamic>.from(decoded);
+        } else {
+          broken = true;
+        }
       } catch (_) {
-        // 参数非法时保留空对象，由工具侧报错。
+        broken = true;
       }
     } else if (raw is Map) {
       args = Map<String, dynamic>.from(raw);
@@ -126,6 +143,8 @@ class ToolCall {
       (json['id'] as String?) ?? '',
       (fn['name'] as String?) ?? '',
       args,
+      rawArguments: rawText,
+      argumentsBroken: broken,
     );
   }
 }
@@ -213,17 +232,86 @@ class CompletionResult {
   /// 模型返回的思考内容（reasoning_content / reasoning，若服务端提供）。
   final String reasoning;
 
+  /// 上游的结束原因：stop / length / tool_calls / content_filter …
+  ///
+  /// `length` 表示被输出上限截断：正文会断在半句，工具参数 JSON 会断在半截。
+  final String finishReason;
+
   const CompletionResult(this.text, this.toolCalls,
-      {this.reasoning = '', this.usage});
+      {this.reasoning = '', this.usage, this.finishReason = 'stop'});
+
+  bool get truncated => finishReason == 'length';
 
   bool get hasTools => toolCalls.isNotEmpty;
 }
 
-/// 按模型配置附加思考长度参数（reasoning_effort / thinking_budget）。
-Map<String, dynamic> _thinkingPayload(ModelConfig cfg) {
-  final Map<String, dynamic> out = <String, dynamic>{};
-  _applyThinkingOptions(out, cfg);
-  return out;
+/// 上游是不是在拒绝请求参数（400/422 且提到思考相关字段）。
+bool _looksLikeParamRejection(ModelCallException e) {
+  final int? code = e.statusCode;
+  if (code != 400 && code != 422) return false;
+  final String msg = e.toString().toLowerCase();
+  const List<String> marks = <String>[
+    'reasoning_effort',
+    'reasoning effort',
+    'thinking_budget',
+    'thinking budget',
+    'thinking',
+    'unsupported parameter',
+    'invalid parameter',
+    'unknown field',
+  ];
+  return marks.any(msg.contains);
+}
+
+/// 是否思考型模型（自带长链推理，输出里 reasoning 与答案共享 token 预算）。
+///
+/// 这类模型对 `temperature` 的容忍度很低：有的网关收到非默认温度会静默关掉思考，
+/// 有的直接 400。识别出来就干脆不发该字段，交给上游默认值。
+bool isReasoningModel(String modelId) {
+  final String id = modelId.toLowerCase();
+  const List<String> marks = <String>[
+    'r1',
+    'qwq',
+    'reasoner',
+    'reasoning',
+    'thinking',
+    '-o1',
+    '-o3',
+    '-o4',
+    'o1-',
+    'o3-',
+    'o4-',
+    'qwq-',
+    'z1',
+    'glm-4.5',
+    'glm-5',
+  ];
+  for (final String m in marks) {
+    if (id.contains(m)) return true;
+  }
+  return false;
+}
+
+/// 组装请求体：思考模型不塞 temperature，其余保持用户配置。
+Map<String, dynamic> _basePayload(
+  ModelConfig cfg,
+  List<ChatMessage> messages, {
+  required bool stream,
+  required int maxTokens,
+}) {
+  final Map<String, dynamic> payload = <String, dynamic>{
+    'model': cfg.modelId,
+    'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
+    'max_tokens': maxTokens,
+    'stream': stream,
+  };
+  // 用户显式选了思考强度，就更不该再拿 temperature 去干扰采样。
+  final bool thinkingConfigured = cfg.thinkingLevel != 'default';
+  if (!isReasoningModel(cfg.modelId) && !thinkingConfigured) {
+    payload['temperature'] = cfg.temperature;
+  }
+  _applyThinkingOptions(payload, cfg);
+  return payload;
 }
 
 void _applyThinkingOptions(Map<String, dynamic> payload, ModelConfig cfg) {
@@ -648,7 +736,7 @@ class ModelClient {
   ///
   /// 已回调过增量后不再重试，避免重复文本。
   Future<CompletionResult> completeWithToolsStreaming(
-    ModelConfig cfg,
+    ModelConfig cfgSource,
     String prompt, {
     List<ChatMessage>? history,
     String? systemPrompt,
@@ -657,6 +745,7 @@ class ModelClient {
     void Function(String delta)? onContent,
     void Function(String delta)? onReasoning,
   }) async {
+    ModelConfig cfg = cfgSource;
     final List<ChatMessage> messages = <ChatMessage>[
       if (systemPrompt != null && systemPrompt.isNotEmpty)
         ChatMessage('system', systemPrompt),
@@ -666,6 +755,9 @@ class ModelClient {
     int attempt = 0;
     Object? lastError;
     bool emitted = false;
+    // 上游对 reasoning_effort / thinking_budget 这类字段可能直接 400。此时先剥掉
+    // 思考参数用一个"干净"请求重试，别把整轮降级成文本协议（那才是真的变笨）。
+    bool strippedThinking = false;
     while (attempt <= cfg.maxRetries) {
       cancel?.throwIfCancelled();
       try {
@@ -685,6 +777,16 @@ class ModelClient {
         );
       } catch (e) {
         lastError = e;
+        if (!strippedThinking &&
+            !emitted &&
+            e is ModelCallException &&
+            _looksLikeParamRejection(e)) {
+          strippedThinking = true;
+          cfg = cfg.copyWith(thinkingLevel: 'default', thinkingBudget: 0);
+          logger.warn('model',
+              '上游拒绝了思考参数，剥离 reasoning_effort/thinking_budget 重试一次');
+          continue;
+        }
         if (emitted || cancel?.isCancelled == true || !_retryable(e)) {
           if (cancel?.isCancelled ?? false)
             throw ModelCallException.cancelled();
@@ -725,14 +827,8 @@ class ModelClient {
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final Map<String, dynamic> payload = <String, dynamic>{
-        'model': cfg.modelId,
-        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
-        'temperature': cfg.temperature,
-        'max_tokens': cfg.maxTokens,
-        'stream': true,
-      };
-      _applyThinkingOptions(payload, cfg);
+      final Map<String, dynamic> payload = _basePayload(cfg, messages,
+          stream: true, maxTokens: cfg.maxTokens);
       if (tools != null && tools.isNotEmpty) payload['tools'] = tools;
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
@@ -770,13 +866,20 @@ class ModelClient {
             if (c is Map) calls.add(ToolCall.fromJson(c));
           }
         }
+        final String wholeFinish = (firstChoice is Map &&
+                firstChoice['finish_reason'] != null)
+            ? firstChoice['finish_reason'].toString()
+            : 'stop';
         return CompletionResult(text, calls,
-            reasoning: reason, usage: TokenUsage.fromJson(json['usage']));
+            reasoning: reason,
+            usage: TokenUsage.fromJson(json['usage']),
+            finishReason: wholeFinish);
       }
       final StringBuffer content = StringBuffer();
       final StringBuffer reasoning = StringBuffer();
       final Map<int, _ToolCallDraft> drafts = <int, _ToolCallDraft>{};
       TokenUsage? usage;
+      String finish = '';
       final Stream<String> lines = utf8.decoder
           .bind(res)
           .transform(const LineSplitter())
@@ -800,6 +903,10 @@ class ModelClient {
         if (choices.isEmpty) continue;
         final Object? first = choices.first;
         if (first is! Map) continue;
+        final Object? rawFinish = first['finish_reason'];
+        if (rawFinish != null && rawFinish.toString().isNotEmpty) {
+          finish = rawFinish.toString();
+        }
         final Object? rawDelta = first['delta'] ?? first['message'];
         if (rawDelta is! Map) continue;
         final String reasonDelta = _deltaReasoning(rawDelta);
@@ -845,23 +952,34 @@ class ModelClient {
         final _ToolCallDraft d = drafts[order[n]]!;
         if (d.name.isEmpty) continue;
         Map<String, dynamic> args = <String, dynamic>{};
+        bool broken = false;
         final String raw = d.arguments.toString().trim();
         if (raw.isNotEmpty) {
           try {
             final Object? decoded = jsonDecode(raw);
-            if (decoded is Map) args = Map<String, dynamic>.from(decoded);
+            if (decoded is Map) {
+              args = Map<String, dynamic>.from(decoded);
+            } else {
+              broken = true;
+            }
           } catch (_) {
-            // 参数不是合法 JSON 时留给工具层报错，保住正文与思考内容。
+            // 参数不是合法 JSON：多半是被输出上限截断，交给工具层明确报错，
+            // 而不是悄悄按空参数执行（那才会出现"忘记写 path"）。
+            broken = true;
           }
         }
         calls.add(ToolCall(
           d.id.isEmpty ? 'call_${nowMs}_$n' : d.id,
           d.name,
           args,
+          rawArguments: raw,
+          argumentsBroken: broken,
         ));
       }
       return CompletionResult(content.toString(), calls,
-          reasoning: reasoning.toString(), usage: usage);
+          reasoning: reasoning.toString(),
+          usage: usage,
+          finishReason: finish.isEmpty ? 'stop' : finish);
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;
@@ -897,14 +1015,8 @@ class ModelClient {
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final Map<String, dynamic> payload = <String, dynamic>{
-        'model': cfg.modelId,
-        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
-        'temperature': cfg.temperature,
-        'max_tokens': cfg.maxTokens,
-        'stream': false,
-      };
-      _applyThinkingOptions(payload, cfg);
+      final Map<String, dynamic> payload = _basePayload(cfg, messages,
+          stream: false, maxTokens: cfg.maxTokens);
       if (tools != null && tools.isNotEmpty) payload['tools'] = tools;
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
@@ -921,6 +1033,7 @@ class ModelClient {
           (json['choices'] as List<dynamic>?) ?? <dynamic>[];
       if (choices.isEmpty) throw ModelCallException('响应无 choices');
       final Map<String, dynamic> first = choices.first as Map<String, dynamic>;
+      final String finish = (first['finish_reason'] ?? 'stop').toString();
       final Map<dynamic, dynamic> msg = (first['message'] is Map)
           ? first['message'] as Map
           : <dynamic, dynamic>{};
@@ -934,7 +1047,9 @@ class ModelClient {
         }
       }
       return CompletionResult(text, calls,
-          reasoning: reasoning, usage: TokenUsage.fromJson(json['usage']));
+          reasoning: reasoning,
+          usage: TokenUsage.fromJson(json['usage']),
+          finishReason: finish);
     } catch (e) {
       if (cancel?.isCancelled ?? false) throw ModelCallException.cancelled();
       if (e is ModelCallException) rethrow;
@@ -966,14 +1081,8 @@ class ModelClient {
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      final Map<String, dynamic> payload = <String, dynamic>{
-        'model': cfg.modelId,
-        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
-        'temperature': cfg.temperature,
-        'max_tokens': cfg.maxTokens,
-        'stream': false,
-      };
-      _applyThinkingOptions(payload, cfg);
+      final Map<String, dynamic> payload = _basePayload(cfg, messages,
+          stream: false, maxTokens: cfg.maxTokens);
       // HttpClient 只接受 ASCII 字符串；非 ASCII（如中文 prompt）必须写 UTF-8 字节。
       req.add(utf8.encode(jsonEncode(payload)));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
@@ -1062,14 +1171,8 @@ class ModelClient {
           .postUrl(_endpoint(cfg, '/chat/completions'))
           .timeout(cfg.timeout);
       _headers(cfg, key).forEach(req.headers.set);
-      req.add(utf8.encode(jsonEncode(<String, dynamic>{
-        'model': cfg.modelId,
-        'messages': messages.map((ChatMessage m) => m.toJson()).toList(),
-        'temperature': cfg.temperature,
-        'max_tokens': cfg.maxTokens,
-        'stream': true,
-        ..._thinkingPayload(cfg),
-      })));
+      req.add(utf8.encode(jsonEncode(
+          _basePayload(cfg, messages, stream: true, maxTokens: cfg.maxTokens))));
       final HttpClientResponse res = await req.close().timeout(cfg.timeout);
       if (res.statusCode != 200) {
         final String body =

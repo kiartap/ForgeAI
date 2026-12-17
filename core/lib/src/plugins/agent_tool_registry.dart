@@ -260,6 +260,19 @@ class AgentToolRegistry {
     if (tool == null) {
       return ToolInvocationResult.fail('未注册的工具: ${call.name}');
     }
+    // 参数 JSON 断在半截 = 这次输出被长度上限截断。绝不能按空参数去执行，
+    // 否则表现就是"模型总忘记写 path"（其实是参数没传完）。
+    if (call.argumentsBroken) {
+      final String raw = call.rawArguments;
+      final String tail =
+          raw.length > 120 ? raw.substring(raw.length - 120) : raw;
+      return ToolInvocationResult.fail(
+          '这次工具调用没有执行：arguments 不是完整 JSON（收到 ${raw.length} 字符，'
+          '结尾是「…$tail」），说明上一条输出被长度上限截断，参数丢失。\n'
+          '不要原样重试。需要写长文件时拆开：先用 fs.write 写一个短骨架，'
+          '再用 terminal.run 执行 `cat >> 文件路径 <<\'EOF\'` 追加后续段落；'
+          '单次 content 控制在 6000 字以内。');
+    }
     // 模型经常把 path 写成 file_path / file / filename，或干脆漏掉：
     // 先做别名归一与结构展开，仍然缺参时给出可直接照抄的重试提示。
     final Map<String, dynamic> args = _normalizeArguments(tool, call.arguments);
