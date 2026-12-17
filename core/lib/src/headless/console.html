@@ -561,6 +561,8 @@ const state = {
   plugins: { list: [], tools: [] },
   statusTimer: null,
   jobTimer: null,
+  es: null,
+  liveRaf: null,
   mobile: false,
   settingsOpen: false,
   settingsTab: 'models',
@@ -616,6 +618,7 @@ async function enterApp() {
   $('login').classList.add('hidden');
   $('app').classList.add('ready');
   await refreshAll();
+  openEvents();
   startPolling();
 }
 async function boot() {
@@ -627,6 +630,7 @@ async function boot() {
     $('login').classList.add('hidden');
     $('app').classList.add('ready');
     await refreshAll();
+    openEvents();
     startPolling();
   } catch (e) {
     if ($('login').classList.contains('hidden')) showLogin(e.message === 'unauthorized' ? '' : (e.message || '当前没有会话，请登录'));
@@ -1090,6 +1094,80 @@ async function submitRequirement() {
     renderChat();
   }
 }
+/* SSE 实时流：思考与正文按增量直接渲染，不再等 800ms 轮询。 */
+function openEvents() {
+  if (!window.EventSource || state.es) return;
+  let es;
+  try { es = new EventSource('/api/events'); } catch (_) { return; }
+  state.es = es;
+  es.onmessage = (ev) => {
+    let d = null;
+    try { d = JSON.parse(ev.data); } catch (_) { return; }
+    if (d && d.type === 'activity') applyLiveActivity(d);
+  };
+}
+function applyLiveActivity(d) {
+  if (!state.activeJobId || state.activeJobId === 'pending') return;
+  if (d.job_id && d.job_id !== state.activeJobId) return;
+  if (!state.job) state.job = { id: state.activeJobId, state: 'running', activities: [], tasks: [], changes: [] };
+  if (!Array.isArray(state.job.activities)) state.job.activities = [];
+  mergeActLocal(state.job.activities, d.activity || {});
+  if (state.job.activities.length > 400) state.job.activities.splice(0, state.job.activities.length - 400);
+  scheduleLiveRender();
+}
+function mergeActLocal(list, item) {
+  const kind = item.kind || '';
+  let base = null;
+  if (kind === 'reasoning_start' || kind === 'reasoning_delta') base = 'reasoning';
+  if (kind === 'message_start' || kind === 'message_delta') base = 'message';
+  const sameRound = (a, b) => String(a) === String(b);
+  if (base) {
+    const isDelta = kind.slice(-6) === '_delta';
+    for (let i = list.length - 1; i >= 0 && i >= list.length - 60; i--) {
+      const a = list[i];
+      const k = a.kind || '';
+      if (k !== base && k !== base + '_start') continue;
+      if (!sameRound(a.round, item.round)) continue;
+      if (a.task_id !== item.task_id) continue;
+      a.kind = base;
+      if (isDelta) a.text = item.text;
+      a.streaming = true;
+      return;
+    }
+    const row = Object.assign({}, item, { kind: base, streaming: true });
+    if (!isDelta) row.text = '';
+    list.push(row);
+    return;
+  }
+  if (kind === 'reasoning' || kind === 'message') {
+    for (let i = list.length - 1; i >= 0 && i >= list.length - 60; i--) {
+      const a = list[i];
+      if ((a.kind || '') !== kind) continue;
+      if (!sameRound(a.round, item.round)) continue;
+      if (a.task_id !== item.task_id) continue;
+      a.text = item.text;
+      delete a.streaming;
+      return;
+    }
+  }
+  list.push(Object.assign({}, item));
+}
+function scheduleLiveRender() {
+  if (state.liveRaf) return;
+  state.liveRaf = requestAnimationFrame(() => {
+    state.liveRaf = null;
+    const live = $('liveJob');
+    if (!live) return;
+    const c = $('chatScroll');
+    const nearBottom = c ? (c.scrollHeight - c.scrollTop - c.clientHeight < 140) : true;
+    const wrap = document.createElement('div');
+    wrap.innerHTML = renderLiveJob();
+    const next = wrap.firstElementChild;
+    if (!next) return;
+    live.replaceWith(next);
+    if (nearBottom && c) c.scrollTop = c.scrollHeight;
+  });
+}
 function startPollJob() {
   if (!state.activeJobId) return;
   if (state.jobTimer) clearTimeout(state.jobTimer);
@@ -1112,7 +1190,8 @@ function startPollJob() {
         }
       }
     } catch (_) {}
-    if (!done && state.activeJobId && state.activeJobId !== 'pending') state.jobTimer = setTimeout(tick, 800);
+    const gap = state.es ? 2500 : 800;
+    if (!done && state.activeJobId && state.activeJobId !== 'pending') state.jobTimer = setTimeout(tick, gap);
   };
   state.jobTimer = setTimeout(tick, 700);
 }

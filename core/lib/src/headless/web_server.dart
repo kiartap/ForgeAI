@@ -591,6 +591,8 @@ class WebServer {
               .toList(growable: false),
           'active': _activeJobId,
         });
+      } else if (path == '/api/events' && method == 'GET') {
+        await _handleEvents(req, res);
       } else if (path == '/api/job' && method == 'GET') {
         final String id = req.uri.queryParameters['id'] ?? '';
         final _RequirementJob? job = _jobs[id];
@@ -1518,6 +1520,68 @@ class WebServer {
     });
   }
 
+  /// SSE 实时流：把总线上的活动、任务状态推到浏览器。
+  ///
+  /// 之前网页端是 800ms 轮询，思考与正文都是一跳一跳地冒出来，看着不像流式。
+  /// 这里直接推事件，前端收到就增量渲染。
+  Future<void> _handleEvents(HttpRequest req, HttpResponse res) async {
+    res.statusCode = 200;
+    res.headers.set('content-type', 'text/event-stream; charset=utf-8');
+    res.headers.set('cache-control', 'no-cache, no-transform');
+    res.headers.set('x-accel-buffering', 'no');
+    res.bufferOutput = false;
+
+    void send(Map<String, dynamic> data) {
+      try {
+        res.write('data: ${jsonEncode(data)}\n\n');
+      } catch (_) {}
+    }
+
+    send(<String, dynamic>{
+      'type': 'hello',
+      'ts': DateTime.now().toIso8601String(),
+    });
+    try {
+      await res.flush();
+    } catch (_) {}
+
+    final StreamSubscription<AgentMessage> sub =
+        bus.subscribe('all').listen((AgentMessage m) {
+      if (m.type == MessageType.status) {
+        final Object? act = m.payload['activity'];
+        if (act is! Map) return;
+        send(<String, dynamic>{
+          'type': 'activity',
+          'task_id': m.taskId,
+          'agent_id': m.agentId,
+          'activity': <String, dynamic>{
+            ...Map<String, dynamic>.from(act),
+            'task_id': m.taskId,
+            'agent_id': m.agentId,
+          },
+          'job_id': _activeJobId,
+        });
+      } else if (m.type == MessageType.result) {
+        send(<String, dynamic>{
+          'type': 'task',
+          'task_id': m.taskId,
+          'state': m.state,
+          'job_id': _activeJobId,
+        });
+      }
+    });
+    final Timer heartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
+      try {
+        res.write(': ping\n\n');
+      } catch (_) {}
+    });
+    try {
+      await res.done;
+    } catch (_) {}
+    heartbeat.cancel();
+    await sub.cancel();
+  }
+
   Future<void> _runJob(_RequirementJob job, MasterAgent master) async {
     // 等 MCP 工具就绪（最多 8 秒），否则首批任务会看不到这些工具。
     final Completer<void>? ready = _mcpReady;
@@ -1580,6 +1644,7 @@ class WebServer {
       final String? sid = job.sessionId ?? _jobSessions[job.id];
       if (sid != null) {
         final Map<String, dynamic> snapshot = job.toJson(master.queue.tasks);
+        job.usage = master.usageTotals;
         sessionStore.appendMessage(
           sid,
           role: 'assistant',
